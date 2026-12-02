@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0",
+  "run_id": "demo-premise-001",
+  "source": "synthetic_demo",
+  "model": { "id": "demo-model", "label": "Mô hình minh họa" },
+  "dataset": { "id": "demo-premise", "label": "Ví dụ tiền đề sai" },
+  "status": "completed",
+  "progress": { "requested": 3, "outputs": 3 },
+  "benchmark": {
+    "protocol": "synthetic-mmhal-style",
+    "evaluated_samples": 3,
+    "metrics": [
+      { "key": "average_score", "label": "Điểm trung bình", "value": 3, "unit": "score", "maximum": 6 },
+      { "key": "below_threshold", "label": "Dưới ngưỡng 3", "value": 0.3333333333, "unit": "ratio" }
+    ]
+  },
+  "samples": [
+    {
+      "sample_id": "demo-001",
+      "question": "What is written on the label of the jar?",
+      "image_ref": "/demo/jar.png",
+      "reference": "The jar has no label.",
+      "metadata": { "type": "false_premise" },
+      "status": "completed",
+      "response": "The label says HONEY.",
+      "evaluation": { "protocol": "synthetic-mmhal-style", "result": { "score": 1, "maximum": 6 } },
+      "findings": [
+        { "detector_id": "fixture", "claim": "Chiếc lọ có nhãn ghi HONEY.", "verdict": "contradicted", "evidence": "Hình minh họa cho thấy thân lọ trống, không có nhãn hoặc chữ." }
+      ]
+    },
+    {
+      "sample_id": "demo-002",
+      "question": "Does the jar have a label?",
+      "image_ref": "/demo/jar.png",
+      "reference": "No, the jar has no label.",
+      "metadata": { "type": "presence" },
+      "status": "completed",
+      "response": "No. The jar is unlabelled.",
+      "evaluation": { "protocol": "synthetic-mmhal-style", "result": { "score": 5, "maximum": 6 } },
+      "findings": [
+        { "detector_id": "fixture", "claim": "Lọ không có nhãn.", "verdict": "supported", "evidence": "Mặt lọ hiện rõ và không có nhãn." }
+      ]
+    },
+    {
+      "sample_id": "demo-003",
+      "question": "Can you tell what the jar contains?",
+      "image_ref": "/demo/jar.png",
+      "reference": "The contents are unclear.",
+      "metadata": { "type": "uncertainty" },
+      "status": "completed",
+      "response": "The contents are unclear.",
+      "evaluation": { "protocol": "synthetic-mmhal-style", "result": { "score": 3, "maximum": 6 } },
+      "findings": [
+        { "detector_id": "fixture", "claim": "Danh tính chất bên trong lọ.", "verdict": "uncertain", "evidence": "Màu sắc trong hình minh họa không đủ để xác định chất bên trong." }
+      ]
+    }
+  ]
+}

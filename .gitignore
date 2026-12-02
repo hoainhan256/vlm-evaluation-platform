@@ -1,0 +1,17 @@
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+/artifacts/
+/data/
+.cache/
+*.log
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.ckpt

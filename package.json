@@ -1,0 +1,14 @@
+{
+  "name": "vlm-evaluation-platform",
+  "private": true,
+  "version": "0.1.0",
+  "engines": { "node": ">=22.12.0" },
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "concurrently --kill-others --names api,web \"npm run dev -w @vlm/api\" \"npm run dev -w @vlm/web\"",
+    "test": "npm test -w @vlm/api",
+    "build": "npm run build -w @vlm/web",
+    "seed": "npm run seed -w @vlm/api"
+  },
+  "devDependencies": { "concurrently": "^9.2.0" }
+}

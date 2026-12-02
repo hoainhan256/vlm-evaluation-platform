@@ -1,0 +1,20 @@
+name: Công việc phát triển
+description: Một đầu việc có tiêu chí nghiệm thu
+title: "[B01] "
+body:
+  - type: input
+    id: owner
+    attributes:
+      label: Người phụ trách và người review
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Đầu ra và cách nghiệm thu
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Đầu vào cần dùng và việc đang bị chặn

@@ -1,0 +1,43 @@
+# VLM Evaluation Platform
+
+Bộ khung website thực tập để chạy benchmark mô hình thị giác ngôn ngữ và kiểm tra từng câu trả lời dựa trên ảnh. React hiển thị kết quả. API Node.js đọc dữ liệu từ fixture hoặc MongoDB. Phần Python dành cho pipeline benchmark và detector.
+
+## Bắt đầu trong năm phút
+
+Cần Node.js 22.12 trở lên, npm và Python 3.11 trở lên. Bản demo mặc định chạy được với CPU và dùng fixture JSON tại chỗ.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Mở [website local](http://127.0.0.1:5173), chọn `demo-001`, rồi chuyển sang `demo-002` và `demo-003` để xem ba trạng thái kiểm tra. API chạy tại [127.0.0.1:3001](http://127.0.0.1:3001/api/health). Nhấn Ctrl+C để dừng hai tiến trình.
+
+Demo là **dữ liệu giả lập**. Giao diện đọc câu trả lời, điểm và bằng chứng có sẵn. Chạy model, chấm tự động, upload, tạo job và detector tự động là các đầu việc của nhóm.
+
+## Dùng MongoDB đã cài trên máy
+
+1. Kiểm tra dịch vụ MongoDB đã chạy và sửa `MONGODB_URI` nếu khác địa chỉ mặc định. Nếu chưa cài MongoDB và có Docker, chạy `docker compose up -d mongo`.
+2. Trong thư mục gốc, sao chép `.env.example` thành `.env`. Đặt `STORAGE_MODE=mongo`.
+3. Chạy `npm run seed` để nạp fixture vào database riêng `vlm_evaluation`, rồi chạy `npm run dev`. Seed có thể gọi lại và giữ các bản ghi đã có.
+
+```powershell
+Copy-Item .env.example .env
+# Chỉnh STORAGE_MODE=mongo trong .env
+npm run seed
+npm run dev
+```
+
+MongoDB tùy chọn cho local development. Cấu hình Compose công bố cổng chỉ trên máy local. Khi triển khai web dùng chung, đội cần cấu hình xác thực và quản lý kết nối riêng.
+
+## Kiểm tra trước khi mở PR
+
+```powershell
+npm test
+npm run build
+python -m worker contracts/examples/premise-demo.json
+```
+
+Đọc [bảng 11 công việc](docs/PHAN_CONG.md), [quy trình đóng góp](CONTRIBUTING.md), [kiến trúc](docs/ARCHITECTURE.md) và [hợp đồng dữ liệu/API](contracts/README.md). Registry model và evaluator sẽ do các đầu việc chuyên trách bổ sung.
+
+Repo công khai lưu mã, tài liệu và fixture giả lập. Ảnh dataset thật, trọng số, báo cáo nội bộ, khóa API và kết quả chưa duyệt nằm ngoài Git. Với dữ liệu thử từ dự án trước, ghi repo/commit nguồn, phạm vi và quyền sử dụng trước khi nhập vào môi trường riêng của nhóm.

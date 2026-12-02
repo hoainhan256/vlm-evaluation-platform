@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Run bundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "source", "model", "dataset", "status", "progress", "benchmark", "samples"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "source": { "enum": ["synthetic_demo", "imported", "worker"] },
+    "model": { "$ref": "#/definitions/component" },
+    "dataset": { "$ref": "#/definitions/component" },
+    "status": { "enum": ["queued", "running", "completed", "failed"] },
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requested", "outputs"],
+      "properties": {
+        "requested": { "type": "integer", "minimum": 1 },
+        "outputs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "benchmark": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["protocol", "evaluated_samples", "metrics"],
+      "properties": {
+        "protocol": { "type": "string", "minLength": 1 },
+        "evaluated_samples": { "type": "integer", "minimum": 0 },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "value", "unit"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "value": { "type": "number" },
+              "unit": { "enum": ["ratio", "score", "count"] },
+              "maximum": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "samples": { "type": "array", "items": { "$ref": "#/definitions/sample" } }
+  },
+  "definitions": {
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "revision": { "type": ["string", "null"] }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_id", "question", "image_ref", "reference", "metadata", "status", "response", "evaluation", "findings"],
+      "properties": {
+        "sample_id": { "type": "string", "minLength": 1 },
+        "question": { "type": "string", "minLength": 1 },
+        "image_ref": { "type": ["string", "null"] },
+        "reference": { "type": ["string", "null"] },
+        "metadata": { "type": "object" },
+        "status": { "enum": ["queued", "running", "completed", "failed"] },
+        "response": { "type": ["string", "null"] },
+        "error": { "type": "string" },
+        "evaluation": {
+          "type": ["object", "null"],
+          "required": ["protocol", "result"],
+          "additionalProperties": false,
+          "properties": {
+            "protocol": { "type": "string", "minLength": 1 },
+            "result": { "type": "object" }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["detector_id", "claim", "verdict", "evidence"],
+            "additionalProperties": false,
+            "properties": {
+              "detector_id": { "type": "string", "minLength": 1 },
+              "claim": { "type": "string", "minLength": 1 },
+              "verdict": { "enum": ["supported", "contradicted", "uncertain"] },
+              "evidence": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
