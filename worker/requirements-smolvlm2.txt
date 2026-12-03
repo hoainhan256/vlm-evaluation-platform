@@ -1,0 +1,5 @@
+# Install a CUDA-enabled PyTorch for your machine before installing these packages.
+transformers==5.23.0
+accelerate==1.16.0
+Pillow==13.0.0
+num2words==0.5.14
