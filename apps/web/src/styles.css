@@ -21,7 +21,7 @@ select { max-width: 100%; padding: 9px; font: inherit; background: white; border
 .metrics > div, nav, .detail { background: #fff; border: 1px solid #d6e0d8; border-radius: 10px; }
 .metrics > div { padding: 14px 18px; }
 .metrics strong { display: block; margin-top: 4px; font-size: 1.6rem; }
-.workspace { grid-template-columns: minmax(190px, 260px) minmax(0, 1fr); align-items: start; }
+.workspace { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); align-items: start; }
 nav, .detail { padding: 18px; }
 nav h2, h3 { font-size: .95rem; margin: 0 0 9px; }
 nav button { display: grid; gap: 4px; padding: 10px; width: 100%; text-align: left; border: 1px solid transparent; border-radius: 7px; margin-top: 5px; background: transparent; font: inherit; color: inherit; cursor: pointer; }
@@ -41,6 +41,21 @@ pre { overflow: auto; }
 .contradicted { background: #f9e8e0; color: #8c381f; }
 .supported { background: #e0efe1; color: #305639; }
 .uncertain { background: #fbefd3; color: #694d19; }
+.case-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.case-filters button { display: inline-flex; align-items: center; gap: 4px; width: auto; margin: 0; padding: 5px 9px; border: 1px solid #c9d8cd; border-radius: 999px; background: #fff; color: inherit; font: inherit; font-size: .8rem; cursor: pointer; }
+.case-filters button:hover { border-color: #8fb39a; }
+.case-filters button[aria-pressed="true"] { background: #15362e; border-color: #15362e; color: #eef9f1; }
+.case-filters button span { opacity: .7; }
+.case-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.contradicted { background: #b3472b; }
+.dot.supported { background: #3d7a4a; }
+.dot.uncertain { background: #b8871f; }
+.badge.none { background: #edf1e7; color: #49635a; }
+.finding-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.finding-head code { font-size: .75rem; color: #527366; }
+.muted { color: #49635a; }
+.notice.error { background: #f9e8e0; border-left-color: #b3472b; }
 @media (max-width: 670px) {
   main { padding-inline: 15px; }
   .workspace { grid-template-columns: 1fr; }
