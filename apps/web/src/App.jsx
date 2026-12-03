@@ -1,0 +1,151 @@
+import { useEffect, useMemo, useState } from 'react';
+import { getJson } from './api';
+import { CaseDetail } from './components/CaseDetail';
+import { CaseList } from './components/CaseList';
+import { RunPicker } from './components/RunPicker';
+import { CASE_FILTERS, filterCases, pickDefaultCase, toCase } from './lib/cases';
+import { formatMetric } from './lib/format';
+import { readUrlState, writeUrlState } from './lib/url';
+
+export function App() {
+  const [initial] = useState(() => readUrlState());
+  const [runs, setRuns] = useState(null);
+  const [runId, setRunId] = useState(initial.runId);
+  const [run, setRun] = useState(null);
+  const [caseId, setCaseId] = useState(initial.caseId);
+  const [filter, setFilter] = useState(() =>
+    CASE_FILTERS.some((item) => item.id === initial.filter) ? initial.filter : 'all',
+  );
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getJson('/api/runs', controller.signal)
+      .then(({ runs: list }) => {
+        setRuns(list);
+        const requested = list.some((item) => item.run_id === initial.runId);
+        setRunId(requested ? initial.runId : list[0]?.run_id ?? '');
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message);
+      });
+    return () => controller.abort();
+  }, [initial]);
+
+  useEffect(() => {
+    if (!runId) return;
+    const controller = new AbortController();
+    setRun(null);
+    getJson(`/api/runs/${encodeURIComponent(runId)}`, controller.signal)
+      .then((data) => {
+        setRun(data);
+        const allCases = data.samples.map(toCase);
+        setCaseId((previous) =>
+          allCases.some((item) => item.sample_id === previous)
+            ? previous
+            : pickDefaultCase(allCases),
+        );
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message);
+      });
+    return () => controller.abort();
+  }, [runId]);
+
+  const cases = useMemo(() => (run ? run.samples.map(toCase) : []), [run]);
+
+  useEffect(() => {
+    if (!run) return;
+    const visible = filterCases(cases, filter);
+    setCaseId((previous) =>
+      visible.some((item) => item.sample_id === previous)
+        ? previous
+        : visible[0]?.sample_id ?? '',
+    );
+  }, [cases, filter, run]);
+
+  useEffect(() => {
+    if (runId) writeUrlState({ runId, caseId, filter });
+  }, [runId, caseId, filter]);
+
+  const selected = cases.find((item) => item.sample_id === caseId) ?? null;
+
+  function changeRun(nextRunId) {
+    setError('');
+    setRun(null);
+    setCaseId('');
+    setFilter('all');
+    setRunId(nextRunId);
+  }
+
+  return (
+    <>
+      <header>
+        <div className="masthead">
+          <strong>VLM Evaluation Lab</strong>
+          <span>Benchmark &amp; phát hiện lỗi</span>
+        </div>
+      </header>
+
+      <main>
+        <section className="intro">
+          <h1>Kết quả đánh giá mô hình</h1>
+          <p>Xem điểm benchmark và đối chiếu từng câu trả lời với bằng chứng.</p>
+        </section>
+
+        {error && (
+          <p className="notice error" role="alert">{error}</p>
+        )}
+        {!error && !runs && <p role="status">Đang tải kết quả…</p>}
+        {runs?.length === 0 && (
+          <p>Chưa có lượt chạy. Hãy nạp dữ liệu mẫu theo README.</p>
+        )}
+
+        {runs?.length > 0 && (
+          <RunPicker runs={runs} value={runId} onChange={changeRun} />
+        )}
+
+        {run && (
+          <>
+            {run.source === 'synthetic_demo' && (
+              <p className="notice">
+                Dữ liệu giả lập dùng để thử giao diện. Điểm và nhận xét bên dưới là ví dụ minh họa.
+              </p>
+            )}
+
+            <div className="metrics">
+              <div>
+                <span>Số mẫu có đầu ra</span>
+                <strong>{run.progress.outputs} / {run.progress.requested}</strong>
+              </div>
+              {(run.benchmark?.metrics ?? []).map((metric) => (
+                <div key={metric.key}>
+                  <span>{metric.label}</span>
+                  <strong>{formatMetric(metric)}</strong>
+                </div>
+              ))}
+            </div>
+
+            {run.benchmark && (
+              <p className="protocol">
+                Giao thức: <code>{run.benchmark.protocol}</code> ·{' '}
+                {run.benchmark.evaluated_samples} mẫu được chấm
+              </p>
+            )}
+
+            <div className="workspace">
+              <CaseList
+                cases={cases}
+                filter={filter}
+                onFilterChange={setFilter}
+                caseId={caseId}
+                onSelect={setCaseId}
+              />
+              <CaseDetail sample={selected} />
+            </div>
+          </>
+        )}
+      </main>
+    </>
+  );
+}
