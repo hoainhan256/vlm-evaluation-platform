@@ -224,17 +224,41 @@ def import_historical_run(
         default_strategy=adapter_kwargs.get("default_strategy"),
     )
 
+    has_scope_narrowing = (
+        adapter_kwargs.get("sample_ids") is not None
+        or adapter_kwargs.get("offset", 0) != 0
+        or adapter_kwargs.get("limit") is not None
+    )
+    total_canonical_rows: int | None = None
+
+    def _matches_question(candidate: dict[str, Any], expected_question: str) -> bool:
+        cand_q = candidate.get("question")
+        if cand_q is None:
+            cand_q = candidate.get("text")
+        return cand_q is None or not str(cand_q).strip() or str(cand_q).strip() == expected_question
+
     matched_pairs: list[tuple[DatasetSample, dict[str, Any]]] = []
     for idx, sample in enumerate(loaded.samples):
         row = resp_by_sid.get(sample.sample_id)
-        # Positional fallback is allowed ONLY when the response row carries no explicit/derived ID
-        if row is None and len(resp_rows) == len(loaded.samples) and row_sids[idx] == "":
-            candidate = resp_rows[idx]
-            cand_q = candidate.get("question")
-            if cand_q is None:
-                cand_q = candidate.get("text")
-            if cand_q is None or not str(cand_q).strip() or str(cand_q).strip() == sample.question:
-                row = candidate
+        # Positional / source_index fallback is allowed ONLY when the response row carries no explicit/derived ID
+        if row is None:
+            source_idx = sample.metadata.get("source_index")
+            if isinstance(source_idx, int) and not isinstance(source_idx, bool):
+                if 0 <= source_idx < len(resp_rows) and row_sids[source_idx] == "":
+                    can_align = template_path is None
+                    if not can_align:
+                        if total_canonical_rows is None:
+                            total_canonical_rows = len(read_records_utf8(canonical_src))
+                        can_align = len(resp_rows) == total_canonical_rows
+                    if can_align and _matches_question(resp_rows[source_idx], sample.question):
+                        row = resp_rows[source_idx]
+            elif (
+                not has_scope_narrowing
+                and len(resp_rows) == len(loaded.samples)
+                and row_sids[idx] == ""
+                and _matches_question(resp_rows[idx], sample.question)
+            ):
+                row = resp_rows[idx]
 
         if row is None:
             raise DatasetValidationError(
@@ -244,7 +268,7 @@ def import_historical_run(
 
     if all(
         not str(r.get("status") or r.get("inference_status") or "").strip()
-        and (_extract_raw_response(r) or "") == ""
+        and (_extract_raw_response(r) or "").strip() == ""
         for _, r in matched_pairs
     ):
         raise DatasetValidationError(

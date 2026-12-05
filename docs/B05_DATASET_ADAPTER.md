@@ -56,7 +56,7 @@ item = eval_map["mmhal-001"]  # EvaluationInput(sample_id, question, reference, 
 |---|---|---|---|
 | `mmhal` | `mmhal-001` .. `mmhal-096` (1-based hoặc giữ ID nguồn) | `datasets/mmhal/images/<filename>` | `source_index` (`0..95`), `question_type`, `question_topic`, `image_id`, `image_content`, `image_src` |
 | `pope` | `pope-{strategy}-{question_id}` | `datasets/pope/images/<image_name>` | `strategy` (`random` \| `popular` \| `adversarial`), `question_id`, `image_name` |
-| `hallusionbench` | `hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}` | `datasets/hallusionbench/images/<relpath>` hoặc `null` khi `visual_input == 0` | `group_id` (`qAcc` / chia tập D02), `figure_group_id` (`fAcc`), `category`, `subcategory`, `visual_input`, `set_id`, `figure_id`, `question_id`, `modality` (`image_text` \| `text_only`) |
+| `hallusionbench` | `hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}` | `datasets/hallusionbench/images/<relpath>` hoặc `null` khi `visual_input == 0` | `group_id` (cấp set / chia tập D02), `question_group_id` (`qAcc`), `figure_group_id` (`fAcc`), `category`, `subcategory`, `visual_input`, `set_id`, `figure_id`, `question_id`, `modality` (`image_text` \| `text_only`) |
 
 Các khóa đáp án gốc (`reference`, `gt_answer`, `gt_answer_details`, `ground_truth`, `label`, `answer`) bị chặn hoàn toàn khỏi `metadata`. Với HallusionBench, `gt_answer_details` được cấp riêng qua `EvaluationInput.reference_details`.
 
@@ -66,10 +66,10 @@ Các khóa đáp án gốc (`reference`, `gt_answer`, `gt_answer_details`, `grou
 # Liệt kê các dataset đã đăng ký
 python -m worker.datasets list
 
-# Kiểm tra nhanh cấu trúc nguồn dữ liệu ngoài Git (hỗ trợ lọc split cho POPE)
+# Kiểm tra nhanh cấu trúc nguồn dữ liệu ngoài Git (hỗ trợ --strategy, --sample-id, --offset, --limit, --require-images)
 python -m worker.datasets inspect --dataset pope --source artifacts/datasets/pope --strategy adversarial --limit 5
 
-# Nhập kết quả chạy lịch sử (1 file đã điền hoặc ghép responses + template) sang run-bundle v1.0
+# Nhập kết quả chạy lịch sử (1 file đã điền hoặc ghép responses + template; hỗ trợ --sample-id, --offset, --limit, --require-images) sang run-bundle v1.0
 python -m worker.datasets import-run `
   --dataset mmhal `
   --responses data/raw/smolvlm2_mmhal_responses.json `

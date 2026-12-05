@@ -131,12 +131,16 @@ def _extract_pope_image_name(row: dict[str, Any], sample_id: str) -> str:
 
 def normalize_pope_qid(raw_qid: Any) -> int | str | None:
     """Normalize POPE question_id consistently (e.g. '007' -> 7) across dataset & response loaders."""
-    if raw_qid is None or isinstance(raw_qid, bool) or str(raw_qid).strip() == "":
+    if isinstance(raw_qid, bool) or raw_qid is None:
         return None
     if isinstance(raw_qid, int):
         return raw_qid
-    text = str(raw_qid).strip()
-    return int(text) if text.isdigit() else text
+    if isinstance(raw_qid, str):
+        text = raw_qid.strip()
+        if not text:
+            return None
+        return int(text) if text.isdigit() else text
+    return None
 
 
 def try_derive_pope_sample_id(
@@ -208,15 +212,11 @@ class POPEDatasetAdapter(BaseDatasetAdapter):
                 raw_qid = row.get("question_id")
                 if raw_qid is None:
                     raw_qid = row.get("id")
-                if raw_qid is None or isinstance(raw_qid, bool) or str(raw_qid).strip() == "":
+                qid_val = normalize_pope_qid(raw_qid)
+                if qid_val is None:
                     raise DatasetValidationError(
-                        f"Missing question_id in POPE record at {file_path}:{idx}"
+                        f"Missing or invalid question_id in POPE record at {file_path}:{idx}"
                     )
-                qid_val: int | str = (
-                    raw_qid
-                    if isinstance(raw_qid, int)
-                    else (int(raw_qid.strip()) if isinstance(raw_qid, str) and raw_qid.strip().isdigit() else str(raw_qid).strip())
-                )
 
                 raw_sid = row.get("sample_id")
                 sid = (

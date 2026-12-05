@@ -1,7 +1,9 @@
 import json
+import sys
 import tempfile
+import types
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from worker.datasets.base import (
@@ -198,6 +200,73 @@ class DatasetBaseTests(unittest.TestCase):
         bad_prog["progress"]["outputs"] = 2
         with self.assertRaisesRegex(DatasetValidationError, "progress"):
             validate_run_bundle(bad_prog)
+
+    def test_rejects_string_sample_ids_null_bytes_and_non_finite_metrics(self) -> None:
+        items = [{"id": "s-1"}, {"id": "s-2"}]
+        with self.assertRaisesRegex(DatasetValidationError, "sequence of strings"):
+            apply_scope_filter(items, key_fn=lambda x: x["id"], sample_ids="s-1")
+
+        with self.assertRaisesRegex(DatasetValidationError, "null bytes"):
+            validate_relative_ref("a\x00b.jpg")
+
+        demo = read_json_utf8(Path("contracts/examples/premise-demo.json"))
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad_val=bad_val):
+                bad_metric = json.loads(json.dumps(demo))
+                bad_metric["benchmark"]["metrics"][0]["value"] = bad_val
+                with self.assertRaisesRegex(DatasetValidationError, "number"):
+                    validate_run_bundle(bad_metric)
+
+                bad_max = json.loads(json.dumps(demo))
+                bad_max["benchmark"]["metrics"][0]["maximum"] = bad_val
+                with self.assertRaisesRegex(DatasetValidationError, "maximum"):
+                    validate_run_bundle(bad_max)
+
+    def test_iter_records_handles_utf8_bom_on_json_array_and_wrapped_object(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arr_path = root / "bom_array.json"
+            arr_path.write_bytes(b"\xef\xbb\xbf" + json.dumps([{"id": 1}, {"id": 2}]).encode("utf-8"))
+            self.assertEqual([r["id"] for r in iter_records_utf8(arr_path)], [1, 2])
+
+            wrapped_path = root / "bom_wrapped.json"
+            wrapped_payload = json.dumps({"meta": "v1", "samples": [{"id": "x"}, {"id": "y"}]}, indent=2)
+            wrapped_path.write_bytes(b"\xef\xbb\xbf" + wrapped_payload.encode("utf-8"))
+            self.assertEqual([r["id"] for r in iter_records_utf8(wrapped_path)], ["x", "y"])
+
+    def test_to_generation_request_delegates_without_reference_leakage(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class FakeGenerationRequest:
+            sample_id: str
+            question: str
+            image_path: Path | None = None
+            max_new_tokens: int = 256
+
+        fake_mod = types.ModuleType("worker.model_adapters")
+        fake_mod.GenerationRequest = FakeGenerationRequest  # type: ignore[attr-defined]
+        previous = sys.modules.get("worker.model_adapters")
+        sys.modules["worker.model_adapters"] = fake_mod
+        try:
+            sample = DatasetSample(
+                sample_id="mmhal-001",
+                question="What is in the jar?",
+                image_ref="datasets/mmhal/images/001.jpg",
+                image_path=Path("artifacts/datasets/mmhal/images/001.jpg"),
+                reference="Nothing.",
+                metadata={"question_type": "adversarial"},
+            )
+            req = sample.to_model_input().to_generation_request(max_new_tokens=64)
+            self.assertIsInstance(req, FakeGenerationRequest)
+            self.assertEqual(req.sample_id, "mmhal-001")
+            self.assertEqual(req.question, "What is in the jar?")
+            self.assertEqual(req.image_path, Path("artifacts/datasets/mmhal/images/001.jpg"))
+            self.assertEqual(req.max_new_tokens, 64)
+            self.assertNotIn("reference", asdict(req))
+        finally:
+            if previous is None:
+                sys.modules.pop("worker.model_adapters", None)
+            else:
+                sys.modules["worker.model_adapters"] = previous
 
 
 if __name__ == "__main__":

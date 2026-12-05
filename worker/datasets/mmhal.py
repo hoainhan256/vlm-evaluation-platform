@@ -92,7 +92,7 @@ def _extract_mmhal_image_rel(row: dict[str, Any], sample_id: str) -> str:
             candidates.append(token)
 
     for candidate in candidates:
-        if candidate.startswith(("http://", "https://")):
+        if candidate.lower().startswith(("http://", "https://")):
             continue
         clean = validate_relative_ref(candidate)
         for prefix in ("datasets/mmhal/images/", "mmhal/images/", "images/"):
@@ -105,12 +105,17 @@ def _extract_mmhal_image_rel(row: dict[str, Any], sample_id: str) -> str:
     raise DatasetValidationError(f"Cannot determine image filename for MMHal sample {sample_id}")
 
 
-def _extract_reference(row: dict[str, Any]) -> str | None:
+def _extract_reference(row: dict[str, Any], sample_id: str) -> str | None:
     for key in ("gt_answer", "ground_truth", "ground_truth_answer", "reference"):
         val = row.get(key)
+        if isinstance(val, bool):
+            raise DatasetValidationError(
+                f"Boolean {key} is invalid in MMHal sample {sample_id}"
+            )
         if val is not None:
             text = str(val).strip()
-            return text if text else ""
+            if text:
+                return text
     return None
 
 
@@ -191,7 +196,7 @@ class MMHalDatasetAdapter(BaseDatasetAdapter):
             for key in ("question_type", "question_topic", "image_id"):
                 val = row.get(key)
                 if val is not None and str(val).strip():
-                    metadata[key] = str(val).strip() if key != "image_id" else str(val).strip()
+                    metadata[key] = str(val).strip()
 
             img_content = row.get("image_content")
             if img_content is not None:
@@ -213,7 +218,7 @@ class MMHalDatasetAdapter(BaseDatasetAdapter):
                     question=question.strip(),
                     image_ref=image_ref,
                     image_path=image_path,
-                    reference=_extract_reference(row),
+                    reference=_extract_reference(row, sid),
                     metadata=metadata,
                 )
             )

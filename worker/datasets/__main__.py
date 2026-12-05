@@ -22,10 +22,13 @@ def _cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if args.strategy:
         extra["strategies"] = args.strategy
+    if args.default_strategy:
+        extra["default_strategy"] = args.default_strategy
     loaded = adapter.load_dataset(
         args.source,
         artifact_root=args.artifact_root,
         image_dir=args.image_dir,
+        sample_ids=args.sample_id,
         offset=args.offset,
         limit=args.limit,
         require_images=args.require_images,
@@ -58,6 +61,18 @@ def _cmd_import_run(args: argparse.Namespace) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if args.strategy:
         extra["strategies"] = args.strategy
+    if args.default_strategy:
+        extra["default_strategy"] = args.default_strategy
+    if args.image_dir is not None:
+        extra["image_dir"] = args.image_dir
+    if args.require_images:
+        extra["require_images"] = True
+    if args.sample_id:
+        extra["sample_ids"] = args.sample_id
+    if args.offset:
+        extra["offset"] = args.offset
+    if args.limit is not None:
+        extra["limit"] = args.limit
     bundle = import_historical_run(
         dataset_id=args.dataset,
         responses_path=args.responses,
@@ -99,6 +114,8 @@ def main(argv: list[str] | None = None) -> None:
     p_inspect.add_argument("--artifact-root", type=Path, help="Artifact root directory containing datasets/")
     p_inspect.add_argument("--image-dir", type=Path, help="Explicit directory containing dataset images")
     p_inspect.add_argument("--strategy", action="append", help="POPE split filter (random | popular | adversarial)")
+    p_inspect.add_argument("--default-strategy", help="Fallback POPE split when filename/record omits strategy")
+    p_inspect.add_argument("--sample-id", action="append", help="Filter by specific sample_id (repeatable)")
     p_inspect.add_argument("--offset", type=int, default=0)
     p_inspect.add_argument("--limit", type=int)
     p_inspect.add_argument("--revision", help="Explicit dataset revision override")
@@ -109,7 +126,13 @@ def main(argv: list[str] | None = None) -> None:
     p_import.add_argument("--responses", required=True, type=Path, help="Historical responses JSON/JSONL or directory")
     p_import.add_argument("--template", type=Path, help="Optional canonical dataset template JSON/JSONL to join")
     p_import.add_argument("--artifact-root", type=Path, help="Optional artifact root directory")
+    p_import.add_argument("--image-dir", type=Path, help="Explicit directory containing dataset images")
+    p_import.add_argument("--require-images", action="store_true")
     p_import.add_argument("--strategy", action="append", help="Optional POPE split filter")
+    p_import.add_argument("--default-strategy", help="Fallback POPE split when filename/record omits strategy")
+    p_import.add_argument("--sample-id", action="append", help="Filter by specific sample_id (repeatable)")
+    p_import.add_argument("--offset", type=int, default=0)
+    p_import.add_argument("--limit", type=int)
     p_import.add_argument("--run-id", required=True)
     p_import.add_argument("--model-id", required=True)
     p_import.add_argument("--model-label", required=True)

@@ -81,8 +81,10 @@ class HallusionBenchAdapterTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(samples[0].metadata["group_id"], "VD-illusion-0")
+            self.assertEqual(samples[0].metadata["question_group_id"], "VD-illusion-0-0")
             self.assertEqual(samples[0].metadata["figure_group_id"], "VD-illusion-0-0")
             self.assertEqual(samples[1].metadata["group_id"], "VD-math-0")
+            self.assertEqual(samples[1].metadata["question_group_id"], "VD-math-0-0")
             self.assertEqual(samples[1].metadata["visual_input"], 2)
             self.assertEqual(samples[1].reference, "0")
 
@@ -188,6 +190,33 @@ class HallusionBenchAdapterTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(DatasetValidationError, "gt_answer|reference"):
                 adapter.load(bad_gt)
+
+    def test_question_group_id_fallback_without_subcategory(self) -> None:
+        adapter = get_dataset_adapter("hallusionbench")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "hb_no_sub.json"
+            src.write_text(
+                json.dumps(
+                    [
+                        {
+                            "category": "VS",
+                            "subcategory": "",
+                            "visual_input": 0,
+                            "set_id": "2",
+                            "figure_id": "3",
+                            "question_id": "4",
+                            "question": "No subcategory?",
+                            "gt_answer": "1",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            samples = adapter.load(src)
+            self.assertEqual(samples[0].sample_id, "hb-VS-2-3-4-v0")
+            self.assertEqual(samples[0].metadata["group_id"], "VS-2")
+            self.assertEqual(samples[0].metadata["question_group_id"], "VS-2-4")
+            self.assertEqual(samples[0].metadata["figure_group_id"], "VS-2-3")
 
 
 if __name__ == "__main__":

@@ -291,6 +291,8 @@ def validate_relative_ref(relative_ref: str) -> str:
     cleaned = relative_ref.strip()
     if not cleaned:
         raise DatasetValidationError("Relative image reference must not be empty")
+    if "\x00" in cleaned:
+        raise DatasetValidationError("Relative image reference must not contain null bytes")
     lower = cleaned.lower()
     if "://" in cleaned or lower.startswith(("http:", "https:", "file:", "data:")):
         raise DatasetValidationError(f"URL is not allowed as a local relative path: {relative_ref!r}")
@@ -376,6 +378,10 @@ def apply_scope_filter(
         _require_strict_int(limit, "limit", minimum=1)
 
     if sample_ids is not None:
+        if isinstance(sample_ids, (str, bytes)):
+            raise DatasetValidationError(
+                "sample_ids must be a sequence of strings, not a single string"
+            )
         requested = list(sample_ids)
         if not requested:
             raise DatasetValidationError("sample_ids must not be empty when provided")

@@ -388,6 +388,180 @@ class DatasetImporterTests(unittest.TestCase):
                     strategies=["adversarial"],
                 )
 
+    def test_import_idless_mmhal_supports_slicing_reordering_and_rejects_partial_two_file_or_whitespace(self) -> None:
+        template = [
+            {
+                "image_filename": "001.jpg",
+                "question": "First question?",
+                "gt_answer": "First GT",
+                "model_answer": "First ans",
+            },
+            {
+                "image_filename": "002.jpg",
+                "question": "Second question?",
+                "gt_answer": "Second GT",
+                "model_answer": "Second ans",
+            },
+            {
+                "image_filename": "003.jpg",
+                "question": "Third question?",
+                "gt_answer": "Third GT",
+                "model_answer": "Third ans",
+            },
+        ]
+        idless_responses_no_q = [
+            {"model_answer": "First ans"},
+            {"model_answer": "Second ans"},
+            {"model_answer": "Third ans"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tpath = root / "mmhal_idless.json"
+            rpath = root / "mmhal_resp_full.json"
+            tpath.write_text(json.dumps(template), encoding="utf-8")
+            rpath.write_text(json.dumps(idless_responses_no_q), encoding="utf-8")
+
+            # Single-file ID-less MMHal with limit=1
+            limited = import_historical_run(
+                dataset_id="mmhal",
+                responses_path=tpath,
+                run_id="mmhal-limit-1",
+                model_id="demo/model",
+                model_label="Demo",
+                limit=1,
+            )
+            self.assertEqual([s["sample_id"] for s in limited["samples"]], ["mmhal-001"])
+            self.assertEqual(limited["samples"][0]["response"], "First ans")
+
+            # Single-file ID-less MMHal with offset=1, limit=1
+            offset_one = import_historical_run(
+                dataset_id="mmhal",
+                responses_path=tpath,
+                run_id="mmhal-offset-1",
+                model_id="demo/model",
+                model_label="Demo",
+                offset=1,
+                limit=1,
+            )
+            self.assertEqual([s["sample_id"] for s in offset_one["samples"]], ["mmhal-002"])
+            self.assertEqual(offset_one["samples"][0]["response"], "Second ans")
+
+            # Two-file ID-less MMHal without question field, reordered sample_ids
+            reordered = import_historical_run(
+                dataset_id="mmhal",
+                responses_path=rpath,
+                template_path=tpath,
+                run_id="mmhal-reordered",
+                model_id="demo/model",
+                model_label="Demo",
+                sample_ids=["mmhal-003", "mmhal-001"],
+            )
+            self.assertEqual([s["sample_id"] for s in reordered["samples"]], ["mmhal-003", "mmhal-001"])
+            self.assertEqual(reordered["samples"][0]["response"], "Third ans")
+            self.assertEqual(reordered["samples"][1]["response"], "First ans")
+
+            # Shorter partial ID-less response file + limit=1 must fail loudly
+            partial_rpath = root / "mmhal_resp_partial.json"
+            partial_rpath.write_text(json.dumps([{"model_answer": "Only one"}]), encoding="utf-8")
+            with self.assertRaisesRegex(DatasetValidationError, "Missing response record"):
+                import_historical_run(
+                    dataset_id="mmhal",
+                    responses_path=partial_rpath,
+                    template_path=tpath,
+                    run_id="mmhal-partial-fail",
+                    model_id="demo/model",
+                    model_label="Demo",
+                    limit=1,
+                )
+
+            # Whitespace-only model_answer template must be rejected
+            whitespace_tpl = root / "mmhal_ws.json"
+            whitespace_tpl.write_text(
+                json.dumps([{"image_filename": "001.jpg", "question": "Q?", "gt_answer": "A", "model_answer": "   \t "}]),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetValidationError, "unfilled"):
+                import_historical_run(
+                    dataset_id="mmhal",
+                    responses_path=whitespace_tpl,
+                    run_id="mmhal-ws",
+                    model_id="demo/model",
+                    model_label="Demo",
+                )
+
+    def test_cli_inspect_and_import_run_subset_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "mmhal.json"
+            out_path = root / "subset.bundle.json"
+            src.write_text(
+                json.dumps(
+                    [
+                        {"image_filename": "001.jpg", "question": "Q1?", "gt_answer": "A1", "model_answer": "R1"},
+                        {"image_filename": "002.jpg", "question": "Q2?", "gt_answer": "A2", "model_answer": "R2"},
+                        {"image_filename": "003.jpg", "question": "Q3?", "gt_answer": "A3", "model_answer": "R3"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            inspected = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "worker.datasets",
+                    "inspect",
+                    "--dataset",
+                    "mmhal",
+                    "--source",
+                    str(src),
+                    "--sample-id",
+                    "mmhal-003",
+                    "--sample-id",
+                    "mmhal-001",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            inspected_json = json.loads(inspected.stdout)
+            self.assertEqual([p["sample_id"] for p in inspected_json["preview"]], ["mmhal-003", "mmhal-001"])
+
+            imported = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "worker.datasets",
+                    "import-run",
+                    "--dataset",
+                    "mmhal",
+                    "--responses",
+                    str(src),
+                    "--run-id",
+                    "cli-subset",
+                    "--model-id",
+                    "demo/model",
+                    "--model-label",
+                    "Demo",
+                    "--sample-id",
+                    "mmhal-003",
+                    "--sample-id",
+                    "mmhal-002",
+                    "--limit",
+                    "1",
+                    "--output",
+                    str(out_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(imported.stdout)
+            self.assertEqual(summary["progress"], {"requested": 1, "outputs": 1})
+            bundle = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual([s["sample_id"] for s in bundle["samples"]], ["mmhal-003"])
+            self.assertEqual(bundle["samples"][0]["response"], "R3")
+
 
 if __name__ == "__main__":
     unittest.main()

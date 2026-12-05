@@ -110,6 +110,20 @@ class POPEAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(DatasetValidationError, "strategy"):
                 adapter.load(bad_label, strategies=["invalid_split"])
 
+    def test_rejects_non_scalar_question_id(self) -> None:
+        adapter = get_dataset_adapter("pope")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for bad_qid in ([1], 1.5, {"id": 1}):
+                with self.subTest(bad_qid=bad_qid):
+                    bad_file = root / "coco_pope_random.json"
+                    bad_file.write_text(
+                        json.dumps({"question_id": bad_qid, "image": "a.jpg", "text": "Q?", "label": "yes"}) + "\n",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(DatasetValidationError, "question_id"):
+                        adapter.load(bad_file)
+
 
 if __name__ == "__main__":
     unittest.main()

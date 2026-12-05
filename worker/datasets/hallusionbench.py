@@ -202,6 +202,11 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
             else:
                 group_id = f"{category}-{set_id}"
 
+            question_group_id = (
+                f"{category}-{subcategory}-{set_id}-{question_id}"
+                if subcategory
+                else f"{category}-{set_id}-{question_id}"
+            )
             figure_group_id = (
                 f"{category}-{subcategory}-{set_id}-{figure_id}"
                 if subcategory
@@ -235,6 +240,7 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
 
             metadata: dict[str, Any] = {
                 "group_id": group_id,
+                "question_group_id": question_group_id,
                 "figure_group_id": figure_group_id,
                 "category": category,
                 "visual_input": visual_input,

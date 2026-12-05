@@ -151,6 +151,43 @@ class MMHalAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(DatasetValidationError, "strategies"):
                 adapter.load(src, strategies=["adversarial"])
 
+    def test_reference_fallback_rejects_boolean_and_skips_uppercase_http_image_path(self) -> None:
+        adapter = get_dataset_adapter("mmhal")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "mmhal_refs.json"
+            src.write_text(
+                json.dumps(
+                    [
+                        {
+                            "image_path": "HTTPS://example.com/ignored.jpg",
+                            "image_filename": "001.jpg",
+                            "question": "Q1?",
+                            "gt_answer": "   ",
+                            "reference": "Fallback answer.",
+                        },
+                        {
+                            "image_filename": "002.jpg",
+                            "question": "Q2?",
+                            "gt_answer": "",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            samples = adapter.load(src)
+            self.assertEqual(samples[0].image_ref, "datasets/mmhal/images/001.jpg")
+            self.assertEqual(samples[0].reference, "Fallback answer.")
+            self.assertIsNone(samples[1].reference)
+
+            bad_bool = root / "mmhal_bool.json"
+            bad_bool.write_text(
+                json.dumps([{"image_filename": "001.jpg", "question": "Q?", "gt_answer": True}]),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetValidationError, "Boolean"):
+                adapter.load(bad_bool)
+
 
 if __name__ == "__main__":
     unittest.main()
