@@ -20,4 +20,5 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: python -m unittest discover -s worker/tests -v
       - run: python -m worker contracts/examples/premise-demo.json
