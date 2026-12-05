@@ -232,6 +232,162 @@ class DatasetImporterTests(unittest.TestCase):
             # With --overwrite it succeeds
             subprocess.run([*cmd, "--overwrite"], check=True, capture_output=True, text=True)
 
+    def test_import_rejects_mismatched_sample_ids_instead_of_silent_positional_pairing(self) -> None:
+        template = [
+            {"sample_id": "mmhal-001", "image_filename": "a.jpg", "question": "Q1?", "gt_answer": "A1"},
+            {"sample_id": "mmhal-002", "image_filename": "b.jpg", "question": "Q2?", "gt_answer": "A2"},
+        ]
+        mismatched_responses = [
+            {"sample_id": "mmhal-001", "model_answer": "Ans 1"},
+            {"sample_id": "mmhal-999", "model_answer": "Wrong sample"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tpath = root / "template.json"
+            rpath = root / "responses.json"
+            tpath.write_text(json.dumps(template), encoding="utf-8")
+            rpath.write_text(json.dumps(mismatched_responses), encoding="utf-8")
+
+            with self.assertRaisesRegex(DatasetValidationError, "mmhal-002"):
+                import_historical_run(
+                    dataset_id="mmhal",
+                    responses_path=rpath,
+                    template_path=tpath,
+                    run_id="bad-join",
+                    model_id="demo/model",
+                    model_label="Demo",
+                )
+
+    def test_import_hallusionbench_supports_sliced_and_reordered_two_file_join(self) -> None:
+        template = [
+            {
+                "category": "VD",
+                "subcategory": "illusion",
+                "visual_input": 1,
+                "set_id": "0",
+                "figure_id": "0",
+                "question_id": "0",
+                "question": "Equal lines?",
+                "gt_answer": "1",
+                "filename": "VD/illusion/0_0.png",
+            },
+            {
+                "category": "VS",
+                "subcategory": "chart",
+                "visual_input": 0,
+                "set_id": "1",
+                "figure_id": "0",
+                "question_id": "0",
+                "question": "What is 2 + 2?",
+                "gt_answer": "1",
+                "filename": None,
+            },
+        ]
+        reordered_responses = [
+            {
+                "category": "VS",
+                "subcategory": "chart",
+                "visual_input": "0",
+                "set_id": "1",
+                "figure_id": "0",
+                "question_id": "0",
+                "response": "Four",
+            },
+            {
+                "category": "VD",
+                "subcategory": "illusion",
+                "visual_input": "1",
+                "set_id": "0",
+                "figure_id": "0",
+                "question_id": "0",
+                "response": "Yes, equal",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tpath = root / "hb_template.json"
+            rpath = root / "hb_resp.json"
+            tpath.write_text(json.dumps(template), encoding="utf-8")
+            rpath.write_text(json.dumps(reordered_responses), encoding="utf-8")
+
+            # Reordered two-file join must pair by composite HallusionBench ID, not row index
+            joined = import_historical_run(
+                dataset_id="hallusionbench",
+                responses_path=rpath,
+                template_path=tpath,
+                run_id="hb-reordered",
+                model_id="demo/model",
+                model_label="Demo",
+            )
+            self.assertEqual(joined["samples"][0]["response"], "Yes, equal")
+            self.assertEqual(joined["samples"][1]["response"], "Four")
+
+            # Sliced single-file import (limit=1) must also succeed
+            sliced_src = root / "hb_single.json"
+            sliced_src.write_text(
+                json.dumps([{**template[0], "response": "Yes"}, {**template[1], "response": "Four"}]),
+                encoding="utf-8",
+            )
+            sliced = import_historical_run(
+                dataset_id="hallusionbench",
+                responses_path=sliced_src,
+                run_id="hb-sliced",
+                model_id="demo/model",
+                model_label="Demo",
+                limit=1,
+            )
+            self.assertEqual(len(sliced["samples"]), 1)
+            self.assertEqual(sliced["samples"][0]["response"], "Yes")
+
+    def test_import_pope_directory_prunes_strategies_rejects_duplicates_and_matches_zero_padded_qid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tdir = root / "pope_template"
+            rdir = root / "pope_resp"
+            tdir.mkdir()
+            rdir.mkdir()
+
+            (tdir / "coco_pope_adversarial.json").write_text(
+                '{"question_id": 7, "image": "COCO_7.jpg", "text": "Is there a bus?", "label": "yes"}\n',
+                encoding="utf-8",
+            )
+            (tdir / "coco_pope_random.json").write_text("CORRUPT UNSELECTED SPLIT", encoding="utf-8")
+
+            # Zero-padded string question_id "007" in response + broken unselected split file
+            (rdir / "coco_pope_adversarial.json").write_text(
+                '{"question_id": "007", "prediction": "Yes, a red bus."}\n',
+                encoding="utf-8",
+            )
+            (rdir / "coco_pope_random.json").write_text("CORRUPT UNSELECTED RESP SPLIT", encoding="utf-8")
+
+            bundle = import_historical_run(
+                dataset_id="pope",
+                responses_path=rdir,
+                template_path=tdir,
+                run_id="pope-adv-only",
+                model_id="demo/model",
+                model_label="Demo",
+                strategies=["adversarial"],
+            )
+            self.assertEqual(bundle["samples"][0]["sample_id"], "pope-adversarial-7")
+            self.assertEqual(bundle["samples"][0]["response"], "Yes, a red bus.")
+
+            # Duplicate sample_id in POPE response directory must raise DatasetValidationError
+            (rdir / "coco_pope_adversarial.json").write_text(
+                '{"question_id": 7, "prediction": "First"}\n{"question_id": "07", "prediction": "Dup"}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetValidationError, "Duplicate"):
+                import_historical_run(
+                    dataset_id="pope",
+                    responses_path=rdir,
+                    template_path=tdir,
+                    run_id="pope-dup",
+                    model_id="demo/model",
+                    model_label="Demo",
+                    strategies=["adversarial"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

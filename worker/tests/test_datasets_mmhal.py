@@ -132,6 +132,25 @@ class MMHalAdapterTests(unittest.TestCase):
             with self.assertRaises(DatasetValidationError):
                 adapter.load(src, artifact_root=root, require_images=True)
 
+    def test_empty_sample_id_with_zero_id_and_unsupported_strategies_rejected(self) -> None:
+        adapter = get_dataset_adapter("mmhal")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "mmhal_blank_sid.json"
+            src.write_text(
+                json.dumps(
+                    [
+                        {"sample_id": "", "id": 0, "image_filename": "a.jpg", "question": "Q0?", "gt_answer": "A0"},
+                        {"sample_id": "", "id": 1, "image_filename": "b.jpg", "question": "Q1?", "gt_answer": "A1"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            samples = adapter.load(src)
+            self.assertEqual([s.sample_id for s in samples], ["mmhal-001", "mmhal-002"])
+
+            with self.assertRaisesRegex(DatasetValidationError, "strategies"):
+                adapter.load(src, strategies=["adversarial"])
+
 
 if __name__ == "__main__":
     unittest.main()

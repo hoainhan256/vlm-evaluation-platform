@@ -129,6 +129,47 @@ def _extract_pope_image_name(row: dict[str, Any], sample_id: str) -> str:
     raise DatasetValidationError(f"Missing image filename in POPE sample {sample_id}")
 
 
+def normalize_pope_qid(raw_qid: Any) -> int | str | None:
+    """Normalize POPE question_id consistently (e.g. '007' -> 7) across dataset & response loaders."""
+    if raw_qid is None or isinstance(raw_qid, bool) or str(raw_qid).strip() == "":
+        return None
+    if isinstance(raw_qid, int):
+        return raw_qid
+    text = str(raw_qid).strip()
+    return int(text) if text.isdigit() else text
+
+
+def try_derive_pope_sample_id(
+    row: dict[str, Any],
+    *,
+    file_strategy: str | None = None,
+    default_strategy: str | None = None,
+) -> tuple[str, str | None]:
+    """Return (derived_or_explicit_sample_id, normalized_strategy) or ('', strategy)."""
+    raw_strat = (
+        row.get("strategy")
+        or row.get("category")
+        or row.get("pope_strategy")
+        or file_strategy
+        or default_strategy
+    )
+    strat = str(raw_strat).strip().lower() if raw_strat is not None and str(raw_strat).strip() else None
+    raw_sid = row.get("sample_id")
+    if raw_sid is not None and str(raw_sid).strip():
+        sid = str(raw_sid).strip()
+        if strat is None:
+            for known in POPE_STRATEGIES:
+                if sid.startswith(f"pope-{known}-"):
+                    strat = known
+                    break
+        return sid, strat
+    raw_qid = row.get("question_id") if row.get("question_id") is not None else row.get("id")
+    qid = normalize_pope_qid(raw_qid)
+    if strat in _STRATEGY_ORDER and qid is not None:
+        return f"pope-{strat}-{qid}", strat
+    return "", strat
+
+
 class POPEDatasetAdapter(BaseDatasetAdapter):
     """Streaming dataset adapter for POPE (random, popular, adversarial splits)."""
 

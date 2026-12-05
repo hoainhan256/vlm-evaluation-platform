@@ -42,7 +42,8 @@ def _parse_int_id(value: Any) -> int | None:
 def _derive_mmhal_sample_ids(rows: list[dict[str, Any]]) -> list[str]:
     numeric_ids: set[int] = set()
     for row in rows:
-        if row.get("sample_id") is not None:
+        raw_sid = row.get("sample_id")
+        if raw_sid is not None and str(raw_sid).strip():
             continue
         parsed = _parse_int_id(row.get("id"))
         if parsed is not None:
@@ -129,8 +130,11 @@ class MMHalDatasetAdapter(BaseDatasetAdapter):
         limit: int | None = None,
         require_images: bool = False,
         revision: str | None = None,
+        strategies: Sequence[str] | None = None,
         **_: Any,
     ) -> LoadedDataset:
+        if strategies is not None:
+            raise DatasetValidationError("MMHal-Bench does not support strategies filter")
         src = Path(source_path)
         rows = read_records_utf8(src)
         derived_ids = _derive_mmhal_sample_ids(rows)

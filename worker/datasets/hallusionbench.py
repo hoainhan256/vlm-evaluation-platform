@@ -91,6 +91,37 @@ def _extract_hb_image_rel(row: dict[str, Any], sample_id: str) -> str:
     )
 
 
+def try_derive_hb_sample_id(row: dict[str, Any]) -> str:
+    """Derive canonical HallusionBench sample_id when identifying fields exist, else ''."""
+    raw_sid = row.get("sample_id")
+    if raw_sid is not None and str(raw_sid).strip():
+        return str(raw_sid).strip()
+    for req in ("category", "set_id", "figure_id", "question_id"):
+        val = row.get(req)
+        if val is None or isinstance(val, bool) or not str(val).strip():
+            return ""
+    raw_vis = row.get("visual_input")
+    if isinstance(raw_vis, bool) or raw_vis is None:
+        return ""
+    if isinstance(raw_vis, int):
+        vis = raw_vis
+    elif isinstance(raw_vis, str) and raw_vis.strip().isdigit():
+        vis = int(raw_vis.strip())
+    else:
+        return ""
+    if vis < 0:
+        return ""
+    cat = str(row["category"]).strip()
+    raw_sub = row.get("subcategory")
+    sub = str(raw_sub).strip() if raw_sub is not None and not isinstance(raw_sub, bool) else ""
+    s_id = str(row["set_id"]).strip()
+    f_id = str(row["figure_id"]).strip()
+    q_id = str(row["question_id"]).strip()
+    if sub:
+        return f"hb-{cat}-{sub}-{s_id}-{f_id}-{q_id}-v{vis}"
+    return f"hb-{cat}-{s_id}-{f_id}-{q_id}-v{vis}"
+
+
 class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
     """Dataset adapter for HallusionBench (preserving pair/figure groups and text-only controls)."""
 
@@ -130,8 +161,11 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
         limit: int | None = None,
         require_images: bool = False,
         revision: str | None = None,
+        strategies: Sequence[str] | None = None,
         **_: Any,
     ) -> LoadedDataset:
+        if strategies is not None:
+            raise DatasetValidationError("HallusionBench does not support strategies filter")
         src = Path(source_path)
         selected = apply_scope_filter(
             self._stream_raw_entries(src),

@@ -6,9 +6,16 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .base import DatasetInfo, DatasetSample, DatasetValidationError, _require_nonempty_str
+from .hallusionbench import try_derive_hb_sample_id
 from .io import read_records_utf8, validate_run_bundle
-from .mmhal import _derive_mmhal_sample_ids
-from .pope import _detect_filename_strategy, _discover_pope_files
+from .mmhal import _derive_mmhal_sample_ids, _parse_int_id
+from .pope import (
+    _detect_filename_strategy,
+    _discover_pope_files,
+    _infer_strategies_from_sample_ids,
+    _normalize_strategies,
+    try_derive_pope_sample_id,
+)
 from .registry import get_dataset_adapter
 
 _RESPONSE_KEYS = ("response", "model_answer", "prediction", "output", "model_output")
@@ -99,69 +106,81 @@ def _normalize_status(row: dict[str, Any], raw_response: str | None, sample_id: 
     return "queued"
 
 
+def _has_explicit_mmhal_id(row: dict[str, Any]) -> bool:
+    raw_sid = row.get("sample_id")
+    if raw_sid is not None and str(raw_sid).strip():
+        return True
+    raw_id = row.get("id")
+    if _parse_int_id(raw_id) is not None:
+        return True
+    return isinstance(raw_id, str) and bool(raw_id.strip())
+
+
 def _index_response_rows(
     dataset_id: str,
     responses_path: Path,
     *,
+    strategies: Sequence[str] | None = None,
+    sample_ids: Sequence[str] | None = None,
     default_strategy: str | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[str], dict[str, dict[str, Any]]]:
     ds_key = dataset_id.strip().lower()
-    if ds_key == "pope" and responses_path.is_dir():
-        files = _discover_pope_files(responses_path, None)
+    if ds_key == "pope":
+        explicit_strategies = _normalize_strategies(strategies)
+        inferred_strategies = (
+            explicit_strategies
+            if explicit_strategies is not None
+            else _infer_strategies_from_sample_ids(sample_ids)
+        )
+        files = _discover_pope_files(responses_path, inferred_strategies)
         all_rows: list[dict[str, Any]] = []
+        row_sids: list[str] = []
         by_sid: dict[str, dict[str, Any]] = {}
         for fpath in files:
             fstrat = _detect_filename_strategy(fpath)
             for row in read_records_utf8(fpath):
+                sid, strat = try_derive_pope_sample_id(
+                    row,
+                    file_strategy=fstrat,
+                    default_strategy=default_strategy,
+                )
+                if explicit_strategies is not None and strat is not None and strat not in explicit_strategies:
+                    continue
                 all_rows.append(row)
-                sid = row.get("sample_id")
-                if sid is None or not str(sid).strip():
-                    strat = (
-                        row.get("strategy")
-                        or row.get("category")
-                        or row.get("pope_strategy")
-                        or fstrat
-                        or default_strategy
-                    )
-                    qid = row.get("question_id") if row.get("question_id") is not None else row.get("id")
-                    if strat and qid is not None:
-                        sid = f"pope-{str(strat).strip().lower()}-{str(qid).strip()}"
-                if sid is not None and str(sid).strip():
-                    by_sid[str(sid).strip()] = row
-        return all_rows, by_sid
+                row_sids.append(sid)
+                if sid:
+                    if sid in by_sid:
+                        raise DatasetValidationError(f"Duplicate sample_id in responses: {sid}")
+                    by_sid[sid] = row
+        return all_rows, row_sids, by_sid
 
     rows = read_records_utf8(responses_path)
+    row_sids = []
     by_sid = {}
+
     if ds_key == "mmhal":
         derived_ids = _derive_mmhal_sample_ids(rows)
-        for sid, row in zip(derived_ids, rows):
-            if sid in by_sid:
-                raise DatasetValidationError(f"Duplicate sample_id in responses: {sid}")
-            by_sid[sid] = row
-        return rows, by_sid
+        for derived_sid, row in zip(derived_ids, rows):
+            sid = derived_sid if _has_explicit_mmhal_id(row) else ""
+            row_sids.append(sid)
+            if sid:
+                if sid in by_sid:
+                    raise DatasetValidationError(f"Duplicate sample_id in responses: {sid}")
+                by_sid[sid] = row
+        return rows, row_sids, by_sid
 
-    fstrat = _detect_filename_strategy(responses_path) if ds_key == "pope" else None
     for row in rows:
-        raw_sid = row.get("sample_id")
-        if raw_sid is not None and str(raw_sid).strip():
-            sid = str(raw_sid).strip()
-        elif ds_key == "pope":
-            strat = (
-                row.get("strategy")
-                or row.get("category")
-                or row.get("pope_strategy")
-                or fstrat
-                or default_strategy
-            )
-            qid = row.get("question_id") if row.get("question_id") is not None else row.get("id")
-            sid = f"pope-{str(strat).strip().lower()}-{str(qid).strip()}" if strat and qid is not None else ""
+        if ds_key == "hallusionbench":
+            sid = try_derive_hb_sample_id(row)
         else:
-            sid = ""
+            raw_sid = row.get("sample_id")
+            sid = str(raw_sid).strip() if raw_sid is not None and str(raw_sid).strip() else ""
+        row_sids.append(sid)
         if sid:
             if sid in by_sid:
                 raise DatasetValidationError(f"Duplicate sample_id in responses: {sid}")
             by_sid[sid] = row
-    return rows, by_sid
+    return rows, row_sids, by_sid
 
 
 def import_historical_run(
@@ -197,26 +216,34 @@ def import_historical_run(
     if not loaded.samples:
         raise DatasetValidationError("Dataset source yielded zero samples")
 
-    resp_rows, resp_by_sid = _index_response_rows(
+    resp_rows, row_sids, resp_by_sid = _index_response_rows(
         adapter.descriptor.id,
         resp_path,
+        strategies=adapter_kwargs.get("strategies"),
+        sample_ids=adapter_kwargs.get("sample_ids"),
         default_strategy=adapter_kwargs.get("default_strategy"),
     )
 
     matched_pairs: list[tuple[DatasetSample, dict[str, Any]]] = []
     for idx, sample in enumerate(loaded.samples):
         row = resp_by_sid.get(sample.sample_id)
-        if row is None and len(resp_rows) == len(loaded.samples):
-            row = resp_rows[idx]
+        # Positional fallback is allowed ONLY when the response row carries no explicit/derived ID
+        if row is None and len(resp_rows) == len(loaded.samples) and row_sids[idx] == "":
+            candidate = resp_rows[idx]
+            cand_q = candidate.get("question")
+            if cand_q is None:
+                cand_q = candidate.get("text")
+            if cand_q is None or not str(cand_q).strip() or str(cand_q).strip() == sample.question:
+                row = candidate
+
         if row is None:
             raise DatasetValidationError(
                 f"Missing response record for canonical sample {sample.sample_id} in {resp_path}"
             )
         matched_pairs.append((sample, row))
 
-    # Guard against accidentally importing an unfilled template (all blank strings with no explicit status)
     if all(
-        (r.get("status") is None and r.get("inference_status") is None)
+        not str(r.get("status") or r.get("inference_status") or "").strip()
         and (_extract_raw_response(r) or "") == ""
         for _, r in matched_pairs
     ):
