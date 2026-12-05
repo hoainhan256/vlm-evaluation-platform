@@ -1,0 +1,50 @@
+"""Public dataset adapter interface for VLM benchmark runner and evaluator."""
+
+from .base import (
+    BaseDatasetAdapter,
+    DatasetAdapter,
+    DatasetAdapterError,
+    DatasetDescriptor,
+    DatasetInfo,
+    DatasetSample,
+    DatasetValidationError,
+    EvaluationInput,
+    LoadedDataset,
+    ModelInput,
+    compute_source_revision,
+    resolve_image_path,
+    validate_relative_ref,
+)
+from .io import iter_records_utf8, read_json_utf8, read_records_utf8, validate_run_bundle
+from .mmhal import MMHalDatasetAdapter
+from .registry import (
+    get_dataset_adapter,
+    list_dataset_adapters,
+    list_dataset_descriptors,
+    register_dataset_adapter,
+)
+
+__all__ = [
+    "BaseDatasetAdapter",
+    "DatasetAdapter",
+    "DatasetAdapterError",
+    "DatasetDescriptor",
+    "DatasetInfo",
+    "DatasetSample",
+    "DatasetValidationError",
+    "EvaluationInput",
+    "LoadedDataset",
+    "MMHalDatasetAdapter",
+    "ModelInput",
+    "compute_source_revision",
+    "get_dataset_adapter",
+    "iter_records_utf8",
+    "list_dataset_adapters",
+    "list_dataset_descriptors",
+    "read_json_utf8",
+    "read_records_utf8",
+    "register_dataset_adapter",
+    "resolve_image_path",
+    "validate_relative_ref",
+    "validate_run_bundle",
+]
