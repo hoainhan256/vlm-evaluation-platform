@@ -6,6 +6,7 @@ from typing import Type
 
 from .base import BaseDatasetAdapter, DatasetDescriptor, DatasetValidationError
 from .mmhal import MMHalDatasetAdapter
+from .pope import POPEDatasetAdapter
 
 _REGISTRY: dict[str, Type[BaseDatasetAdapter]] = {}
 
@@ -43,3 +44,4 @@ def list_dataset_descriptors() -> list[DatasetDescriptor]:
 
 
 register_dataset_adapter("mmhal", MMHalDatasetAdapter)
+register_dataset_adapter("pope", POPEDatasetAdapter)

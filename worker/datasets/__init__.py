@@ -17,6 +17,7 @@ from .base import (
 )
 from .io import iter_records_utf8, read_json_utf8, read_records_utf8, validate_run_bundle
 from .mmhal import MMHalDatasetAdapter
+from .pope import POPEDatasetAdapter
 from .registry import (
     get_dataset_adapter,
     list_dataset_adapters,
@@ -36,6 +37,7 @@ __all__ = [
     "LoadedDataset",
     "MMHalDatasetAdapter",
     "ModelInput",
+    "POPEDatasetAdapter",
     "compute_source_revision",
     "get_dataset_adapter",
     "iter_records_utf8",
