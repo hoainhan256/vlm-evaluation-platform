@@ -15,6 +15,7 @@ from .base import (
     resolve_image_path,
     validate_relative_ref,
 )
+from .hallusionbench import HallusionBenchDatasetAdapter
 from .io import iter_records_utf8, read_json_utf8, read_records_utf8, validate_run_bundle
 from .mmhal import MMHalDatasetAdapter
 from .pope import POPEDatasetAdapter
@@ -34,6 +35,7 @@ __all__ = [
     "DatasetSample",
     "DatasetValidationError",
     "EvaluationInput",
+    "HallusionBenchDatasetAdapter",
     "LoadedDataset",
     "MMHalDatasetAdapter",
     "ModelInput",

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Type
 
 from .base import BaseDatasetAdapter, DatasetDescriptor, DatasetValidationError
+from .hallusionbench import HallusionBenchDatasetAdapter
 from .mmhal import MMHalDatasetAdapter
 from .pope import POPEDatasetAdapter
 
@@ -43,5 +44,6 @@ def list_dataset_descriptors() -> list[DatasetDescriptor]:
     return [_REGISTRY[key].descriptor for key in sorted(_REGISTRY)]
 
 
+register_dataset_adapter("hallusionbench", HallusionBenchDatasetAdapter)
 register_dataset_adapter("mmhal", MMHalDatasetAdapter)
 register_dataset_adapter("pope", POPEDatasetAdapter)
