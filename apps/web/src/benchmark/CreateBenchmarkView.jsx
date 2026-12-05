@@ -1,0 +1,290 @@
+import { useEffect, useMemo, useState } from 'react';
+import { BackendNotice } from './BackendNotice.jsx';
+import { sampleIdFor } from './catalog.js';
+import { buildJobPayload } from './jobs.js';
+import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validateScope } from './selection.js';
+
+const LARGE_RUN = 100;
+const FIRST_TRIAL_MAX = 8;
+
+function Choice({ name, value, checked, disabled, onChange, title, detail, chips }) {
+  return (
+    <label className={`choice${checked ? ' is-checked' : ''}${disabled ? ' is-disabled' : ''}`}>
+      <input type="radio" name={name} value={value} checked={checked} disabled={disabled} onChange={() => onChange(value)} />
+      <span className="choice-body">
+        <strong>{title}</strong>
+        <span className="choice-detail">{detail}</span>
+      </span>
+      <span className="chips">
+        {chips.map((chip) => (
+          <span key={chip.text} className={`chip${chip.tone ? ` chip-${chip.tone}` : ''}`}>{chip.text}</span>
+        ))}
+      </span>
+    </label>
+  );
+}
+
+function modelChips(model) {
+  const chips = [];
+  if (model.kind === 'local') chips.push({ text: 'Chạy local' });
+  if (model.requires_gpu) chips.push({ text: 'Cần GPU' });
+  if (model.availability !== 'ready') chips.push({ text: 'Chưa tải về máy', tone: 'warn' });
+  return chips;
+}
+
+function ModelFieldset({ models, value, onChange }) {
+  const local = models.filter((model) => model.kind === 'local');
+  const fake = models.filter((model) => model.kind !== 'local');
+  const render = (model) => (
+    <Choice
+      key={model.id}
+      name="model"
+      value={model.id}
+      checked={value === model.id}
+      disabled={model.availability !== 'ready'}
+      onChange={onChange}
+      title={model.label}
+      detail={model.repo ? `${model.params}. Nguồn ${model.repo}` : model.params}
+      chips={modelChips(model)}
+    />
+  );
+  return (
+    <fieldset className="panel">
+      <legend>Model</legend>
+      <p className="panel-help">Chọn một model đã có trên máy. Model chưa tải về không chọn được.</p>
+      <div className="choice-group">
+        <h3>Model chạy trên máy</h3>
+        {local.map(render)}
+      </div>
+      {fake.length > 0 && (
+        <div className="choice-group">
+          <h3>Model giả để thử luồng chạy</h3>
+          {fake.map(render)}
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+function DatasetFieldset({ datasets, value, onChange }) {
+  return (
+    <fieldset className="panel">
+      <legend>Dataset</legend>
+      <div className="choice-group">
+        {datasets.map((dataset) => (
+          <Choice
+            key={dataset.id}
+            name="dataset"
+            value={dataset.id}
+            checked={value === dataset.id}
+            onChange={onChange}
+            title={dataset.label}
+            detail={dataset.description}
+            chips={[
+              { text: `${dataset.total.toLocaleString('vi-VN')} mẫu${dataset.total_confirmed ? '' : ' (ước lượng)'}`, tone: dataset.total_confirmed ? undefined : 'warn' },
+            ]}
+          />
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function NumberField({ id, label, value, onChange, error, max, hint }) {
+  const describedBy = [error ? `${id}-error` : null, hint ? `${id}-hint` : null].filter(Boolean).join(' ') || undefined;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min="0"
+        max={max}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={error ? 'true' : undefined}
+        aria-describedby={describedBy}
+      />
+      {hint && <span className="field-hint" id={`${id}-hint`}>{hint}</span>}
+      {error && <span className="field-error" id={`${id}-error`} role="alert">{error}</span>}
+    </div>
+  );
+}
+
+function ScopeFieldset({ scope, onChange, dataset, check }) {
+  const set = (patch) => onChange({ ...scope, ...patch });
+  const total = dataset?.total ?? 0;
+  const active = SCOPE_MODES.find((mode) => mode.id === scope.mode);
+  const { errors } = check;
+  return (
+    <fieldset className="panel">
+      <legend>Phạm vi mẫu</legend>
+      <div className="segmented">
+        {SCOPE_MODES.map((mode) => (
+          <label key={mode.id} className={scope.mode === mode.id ? 'is-checked' : ''}>
+            <input type="radio" name="scope-mode" value={mode.id} checked={scope.mode === mode.id} onChange={() => set({ mode: mode.id })} />
+            <span>{mode.label}</span>
+          </label>
+        ))}
+      </div>
+      <p className="panel-help" id="scope-hint">{active?.hint}</p>
+      {!dataset && <p className="field-error">Hãy chọn dataset để đặt phạm vi mẫu.</p>}
+      {dataset && (
+        <div className="field-row">
+          {(scope.mode === 'first' || scope.mode === 'random') && (
+            <NumberField id="scope-count" label="Số mẫu" value={scope.count} onChange={(count) => set({ count })} error={errors.count} max={total} hint={`Tối đa ${total.toLocaleString('vi-VN')}`} />
+          )}
+          {scope.mode === 'random' && (
+            <NumberField id="scope-seed" label="Seed" value={scope.seed} onChange={(seed) => set({ seed })} error={errors.seed} hint="Ghi lại seed để tái lập" />
+          )}
+          {scope.mode === 'range' && (
+            <>
+              <NumberField id="scope-start" label="Từ vị trí" value={scope.start} onChange={(start) => set({ start })} error={errors.start} max={total} />
+              <NumberField id="scope-end" label="Đến vị trí" value={scope.end} onChange={(end) => set({ end })} error={errors.end} max={total} hint={`Dataset có ${total.toLocaleString('vi-VN')} mẫu`} />
+            </>
+          )}
+          {scope.mode === 'list' && (
+            <div className="field field-wide">
+              <label htmlFor="scope-text">Vị trí mẫu</label>
+              <input
+                id="scope-text"
+                type="text"
+                placeholder="1-5, 9, 12-15"
+                value={scope.text}
+                onChange={(event) => set({ text: event.target.value })}
+                aria-invalid={errors.text ? 'true' : undefined}
+                aria-describedby={errors.text ? 'scope-text-error' : 'scope-text-hint'}
+                autoComplete="off"
+              />
+              <span className="field-hint" id="scope-text-hint">Vị trí bắt đầu từ 1, trong khoảng 1–{total.toLocaleString('vi-VN')}.</span>
+              {errors.text && <span className="field-error" id="scope-text-error" role="alert">{errors.text}</span>}
+            </div>
+          )}
+        </div>
+      )}
+      {check.ok && dataset && (
+        <p className="scope-preview" aria-live="polite">
+          Sẽ chạy <strong>{check.positions.length.toLocaleString('vi-VN')}</strong> / {total.toLocaleString('vi-VN')} mẫu
+          {check.positions.length <= 3
+            ? `: ${check.positions.map((position) => sampleIdFor(dataset, position)).join(', ')}`
+            : `, từ ${sampleIdFor(dataset, check.positions[0])} đến ${sampleIdFor(dataset, check.positions[check.positions.length - 1])}`}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+function collectNotes({ model, dataset, check }) {
+  const notes = [];
+  const count = check.ok ? check.positions.length : 0;
+  if (count > LARGE_RUN) {
+    notes.push({ tone: 'warn', text: `Lượt chạy lớn (${count.toLocaleString('vi-VN')} mẫu). Theo docs/ARCHITECTURE.md, B02 và B03 cần chốt cách lưu run/sample phân trang trước khi chạy lớn.` });
+  } else if (count > FIRST_TRIAL_MAX && model?.kind === 'local') {
+    notes.push({ tone: 'info', text: `Lượt thử đầu tiên với model local nên dùng 3–${FIRST_TRIAL_MAX} mẫu (docs/PHAN_CONG.md, B04).` });
+  }
+  if (dataset && !dataset.total_confirmed) {
+    notes.push({ tone: 'info', text: `Số mẫu của ${dataset.label} chỉ là ước lượng. B05 cần xác nhận theo bản dữ liệu nhóm dùng.` });
+  }
+  if (model && model.kind === 'local' && !model.revision) {
+    notes.push({ tone: 'info', text: 'Revision model chưa được ghim. B04 ghi revision khi chạy thật.' });
+  }
+  return notes;
+}
+
+function Summary({ model, dataset, check, notes, blockers, submitting, submitError }) {
+  return (
+    <aside className="summary" aria-label="Tóm tắt lượt chạy">
+      <h2>Tóm tắt lượt chạy</h2>
+      <dl>
+        <div><dt>Model</dt><dd>{model ? model.label : 'Chưa chọn'}</dd></div>
+        <div><dt>Dataset</dt><dd>{dataset ? dataset.label : 'Chưa chọn'}</dd></div>
+        <div><dt>Phạm vi</dt><dd>{check.ok ? describeSelection(check.selection, dataset.total) : 'Chưa hợp lệ'}</dd></div>
+        <div><dt>Số mẫu</dt><dd>{check.ok ? check.positions.length.toLocaleString('vi-VN') : '—'}</dd></div>
+        {check.ok && check.selection.mode !== 'first' && check.selection.mode !== 'range' && (
+          <div><dt>Vị trí</dt><dd>{formatPositions(check.positions, 4)}</dd></div>
+        )}
+      </dl>
+      {notes.length > 0 && (
+        <ul className="notes">
+          {notes.map((note) => <li key={note.text} className={`note-${note.tone}`}>{note.text}</li>)}
+        </ul>
+      )}
+      {submitError && <p className="notice notice-error" role="alert">{submitError}</p>}
+      <button type="submit" className="primary" disabled={blockers.length > 0 || submitting}>
+        {submitting ? 'Đang tạo job…' : 'Bắt đầu chạy'}
+      </button>
+      {blockers.length > 0 && !submitting && <p className="blocker">{blockers[0]}</p>}
+    </aside>
+  );
+}
+
+export function CreateBenchmarkView({ backend, onCreated }) {
+  const [catalog, setCatalog] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [modelId, setModelId] = useState('');
+  const [datasetId, setDatasetId] = useState('');
+  const [scope, setScope] = useState(DEFAULT_SCOPE);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setCatalog(null);
+    setLoadError('');
+    backend.getCatalog().then((data) => {
+      if (cancelled) return;
+      setCatalog(data);
+      setModelId((current) => current || (data.models.find((m) => m.kind === 'local' && m.availability === 'ready') ?? data.models.find((m) => m.availability === 'ready'))?.id || '');
+      setDatasetId((current) => current || data.datasets[0]?.id || '');
+    }).catch((error) => { if (!cancelled) setLoadError(error.message); });
+    return () => { cancelled = true; };
+  }, [backend]);
+
+  const model = catalog?.models.find((item) => item.id === modelId) ?? null;
+  const dataset = catalog?.datasets.find((item) => item.id === datasetId) ?? null;
+  const check = useMemo(() => validateScope(scope, dataset?.total ?? 0), [scope, dataset]);
+  const notes = useMemo(() => collectNotes({ model, dataset, check }), [model, dataset, check]);
+
+  const blockers = [];
+  if (!model) blockers.push('Chọn một model để tiếp tục.');
+  if (!dataset) blockers.push('Chọn một dataset để tiếp tục.');
+  if (dataset && !check.ok) blockers.push('Sửa phạm vi mẫu có lỗi ở trên để tiếp tục.');
+
+  async function submit(event) {
+    event.preventDefault();
+    if (blockers.length > 0 || submitting) return;
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const job = await backend.createJob(buildJobPayload({ model, dataset, selection: check.selection, positions: check.positions }));
+      onCreated(job);
+    } catch (error) {
+      setSubmitError(error.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="benchmark">
+      <section className="intro">
+        <h1>Tạo benchmark</h1>
+        <p>Chọn model chạy trên máy, dataset và số mẫu. Tiến độ, lỗi và kết quả hiện ở tab Theo dõi.</p>
+      </section>
+      <BackendNotice backend={backend} catalogSource={catalog?.source} />
+      {loadError && <p className="notice notice-error" role="alert">{loadError}</p>}
+      {!catalog && !loadError && <p role="status">Đang tải danh mục model và dataset…</p>}
+      {catalog && (
+        <form className="create-layout" onSubmit={submit} noValidate>
+          <div className="create-form">
+            <ModelFieldset models={catalog.models} value={modelId} onChange={setModelId} />
+            <DatasetFieldset datasets={catalog.datasets} value={datasetId} onChange={setDatasetId} />
+            <ScopeFieldset scope={scope} onChange={setScope} dataset={dataset} check={check} />
+          </div>
+          <Summary model={model} dataset={dataset} check={check} notes={notes} blockers={blockers} submitting={submitting} submitError={submitError} />
+        </form>
+      )}
+    </main>
+  );
+}
