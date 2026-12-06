@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import './benchmark/benchmark.css';
+import { CreateBenchmarkView } from './benchmark/CreateBenchmarkView.jsx';
+import { MonitorView } from './benchmark/MonitorView.jsx';
+import { createBackend } from './benchmark/client.js';
 
 async function getJson(path, signal) {
   const response = await fetch(path, { signal });
@@ -54,7 +58,7 @@ function Details({ sample }) {
   );
 }
 
-function App() {
+function ResultsView() {
   const [index, setIndex] = useState(null);
   const [runId, setRunId] = useState('');
   const [run, setRun] = useState(null);
@@ -81,7 +85,6 @@ function App() {
   const sample = run?.samples.find((item) => item.sample_id === sampleId);
   return (
     <>
-      <header><div className="masthead"><strong>VLM Evaluation Lab</strong><span>Benchmark &amp; phát hiện lỗi</span></div></header>
       <main>
         <section className="intro">
           <h1>Kết quả đánh giá mô hình</h1>
@@ -121,6 +124,50 @@ function App() {
           </>
         )}
       </main>
+    </>
+  );
+}
+
+const backend = createBackend();
+const VIEWS = [
+  { id: 'results', label: 'Kết quả' },
+  { id: 'create', label: 'Tạo benchmark' },
+  { id: 'monitor', label: 'Theo dõi' },
+];
+
+function readRoute() {
+  const [view = '', param = ''] = window.location.hash.replace(/^#\/?/, '').split('/');
+  return { view: VIEWS.some((item) => item.id === view) ? view : 'results', param: decodeURIComponent(param) };
+}
+
+function useHashRoute() {
+  const [route, setRoute] = useState(readRoute);
+  useEffect(() => {
+    const update = () => setRoute(readRoute());
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
+  const go = (view, param = '') => { window.location.hash = param ? `/${view}/${encodeURIComponent(param)}` : `/${view}`; };
+  return [route, go];
+}
+
+function App() {
+  const [route, go] = useHashRoute();
+  return (
+    <>
+      <header>
+        <div className="masthead">
+          <strong>VLM Evaluation Lab</strong>
+          <nav className="main-tabs" aria-label="Chức năng chính">
+            {VIEWS.map((item) => (
+              <a key={item.id} href={`#/${item.id}`} aria-current={route.view === item.id ? 'page' : undefined}>{item.label}</a>
+            ))}
+          </nav>
+        </div>
+      </header>
+      {route.view === 'results' && <ResultsView />}
+      {route.view === 'create' && <CreateBenchmarkView backend={backend} onCreated={(job) => go('monitor', job.job_id)} />}
+      {route.view === 'monitor' && <MonitorView backend={backend} jobId={route.param} onSelect={(id) => go('monitor', id)} />}
     </>
   );
 }

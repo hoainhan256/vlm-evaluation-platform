@@ -1,0 +1,280 @@
+"""HallusionBench dataset adapter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+from .base import (
+    BaseDatasetAdapter,
+    DatasetDescriptor,
+    DatasetInfo,
+    DatasetSample,
+    DatasetValidationError,
+    LoadedDataset,
+    apply_scope_filter,
+    compute_source_revision,
+    resolve_image_path,
+    validate_relative_ref,
+)
+from .io import iter_records_utf8
+
+HALLUSIONBENCH_DESCRIPTOR = DatasetDescriptor(
+    id="hallusionbench",
+    label="HallusionBench",
+    supports_text_only=True,
+    strategies=(),
+    default_subpath="datasets/hallusionbench/HallusionBench.json",
+)
+
+
+def _require_token(row: dict[str, Any], key: str, ctx: str) -> str:
+    val = row.get(key)
+    if val is None or isinstance(val, bool) or not str(val).strip():
+        raise DatasetValidationError(f"Missing {key} in HallusionBench record at {ctx}")
+    return str(val).strip()
+
+
+def _parse_visual_input(raw_val: Any, ctx: str) -> int:
+    if isinstance(raw_val, bool) or raw_val is None:
+        raise DatasetValidationError(f"Invalid visual_input {raw_val!r} in HallusionBench at {ctx}")
+    if isinstance(raw_val, int):
+        parsed = raw_val
+    elif isinstance(raw_val, str) and raw_val.strip().isdigit():
+        parsed = int(raw_val.strip())
+    else:
+        raise DatasetValidationError(f"Invalid visual_input {raw_val!r} in HallusionBench at {ctx}")
+    if parsed < 0:
+        raise DatasetValidationError(f"visual_input must be >= 0 in HallusionBench at {ctx}")
+    return parsed
+
+
+def _normalize_hb_reference(row: dict[str, Any], sample_id: str) -> str | None:
+    for key in ("gt_answer", "reference", "ground_truth", "label"):
+        val = row.get(key)
+        if val is None or isinstance(val, bool):
+            if isinstance(val, bool):
+                raise DatasetValidationError(
+                    f"Boolean gt_answer/reference is invalid in HallusionBench sample {sample_id}"
+                )
+            continue
+        text = str(val).strip().lower()
+        if not text:
+            continue
+        if text in {"0", "no"}:
+            return "0"
+        if text in {"1", "yes"}:
+            return "1"
+        raise DatasetValidationError(
+            f"Invalid HallusionBench gt_answer/reference {val!r} in {sample_id}; expected '0' or '1'"
+        )
+    return None
+
+
+def _extract_hb_image_rel(row: dict[str, Any], sample_id: str) -> str:
+    for key in ("filename", "image_ref", "image_path", "image"):
+        val = row.get(key)
+        if isinstance(val, str) and val.strip():
+            clean = validate_relative_ref(val.strip())
+            for prefix in (
+                "datasets/hallusionbench/images/",
+                "hallusionbench/images/",
+                "images/",
+            ):
+                if clean.startswith(prefix):
+                    clean = clean[len(prefix) :]
+                    break
+            if clean:
+                return clean
+    raise DatasetValidationError(
+        f"Missing image filename for visual HallusionBench sample {sample_id}"
+    )
+
+
+def try_derive_hb_sample_id(row: dict[str, Any]) -> str:
+    """Derive canonical HallusionBench sample_id when identifying fields exist, else ''."""
+    raw_sid = row.get("sample_id")
+    if raw_sid is not None and str(raw_sid).strip():
+        return str(raw_sid).strip()
+    for req in ("category", "set_id", "figure_id", "question_id"):
+        val = row.get(req)
+        if val is None or isinstance(val, bool) or not str(val).strip():
+            return ""
+    raw_vis = row.get("visual_input")
+    if isinstance(raw_vis, bool) or raw_vis is None:
+        return ""
+    if isinstance(raw_vis, int):
+        vis = raw_vis
+    elif isinstance(raw_vis, str) and raw_vis.strip().isdigit():
+        vis = int(raw_vis.strip())
+    else:
+        return ""
+    if vis < 0:
+        return ""
+    cat = str(row["category"]).strip()
+    raw_sub = row.get("subcategory")
+    sub = str(raw_sub).strip() if raw_sub is not None and not isinstance(raw_sub, bool) else ""
+    s_id = str(row["set_id"]).strip()
+    f_id = str(row["figure_id"]).strip()
+    q_id = str(row["question_id"]).strip()
+    if sub:
+        return f"hb-{cat}-{sub}-{s_id}-{f_id}-{q_id}-v{vis}"
+    return f"hb-{cat}-{s_id}-{f_id}-{q_id}-v{vis}"
+
+
+class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
+    """Dataset adapter for HallusionBench (preserving pair/figure groups and text-only controls)."""
+
+    descriptor = HALLUSIONBENCH_DESCRIPTOR
+
+    def _stream_raw_entries(
+        self, src: Path
+    ) -> Iterator[tuple[str, str, str, int, str, str, str, dict[str, Any]]]:
+        for idx, row in enumerate(iter_records_utf8(src)):
+            ctx = f"{src}:{idx}"
+            category = _require_token(row, "category", ctx)
+            raw_sub = row.get("subcategory")
+            subcategory = str(raw_sub).strip() if raw_sub is not None and not isinstance(raw_sub, bool) else ""
+            visual_input = _parse_visual_input(row.get("visual_input"), ctx)
+            set_id = _require_token(row, "set_id", ctx)
+            figure_id = _require_token(row, "figure_id", ctx)
+            question_id = _require_token(row, "question_id", ctx)
+
+            raw_sid = row.get("sample_id")
+            if raw_sid is not None and str(raw_sid).strip():
+                sid = str(raw_sid).strip()
+            elif subcategory:
+                sid = f"hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}"
+            else:
+                sid = f"hb-{category}-{set_id}-{figure_id}-{question_id}-v{visual_input}"
+
+            yield (sid, category, subcategory, visual_input, set_id, figure_id, question_id, row)
+
+    def load_dataset(
+        self,
+        source_path: Path,
+        *,
+        artifact_root: Path | None = None,
+        image_dir: Path | None = None,
+        sample_ids: Sequence[str] | None = None,
+        offset: int = 0,
+        limit: int | None = None,
+        require_images: bool = False,
+        revision: str | None = None,
+        strategies: Sequence[str] | None = None,
+        **_: Any,
+    ) -> LoadedDataset:
+        if strategies is not None:
+            raise DatasetValidationError("HallusionBench does not support strategies filter")
+        src = Path(source_path)
+        selected = apply_scope_filter(
+            self._stream_raw_entries(src),
+            key_fn=lambda entry: entry[0],
+            sample_ids=sample_ids,
+            offset=offset,
+            limit=limit,
+        )
+
+        has_visual = any(entry[3] > 0 for entry in selected)
+        if require_images and has_visual and image_dir is None and artifact_root is None:
+            raise DatasetValidationError(
+                "require_images=True requires either artifact_root or image_dir for visual samples"
+            )
+        resolved_img_root: Path | None = None
+        if require_images and has_visual:
+            resolved_img_root = (
+                Path(image_dir).resolve()
+                if image_dir is not None
+                else Path(artifact_root).resolve()  # type: ignore[union-attr]
+            )
+
+        samples: list[DatasetSample] = []
+        for sid, category, subcategory, visual_input, set_id, figure_id, question_id, row in selected:
+            question = row.get("question")
+            if not isinstance(question, str) or not question.strip():
+                raise DatasetValidationError(f"Missing question in HallusionBench sample {sid}")
+
+            raw_group = row.get("group_id")
+            if raw_group is not None and str(raw_group).strip():
+                group_id = str(raw_group).strip()
+            elif subcategory:
+                group_id = f"{category}-{subcategory}-{set_id}"
+            else:
+                group_id = f"{category}-{set_id}"
+
+            question_group_id = (
+                f"{category}-{subcategory}-{set_id}-{question_id}"
+                if subcategory
+                else f"{category}-{set_id}-{question_id}"
+            )
+            figure_group_id = (
+                f"{category}-{subcategory}-{set_id}-{figure_id}"
+                if subcategory
+                else f"{category}-{set_id}-{figure_id}"
+            )
+
+            if visual_input == 0:
+                image_ref: str | None = None
+                image_path: Path | None = None
+                modality = "text_only"
+            else:
+                rel_img = _extract_hb_image_rel(row, sid)
+                image_ref = f"datasets/hallusionbench/images/{rel_img}"
+                modality = "image_text"
+                if image_dir is not None:
+                    image_path = resolve_image_path(
+                        rel_img,
+                        root_dir=Path(image_dir),
+                        resolved_root=resolved_img_root,
+                        require_exists=require_images,
+                    )
+                elif artifact_root is not None:
+                    image_path = resolve_image_path(
+                        image_ref,
+                        root_dir=Path(artifact_root),
+                        resolved_root=resolved_img_root,
+                        require_exists=require_images,
+                    )
+                else:
+                    image_path = None
+
+            metadata: dict[str, Any] = {
+                "group_id": group_id,
+                "question_group_id": question_group_id,
+                "figure_group_id": figure_group_id,
+                "category": category,
+                "visual_input": visual_input,
+                "set_id": set_id,
+                "figure_id": figure_id,
+                "question_id": question_id,
+                "modality": modality,
+            }
+            if subcategory:
+                metadata["subcategory"] = subcategory
+
+            raw_details = row.get("gt_answer_details")
+            reference_details = (
+                str(raw_details).strip()
+                if raw_details is not None and str(raw_details).strip()
+                else None
+            )
+
+            samples.append(
+                DatasetSample(
+                    sample_id=sid,
+                    question=question.strip(),
+                    image_ref=image_ref,
+                    image_path=image_path,
+                    reference=_normalize_hb_reference(row, sid),
+                    metadata=metadata,
+                    reference_details=reference_details,
+                )
+            )
+
+        resolved_revision = revision if revision is not None else compute_source_revision([src])
+        info = DatasetInfo(
+            id=self.descriptor.id,
+            label=self.descriptor.label,
+            revision=resolved_revision,
+        )
+        return LoadedDataset(info=info, samples=samples)
