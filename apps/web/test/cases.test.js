@@ -43,6 +43,50 @@ test('phân biệt chưa kiểm tra với lỗi kỹ thuật', () => {
   );
 });
 
+test('phân biệt chưa có câu trả lời và finding uncertain', () => {
+  assert.equal(
+    caseState(toCase({ ...base, response: null })),
+    'no-response',
+  );
+
+  const item = toCase({
+    ...base,
+    findings: [
+      { detector_id: 'd', claim: 'c', verdict: 'uncertain', evidence: 'e' },
+    ],
+  });
+  assert.equal(item.verdict, 'uncertain');
+  assert.equal(caseState(item), 'decided');
+});
+
+test('failed không lẫn với unchecked khi lọc và đếm', () => {
+  const failed = toCase({
+    ...base,
+    sample_id: 'f',
+    status: 'failed',
+    response: null,
+    error: 'boom',
+  });
+  const unchecked = toCase({ ...base, sample_id: 'u' });
+
+  assert.deepEqual(
+    filterCases([failed, unchecked], 'failed').map((item) => item.sample_id),
+    ['f'],
+  );
+  assert.deepEqual(
+    filterCases([failed, unchecked], 'unchecked').map((item) => item.sample_id),
+    ['u'],
+  );
+  assert.deepEqual(summarizeCases([failed, unchecked]), {
+    total: 2,
+    contradicted: 0,
+    uncertain: 0,
+    supported: 0,
+    unchecked: 1,
+    failed: 1,
+  });
+});
+
 test('lọc và đếm theo verdict', () => {
   const cases = [
     toCase({

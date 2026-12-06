@@ -36,6 +36,7 @@ export function App() {
     if (!runId) return;
     const controller = new AbortController();
     setRun(null);
+    setError('');
     getJson(`/api/runs/${encodeURIComponent(runId)}`, controller.signal)
       .then((data) => {
         setRun(data);
