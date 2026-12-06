@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-06T13:42:35.659561+00:00",
+  "split_version": "v1.0",
+  "split_mode": "official_approved",
+  "prompt_dev": {
+    "samples": 57,
+    "split_groups": 57,
+    "unique_images": 57,
+    "labels": {
+      "correct": 45,
+      "false_premise": 10,
+      "unclear": 2
+    },
+    "datasets": {
+      "Shengcao1006/MMHal-Bench": 57
+    },
+    "models": {
+      "Qwen/Qwen3-VL-4B-Instruct": 57
+    }
+  },
+  "evaluation": {
+    "samples": 39,
+    "split_groups": 39,
+    "unique_images": 39,
+    "labels": {
+      "correct": 30,
+      "false_premise": 7,
+      "unclear": 2
+    },
+    "datasets": {
+      "Shengcao1006/MMHal-Bench": 39
+    },
+    "models": {
+      "Qwen/Qwen3-VL-4B-Instruct": 39
+    }
+  }
+}

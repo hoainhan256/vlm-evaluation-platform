@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-06T13:42:35.654448+00:00",
+  "counts": {
+    "total_samples": 96,
+    "eligible_samples": 96,
+    "ineligible_samples": 0,
+    "missing_or_unverified_image": 0,
+    "missing_response": 0,
+    "samples_with_validation_errors": 0,
+    "samples_with_duplicate_flags": 0,
+    "samples_needing_review": 0,
+    "source_ingestion_errors": 0
+  },
+  "inference_status_breakdown": {
+    "completed": 96
+  },
+  "image_status_breakdown": {
+    "verified": 96
+  },
+  "duplicate_summary": {
+    "total_records": 96,
+    "exact_duplicate_uids": [],
+    "flag_counts": {},
+    "clusters": [],
+    "near_duplicate_pairs": []
+  },
+  "source_ingestion_errors": [],
+  "samples_needing_review": []
+}
