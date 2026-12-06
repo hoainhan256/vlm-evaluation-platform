@@ -40,6 +40,6 @@ npm run build
 python -m worker contracts/examples/premise-demo.json
 ```
 
-Đọc [bảng 11 công việc](docs/PHAN_CONG.md), [giao diện tạo và theo dõi benchmark](docs/B01_FRONTEND_BENCHMARK.md), [quy trình đóng góp](CONTRIBUTING.md), [kiến trúc](docs/ARCHITECTURE.md) và [hợp đồng dữ liệu/API](contracts/README.md). Registry model và evaluator sẽ do các đầu việc chuyên trách bổ sung.
+Đọc [bảng 11 công việc](docs/PHAN_CONG.md), [giao diện tạo và theo dõi benchmark](docs/B01_FRONTEND_BENCHMARK.md), [quy trình đóng góp](CONTRIBUTING.md), [kiến trúc](docs/ARCHITECTURE.md) và [hợp đồng dữ liệu/API](contracts/README.md), Adapter SmolVLM2 và cách chạy pilot GPU nằm trong [hướng dẫn B04](docs/B04_MODEL_ADAPTER.md). Registry model và evaluator sẽ do các đầu việc chuyên trách bổ sung.
 
 Repo công khai lưu mã, tài liệu và fixture giả lập. Ảnh dataset thật, trọng số, báo cáo nội bộ, khóa API và kết quả chưa duyệt nằm ngoài Git. Với dữ liệu thử từ dự án trước, ghi repo/commit nguồn, phạm vi và quyền sử dụng trước khi nhập vào môi trường riêng của nhóm.
