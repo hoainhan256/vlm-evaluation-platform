@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file-if-exists=../../.env --watch src/server.js",
-    "test": "node --test",
-    "seed": "node --env-file-if-exists=../../.env src/seed.js"
-  },
+  "dev": "node --env-file-if-exists=../../.env --watch src/server.js",
+  "test": "node --test",
+  "seed": "node --env-file-if-exists=../../.env src/seed.js",
+  "worker:mock": "node --env-file-if-exists=../../.env src/mock-worker.js"
+},
   "dependencies": {
     "ajv": "^8.17.1",
     "express": "^5.1.0",
