@@ -79,6 +79,55 @@ class TestDuplicateDetection(unittest.TestCase):
             self.assertIn("same_image_different_dataset", r2["duplicate_flags"])
             self.assertIn("same_image_different_question", r2["duplicate_flags"])
 
+    def test_flattened_path_extensionless_stem_and_text_only_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_dir = Path(tmp)
+            shutil.copyfile(DEMO_JAR, img_dir / "VS_chart_11_1.png")
+            shutil.copyfile(DEMO_JAR, img_dir / "COCO_val2014_000000000001.png")
+
+            src_hb = SourceEntry(
+                source_id="src-hb",
+                adapter="hallusion_bench",
+                source_path=str(img_dir / "hb.json"),
+                file_type="json",
+                dataset_id="hb",
+                model_id="smol",
+                run_id="r-hb",
+                image_root=str(img_dir),
+            )
+            src_pope = SourceEntry(
+                source_id="src-pope",
+                adapter="pope",
+                source_path=str(img_dir / "pope.jsonl"),
+                file_type="jsonl",
+                dataset_id="pope",
+                model_id="phi4",
+                run_id="r-pope",
+                image_root=str(img_dir),
+            )
+
+            rec_hb_img = normalize_record(
+                RawRecord("src-hb", "hb.json", run_id="r-hb", sample_id="h1", image_ref="./VS/chart/11_1.png", question="Q?", response="Yes", inference_status="completed"),
+                src_hb,
+            )
+            rec_hb_txt = normalize_record(
+                RawRecord("src-hb", "hb.json", run_id="r-hb", sample_id="h2", image_ref=None, question="Text?", response="No", inference_status="completed", metadata={"modality": "text_only"}),
+                src_hb,
+            )
+            rec_pope = normalize_record(
+                RawRecord("src-pope", "pope.jsonl", run_id="r-pope", sample_id="1", image_ref="COCO_val2014_000000000001", question="Q?", response="Yes", inference_status="completed"),
+                src_pope,
+            )
+
+            for rec, src in ((rec_hb_img, src_hb), (rec_hb_txt, src_hb), (rec_pope, src_pope)):
+                resolve_image_identity(rec, source=src)
+
+            self.assertEqual(rec_hb_img["image_verification_status"], "verified")
+            self.assertTrue(str(rec_hb_img["resolved_image_path"]).endswith("VS_chart_11_1.png"))
+            self.assertEqual(rec_hb_txt["image_verification_status"], "not_applicable")
+            self.assertEqual(rec_pope["image_verification_status"], "verified")
+            self.assertTrue(str(rec_pope["resolved_image_path"]).endswith("COCO_val2014_000000000001.png"))
+
 
 if __name__ == "__main__":
     unittest.main()
