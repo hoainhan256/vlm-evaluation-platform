@@ -1,6 +1,6 @@
 # Hướng dẫn cho người phát triển và trợ lý AI
 
-Đây là website thực tập đánh giá mô hình thị giác ngôn ngữ. React và Node.js đọc kết quả mẫu từ JSON hoặc MongoDB. Worker Python hiện kiểm tra được bundle mẫu. Suy luận, chấm và detect tự động là các đầu việc triển khai tiếp.
+Đây là website thực tập đánh giá mô hình thị giác ngôn ngữ. React và Node.js đọc kết quả mẫu từ JSON hoặc MongoDB. Worker Python có adapter dataset, import kết quả cũ và adapter SmolVLM2 chạy pilot qua dòng lệnh. Luồng tạo benchmark trên web hiện dùng mô phỏng. Điều phối job thật, chấm và detect tự động đang triển khai.
 
 ## Đọc trước khi sửa
 

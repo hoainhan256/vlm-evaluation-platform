@@ -40,16 +40,6 @@ def _parse_int_id(value: Any) -> int | None:
 
 
 def _derive_mmhal_sample_ids(rows: list[dict[str, Any]]) -> list[str]:
-    numeric_ids: set[int] = set()
-    for row in rows:
-        raw_sid = row.get("sample_id")
-        if raw_sid is not None and str(raw_sid).strip():
-            continue
-        parsed = _parse_int_id(row.get("id"))
-        if parsed is not None:
-            numeric_ids.add(parsed)
-
-    offset_zero = 1 if (0 in numeric_ids) else 0
     sample_ids: list[str] = []
     for idx, row in enumerate(rows):
         raw_sid = row.get("sample_id")
@@ -59,15 +49,14 @@ def _derive_mmhal_sample_ids(rows: list[dict[str, Any]]) -> list[str]:
         raw_id = row.get("id")
         parsed = _parse_int_id(raw_id)
         if parsed is not None:
-            one_based = parsed + offset_zero
-            if one_based < 1:
+            if parsed < 0:
                 raise DatasetValidationError(f"Invalid MMHal numeric id {raw_id!r} at index {idx}")
-            sample_ids.append(f"mmhal-{one_based:03d}")
+            sample_ids.append(f"mmhal-{parsed:03d}")
             continue
         if isinstance(raw_id, str) and raw_id.strip():
             sample_ids.append(raw_id.strip())
             continue
-        sample_ids.append(f"mmhal-{idx + 1:03d}")
+        sample_ids.append(f"mmhal-{idx:03d}")
     return sample_ids
 
 

@@ -54,7 +54,7 @@ item = eval_map["mmhal-001"]  # EvaluationInput(sample_id, question, reference, 
 
 | Dataset (`dataset.id`) | Quy ước `sample_id` | Quy ước `image_ref` | Khóa chính trong `samples[].metadata` |
 |---|---|---|---|
-| `mmhal` | `mmhal-001` .. `mmhal-096` (1-based hoặc giữ ID nguồn) | `datasets/mmhal/images/<filename>` | `source_index` (`0..95`), `question_type`, `question_topic`, `image_id`, `image_content`, `image_src` |
+| `mmhal` | `mmhal-000` .. `mmhal-095` khi template thiếu ID, khớp hồ sơ baseline. Giữ ID tường minh của nguồn. | `datasets/mmhal/images/<filename>` | `source_index` (`0..95`), `question_type`, `question_topic`, `image_id`, `image_content`, `image_src` |
 | `pope` | `pope-{strategy}-{question_id}` | `datasets/pope/images/<image_name>` | `strategy` (`random` \| `popular` \| `adversarial`), `question_id`, `image_name` |
 | `hallusionbench` | `hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}` | `datasets/hallusionbench/images/<relpath>` hoặc `null` khi `visual_input == 0` | `group_id` (cấp set / chia tập D02), `question_group_id` (`qAcc`), `figure_group_id` (`fAcc`), `category`, `subcategory`, `visual_input`, `set_id`, `figure_id`, `question_id`, `modality` (`image_text` \| `text_only`) |
 

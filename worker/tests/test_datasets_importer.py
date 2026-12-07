@@ -36,14 +36,14 @@ class DatasetImporterTests(unittest.TestCase):
         ]
         separate_responses = [
             {
-                "id": 1,
+                "id": 0,
                 "image": "sample_1",
                 "question": "What animal is on the sofa?",
                 "model_answer": "An orange cat.",
                 "inference_status": "SUCCESS",
             },
             {
-                "id": 2,
+                "id": 1,
                 "image": "sample_2",
                 "question": "How many dogs are there?",
                 "model_answer": "partial text",
@@ -430,7 +430,7 @@ class DatasetImporterTests(unittest.TestCase):
                 model_label="Demo",
                 limit=1,
             )
-            self.assertEqual([s["sample_id"] for s in limited["samples"]], ["mmhal-001"])
+            self.assertEqual([s["sample_id"] for s in limited["samples"]], ["mmhal-000"])
             self.assertEqual(limited["samples"][0]["response"], "First ans")
 
             # Single-file ID-less MMHal with offset=1, limit=1
@@ -443,7 +443,7 @@ class DatasetImporterTests(unittest.TestCase):
                 offset=1,
                 limit=1,
             )
-            self.assertEqual([s["sample_id"] for s in offset_one["samples"]], ["mmhal-002"])
+            self.assertEqual([s["sample_id"] for s in offset_one["samples"]], ["mmhal-001"])
             self.assertEqual(offset_one["samples"][0]["response"], "Second ans")
 
             # Two-file ID-less MMHal without question field, reordered sample_ids
@@ -454,9 +454,9 @@ class DatasetImporterTests(unittest.TestCase):
                 run_id="mmhal-reordered",
                 model_id="demo/model",
                 model_label="Demo",
-                sample_ids=["mmhal-003", "mmhal-001"],
+                sample_ids=["mmhal-002", "mmhal-000"],
             )
-            self.assertEqual([s["sample_id"] for s in reordered["samples"]], ["mmhal-003", "mmhal-001"])
+            self.assertEqual([s["sample_id"] for s in reordered["samples"]], ["mmhal-002", "mmhal-000"])
             self.assertEqual(reordered["samples"][0]["response"], "Third ans")
             self.assertEqual(reordered["samples"][1]["response"], "First ans")
 
@@ -516,16 +516,16 @@ class DatasetImporterTests(unittest.TestCase):
                     "--source",
                     str(src),
                     "--sample-id",
-                    "mmhal-003",
+                    "mmhal-002",
                     "--sample-id",
-                    "mmhal-001",
+                    "mmhal-000",
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
             )
             inspected_json = json.loads(inspected.stdout)
-            self.assertEqual([p["sample_id"] for p in inspected_json["preview"]], ["mmhal-003", "mmhal-001"])
+            self.assertEqual([p["sample_id"] for p in inspected_json["preview"]], ["mmhal-002", "mmhal-000"])
 
             imported = subprocess.run(
                 [
@@ -544,9 +544,9 @@ class DatasetImporterTests(unittest.TestCase):
                     "--model-label",
                     "Demo",
                     "--sample-id",
-                    "mmhal-003",
-                    "--sample-id",
                     "mmhal-002",
+                    "--sample-id",
+                    "mmhal-001",
                     "--limit",
                     "1",
                     "--output",
@@ -559,8 +559,40 @@ class DatasetImporterTests(unittest.TestCase):
             summary = json.loads(imported.stdout)
             self.assertEqual(summary["progress"], {"requested": 1, "outputs": 1})
             bundle = json.loads(out_path.read_text(encoding="utf-8"))
-            self.assertEqual([s["sample_id"] for s in bundle["samples"]], ["mmhal-003"])
+            self.assertEqual([s["sample_id"] for s in bundle["samples"]], ["mmhal-002"])
             self.assertEqual(bundle["samples"][0]["response"], "R3")
+
+
+    def test_import_smollvlm_historical_ids_and_raw_responses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            template = folder / "response_template.json"
+            responses = folder / "predictions.jsonl"
+            template.write_text(json.dumps([
+                {"image_filename": "a.jpg", "question": "Q0?", "gt_answer": "A0"},
+                {"image_filename": "b.jpg", "question": "Q1?", "gt_answer": "A1"},
+            ]), encoding="utf-8")
+            rows = [
+                {"sample_id": "mmhal-001", "question": "Q1?", "raw_prediction": " raw 1 "},
+                {"sample_id": "mmhal-000", "question": "Q0?", "raw_prediction": " raw 0 "},
+            ]
+            def write_rows():
+                responses.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            def import_run():
+                return import_historical_run(
+                    dataset_id="mmhal", responses_path=responses, template_path=template,
+                    run_id="historical", model_id="demo/model", model_label="Demo",
+                )
+            write_rows()
+            bundle = import_run()
+            self.assertEqual(
+                [(row["sample_id"], row["response"]) for row in bundle["samples"]],
+                [("mmhal-000", " raw 0 "), ("mmhal-001", " raw 1 ")],
+            )
+            rows[0]["question"] = "Wrong question"
+            write_rows()
+            with self.assertRaisesRegex(DatasetValidationError, "question does not match"):
+                import_run()
 
 
 if __name__ == "__main__":

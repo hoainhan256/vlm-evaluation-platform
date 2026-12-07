@@ -18,7 +18,7 @@ from .pope import (
 )
 from .registry import get_dataset_adapter
 
-_RESPONSE_KEYS = ("response", "model_answer", "prediction", "output", "model_output")
+_RESPONSE_KEYS = ("raw_prediction", "raw_output", "raw_response", "response", "model_answer", "prediction", "output", "model_output")
 _STATUS_MAP = {
     "completed": "completed",
     "success": "completed",
@@ -264,6 +264,8 @@ def import_historical_run(
             raise DatasetValidationError(
                 f"Missing response record for canonical sample {sample.sample_id} in {resp_path}"
             )
+        if not _matches_question(row, sample.question):
+            raise DatasetValidationError(f"Response question does not match canonical sample {sample.sample_id}")
         matched_pairs.append((sample, row))
 
     if all(
