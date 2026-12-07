@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .config import IMAGE_EXTENSIONS
 from .registry import SourceEntry
 
 _HAS_PIL = importlib.util.find_spec("PIL") is not None
@@ -117,13 +118,26 @@ def _candidate_paths(record: dict[str, Any], source: SourceEntry | None, project
             if key not in seen:
                 seen.add(key)
                 candidates.append(joined)
-            # Also try image_root / basename when image_ref includes an extra subfolder prefix (e.g. "images/foo.jpg")
+            # Also try image_root / basename, flattened path (e.g. ./VS/chart/11_1.png -> VS_chart_11_1.png),
+            # and extensionless image_id stems (e.g. COCO_val2014_000000211674 -> .jpg/.png)
             if source and source.image_root and root == Path(source.image_root):
-                by_name = root / rel.name
-                name_key = str(by_name)
-                if name_key not in seen:
-                    seen.add(name_key)
-                    candidates.append(by_name)
+                extra_names = [rel.name]
+                flattened = cleaned.lstrip("./").lstrip("/").replace("/", "_").replace("\\", "_")
+                if flattened and flattened not in extra_names:
+                    extra_names.append(flattened)
+                for candidate_name in extra_names:
+                    by_name = root / candidate_name
+                    name_key = str(by_name)
+                    if name_key not in seen:
+                        seen.add(name_key)
+                        candidates.append(by_name)
+                    if Path(candidate_name).suffix == "":
+                        for ext in sorted(IMAGE_EXTENSIONS):
+                            with_ext = root / f"{candidate_name}{ext}"
+                            ext_key = str(with_ext)
+                            if ext_key not in seen:
+                                seen.add(ext_key)
+                                candidates.append(with_ext)
     return candidates
 
 
