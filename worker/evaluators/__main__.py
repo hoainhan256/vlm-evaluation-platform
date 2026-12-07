@@ -1,0 +1,78 @@
+"""Run score audits without modifying the input run bundle."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from worker.datasets.io import read_json_utf8
+from .artifact_import import import_benchmark_artifacts
+from .historical import evaluate_historical_bundle
+from .mmhal import audit_mmhal_bundle
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    mmhal = subparsers.add_parser("audit-mmhal", help="Recompute MMHal summary from saved per-sample scores")
+    mmhal.add_argument("bundle", type=Path)
+    mmhal.add_argument("--expected-count", type=int)
+    mmhal.add_argument("--expected-total", type=float)
+    mmhal.add_argument("--expected-below", type=int)
+    imported = subparsers.add_parser("import-artifacts", help="Re-score the cloned project's POPE/HallusionBench pilot results and audit saved MMHal scores")
+    imported.add_argument("--benchmark-root", type=Path, required=True)
+    imported.add_argument("--output-dir", type=Path, default=Path("artifacts/b06"))
+    imported.add_argument("--hallusion-ref", default="origin/benchmark/hallusionbench")
+    imported.add_argument("--overwrite", action="store_true")
+    historical = subparsers.add_parser("evaluate-bundle", help="Re-evaluate a POPE/HallusionBench bundle or audit saved MMHal scores")
+    historical.add_argument("bundle", type=Path)
+    historical.add_argument("--output", type=Path, default=None)
+    historical.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.command == "audit-mmhal":
+            bundle = read_json_utf8(args.bundle)
+            report = audit_mmhal_bundle(
+                bundle,
+                expected_sample_count=args.expected_count,
+                expected_score_total=args.expected_total,
+                expected_below_threshold=args.expected_below,
+            ).to_dict()
+        elif args.command == "import-artifacts":
+            report = import_benchmark_artifacts(
+                args.benchmark_root,
+                args.output_dir,
+                hallusion_ref=args.hallusion_ref,
+                overwrite=args.overwrite,
+            )
+        else:
+            source_path = args.bundle.resolve()
+            output_path = args.output.resolve() if args.output else source_path.with_name(source_path.stem + ".evaluated.bundle.json")
+            if source_path == output_path:
+                raise ValueError("Output path must differ from source bundle; input bundles are never overwritten")
+            if output_path.exists() and not args.overwrite:
+                raise FileExistsError(f"Output bundle exists: {output_path}; pass --overwrite to replace it")
+            source_bundle = read_json_utf8(source_path)
+            evaluated_bundle, summary = evaluate_historical_bundle(source_bundle)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(json.dumps(evaluated_bundle, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            report = {
+                "input_bundle": str(source_path),
+                "output_bundle": str(output_path),
+                "run_id": evaluated_bundle["run_id"],
+                "dataset_id": evaluated_bundle["dataset"]["id"],
+                "evaluated_samples": evaluated_bundle["benchmark"]["evaluated_samples"],
+                "summary": summary,
+            }
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.exit(2, f"Evaluator command failed: {exc}\n")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if isinstance(report, dict) and report.get("all_metrics_match_source") is False:
+        raise SystemExit(1)
+    if isinstance(report, dict) and report.get("ok") is False:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,3 @@
-"""Run-bundle builder and historical inference response importer for B05."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,7 +16,16 @@ from .pope import (
 )
 from .registry import get_dataset_adapter
 
-_RESPONSE_KEYS = ("raw_prediction", "raw_output", "raw_response", "response", "model_answer", "prediction", "output", "model_output")
+_RESPONSE_KEYS = (
+    "raw_prediction",
+    "raw_output",
+    "raw_response",
+    "response",
+    "model_answer",
+    "prediction",
+    "output",
+    "model_output",
+)
 _STATUS_MAP = {
     "completed": "completed",
     "success": "completed",
@@ -45,7 +52,6 @@ def build_queued_bundle(
     model_revision: str | None = None,
     include_reference: bool = True,
 ) -> dict[str, Any]:
-    """Construct a schema-valid queued run-bundle v1.0 for B03 Runner initialization."""
     _require_nonempty_str(run_id, "run_id")
     _require_nonempty_str(model_id, "model_id")
     _require_nonempty_str(model_label, "model_label")
@@ -196,7 +202,6 @@ def import_historical_run(
     dataset_revision: str | None = None,
     **adapter_kwargs: Any,
 ) -> dict[str, Any]:
-    """Import historical model responses into a schema-validated run-bundle v1.0 (source='imported')."""
     _require_nonempty_str(run_id, "run_id")
     _require_nonempty_str(model_id, "model_id")
     _require_nonempty_str(model_label, "model_label")
@@ -240,7 +245,6 @@ def import_historical_run(
     matched_pairs: list[tuple[DatasetSample, dict[str, Any]]] = []
     for idx, sample in enumerate(loaded.samples):
         row = resp_by_sid.get(sample.sample_id)
-        # Positional / source_index fallback is allowed ONLY when the response row carries no explicit/derived ID
         if row is None:
             source_idx = sample.metadata.get("source_index")
             if isinstance(source_idx, int) and not isinstance(source_idx, bool):
@@ -265,7 +269,9 @@ def import_historical_run(
                 f"Missing response record for canonical sample {sample.sample_id} in {resp_path}"
             )
         if not _matches_question(row, sample.question):
-            raise DatasetValidationError(f"Response question does not match canonical sample {sample.sample_id}")
+            raise DatasetValidationError(
+                f"Response question does not match canonical sample {sample.sample_id}"
+            )
         matched_pairs.append((sample, row))
 
     if all(

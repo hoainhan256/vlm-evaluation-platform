@@ -1,5 +1,3 @@
-"""MMHal-Bench dataset adapter."""
-
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
@@ -109,8 +107,6 @@ def _extract_reference(row: dict[str, Any], sample_id: str) -> str | None:
 
 
 class MMHalDatasetAdapter(BaseDatasetAdapter):
-    """Dataset adapter for MMHal-Bench (96-question VLM hallucination benchmark)."""
-
     descriptor = MMHAL_DESCRIPTOR
 
     def load_dataset(
@@ -142,18 +138,14 @@ class MMHalDatasetAdapter(BaseDatasetAdapter):
             limit=limit,
         )
 
-        if require_images and image_dir is None and artifact_root is None:
-            raise DatasetValidationError(
-                "require_images=True requires either artifact_root or image_dir"
-            )
-
         resolved_img_root: Path | None = None
         if require_images:
-            resolved_img_root = (
-                Path(image_dir).resolve()
-                if image_dir is not None
-                else Path(artifact_root).resolve()  # type: ignore[union-attr]
-            )
+            img_root = image_dir if image_dir is not None else artifact_root
+            if img_root is None:
+                raise DatasetValidationError(
+                    "require_images=True requires either artifact_root or image_dir"
+                )
+            resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []
         for idx, sid, row in selected:

@@ -12,13 +12,11 @@ class POPEAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pope_dir = Path(tmp) / "pope"
             pope_dir.mkdir()
-            # Official RUCAIBox/POPE uses .json extension with JSONL lines
             (pope_dir / "coco_pope_random.json").write_text(
                 '{"question_id": 1, "image": "COCO_1.jpg", "text": "Is there a dog?", "label": "Yes"}\n'
                 '{"question_id": 2, "image": "COCO_2.jpg", "text": "Is there a cat?", "answer": "NO"}\n',
                 encoding="utf-8",
             )
-            # Corrupted file in an unselected strategy must not even be opened when strategies=['random']
             (pope_dir / "coco_pope_adversarial.json").write_text("NOT VALID JSON", encoding="utf-8")
 
             adapter = get_dataset_adapter("pope")
@@ -51,14 +49,12 @@ class POPEAdapterTests(unittest.TestCase):
             )
 
             adapter = get_dataset_adapter("pope")
-            # Full directory loads in random -> popular -> adversarial order
             full = adapter.load(pope_dir)
             self.assertEqual(
                 [s.sample_id for s in full],
                 ["pope-random-1", "pope-popular-7", "pope-adversarial-1"],
             )
 
-            # Corrupt random file and verify sample_ids=['pope-popular-7'] prunes random & adversarial
             (pope_dir / "coco_pope_random.json").write_text("BROKEN UNSELECTED FILE", encoding="utf-8")
             subset = adapter.load(pope_dir, sample_ids=["pope-popular-7"])
             self.assertEqual([s.sample_id for s in subset], ["pope-popular-7"])

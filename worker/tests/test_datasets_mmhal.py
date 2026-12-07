@@ -41,7 +41,6 @@ class MMHalAdapterTests(unittest.TestCase):
             src.write_text(json.dumps(rows), encoding="utf-8")
             img_dir = root / "artifacts" / "datasets" / "mmhal" / "images"
             img_dir.mkdir(parents=True)
-            # Only create image for sample 001 — early filtering must skip checking 000!
             (img_dir / "8123456789_abc.jpg").write_bytes(b"\xff\xd8\xff\xd9")
 
             adapter = get_dataset_adapter("mmhal")
@@ -61,7 +60,6 @@ class MMHalAdapterTests(unittest.TestCase):
             self.assertEqual(loaded.samples[0].metadata["source_index"], 1)
             self.assertEqual(loaded.samples[0].reference, "Silver.")
 
-            # Preserves caller's requested sample_ids order
             ordered = adapter.load(src, sample_ids=["mmhal-001", "mmhal-000"])
             self.assertEqual([s.sample_id for s in ordered], ["mmhal-001", "mmhal-000"])
             self.assertEqual(
@@ -69,7 +67,6 @@ class MMHalAdapterTests(unittest.TestCase):
                 "datasets/mmhal/images/7206072054_c53d53b97d_o.jpg",
             )
 
-            # Evaluation map for B06
             eval_map = adapter.load_evaluation_map(src, sample_ids=["mmhal-000"])
             self.assertEqual(eval_map["mmhal-000"].reference, "No one is sitting on the bench.")
             self.assertEqual(eval_map["mmhal-000"].metadata["image_content"], ["bench", "park"])
@@ -85,7 +82,6 @@ class MMHalAdapterTests(unittest.TestCase):
             (imgs / "a.jpg").write_bytes(b"\xff\xd8\xff\xd9")
             (imgs / "b.jpg").write_bytes(b"\xff\xd8\xff\xd9")
 
-            # 1-based sparse IDs matching B04 pilot (1, 17)
             one_based = root / "one_based.json"
             one_based.write_text(
                 json.dumps(
@@ -101,7 +97,6 @@ class MMHalAdapterTests(unittest.TestCase):
             self.assertEqual([s.sample_id for s in s_1based], ["mmhal-001", "mmhal-017"])
             self.assertEqual(s_1based[0].image_path, imgs / "a.jpg")
 
-            # Preserve numeric IDs (0, 1 -> mmhal-000, mmhal-001)
             zero_based = root / "zero_based.json"
             zero_based.write_text(
                 json.dumps(

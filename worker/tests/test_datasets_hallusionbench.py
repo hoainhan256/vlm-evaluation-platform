@@ -83,19 +83,23 @@ class HallusionBenchAdapterTests(unittest.TestCase):
             self.assertEqual(samples[0].metadata["group_id"], "VD-illusion-0")
             self.assertEqual(samples[0].metadata["question_group_id"], "VD-illusion-0-0")
             self.assertEqual(samples[0].metadata["figure_group_id"], "VD-illusion-0-0")
+            self.assertEqual(samples[0].metadata["pair_key"], "VD-illusion-0-0")
+            self.assertEqual(samples[0].metadata["figure_key"], "VD-illusion-0-0")
             self.assertEqual(samples[1].metadata["group_id"], "VD-math-0")
             self.assertEqual(samples[1].metadata["question_group_id"], "VD-math-0-0")
             self.assertEqual(samples[1].metadata["visual_input"], 2)
             self.assertEqual(samples[1].reference, "0")
 
-            # Upstream VS row with visual_input == 0 must force image_ref=None & image_path=None
             self.assertIsNone(samples[2].image_ref)
             self.assertIsNone(samples[2].image_path)
             self.assertEqual(samples[2].metadata["modality"], "text_only")
+            self.assertEqual(samples[2].metadata["pair_key"], "VS-chart-0-0")
+            self.assertNotIn("figure_key", samples[2].metadata)
             self.assertIsNone(samples[2].to_model_input().image_path)
 
             self.assertEqual(samples[3].image_ref, "datasets/hallusionbench/images/VS/chart/0_0.png")
             self.assertEqual(samples[3].metadata["modality"], "image_text")
+            self.assertEqual(samples[3].metadata["figure_key"], "VS-chart-0-0")
 
             self.assertNotIn("gt_answer", samples[0].metadata)
             self.assertNotIn("gt_answer_details", samples[0].metadata)
@@ -217,6 +221,38 @@ class HallusionBenchAdapterTests(unittest.TestCase):
             self.assertEqual(samples[0].metadata["group_id"], "VS-2")
             self.assertEqual(samples[0].metadata["question_group_id"], "VS-2-4")
             self.assertEqual(samples[0].metadata["figure_group_id"], "VS-2-3")
+            self.assertEqual(samples[0].metadata["pair_key"], "VS-2-4")
+            self.assertNotIn("figure_key", samples[0].metadata)
+
+    def test_preserves_explicit_pair_figure_keys_and_normalizes_difficulty(self) -> None:
+        adapter = get_dataset_adapter("hallusionbench")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "hb_custom_keys.json"
+            src.write_text(
+                json.dumps(
+                    [
+                        {
+                            "category": "VD",
+                            "subcategory": "illusion",
+                            "visual_input": 1,
+                            "set_id": "10",
+                            "figure_id": "1",
+                            "question_id": "0",
+                            "question": "Custom keys?",
+                            "gt_answer": "0",
+                            "filename": "VD/illusion/10_1.png",
+                            "pair_key": "custom-pair-10",
+                            "figure_key": "custom-fig-10-1",
+                            "difficulty": "  Hard ",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            samples = adapter.load(src)
+            self.assertEqual(samples[0].metadata["pair_key"], "custom-pair-10")
+            self.assertEqual(samples[0].metadata["figure_key"], "custom-fig-10-1")
+            self.assertEqual(samples[0].metadata["difficulty"], "hard")
 
 
 if __name__ == "__main__":

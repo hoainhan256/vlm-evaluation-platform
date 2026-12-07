@@ -1,5 +1,3 @@
-"""Streaming UTF-8-SIG JSON/JSONL readers and strict run-bundle v1.0 schema validator."""
-
 from __future__ import annotations
 
 import json
@@ -70,7 +68,6 @@ def _is_nonempty_str(value: Any) -> bool:
 
 
 def read_json_utf8(path: Path) -> Any:
-    """Parse a JSON file using utf-8-sig so Windows BOM files work seamlessly."""
     target = Path(path)
     try:
         return json.loads(target.read_text(encoding="utf-8-sig"))
@@ -87,7 +84,6 @@ def _extract_wrapped_list(obj: dict[str, Any], path: Path) -> list[Any] | None:
 
 
 def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
-    """Stream dict records from JSON array, wrapped JSON object, or JSONL (even with .json suffix)."""
     target = Path(path)
     try:
         handle = target.open("r", encoding="utf-8-sig")
@@ -95,7 +91,6 @@ def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
         raise DatasetValidationError(f"Cannot open dataset file {target}: {exc}") from exc
 
     with handle:
-        # Find the first non-empty line without reading the entire file into RAM
         first_line = ""
         first_line_no = 0
         for line_no, raw_line in enumerate(handle, start=1):
@@ -128,7 +123,6 @@ def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
                 f"Unsupported JSON content at {target}:{first_line_no} (expected '[' or '{{')"
             )
 
-        # Try parsing first_line as standalone JSON object (JSONL fast path)
         try:
             first_obj = json.loads(first_line)
         except json.JSONDecodeError:
@@ -157,7 +151,6 @@ def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
                     yield first_obj
                 return
 
-            # Multi-line JSONL stream: yield first, second, then stream remainder in O(1) RAM
             yield first_obj
             try:
                 second_obj = json.loads(second_line)
@@ -186,7 +179,6 @@ def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
                 yield obj
             return
 
-        # Fallback: pretty-printed multi-line JSON object wrapper
         handle.seek(0)
         try:
             payload = json.load(handle)
@@ -206,7 +198,6 @@ def iter_records_utf8(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def read_records_utf8(path: Path) -> list[dict[str, Any]]:
-    """Materialize all dict records from a JSON/JSONL dataset file."""
     return list(iter_records_utf8(path))
 
 
@@ -240,7 +231,6 @@ def _validate_component(comp: Any, context: str) -> None:
 
 
 def validate_run_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
-    """Validate a run-bundle dict against contracts/run-bundle.schema.json and contracts.js rules."""
     root = _check_keys(bundle, required=_BUNDLE_KEYS, allowed=_BUNDLE_KEYS, context="bundle")
     if root["schema_version"] != "1.0":
         raise DatasetValidationError(f"Unsupported schema_version: {root['schema_version']!r}")

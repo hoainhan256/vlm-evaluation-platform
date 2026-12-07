@@ -1,5 +1,3 @@
-"""Registry of supported benchmark dataset adapters."""
-
 from __future__ import annotations
 
 from typing import Type
@@ -13,7 +11,6 @@ _REGISTRY: dict[str, Type[BaseDatasetAdapter]] = {}
 
 
 def register_dataset_adapter(dataset_id: str, adapter_cls: Type[BaseDatasetAdapter]) -> None:
-    """Register a BaseDatasetAdapter subclass under a canonical dataset_id."""
     key = dataset_id.strip().lower()
     if not key:
         raise DatasetValidationError("dataset_id must not be empty")
@@ -21,7 +18,6 @@ def register_dataset_adapter(dataset_id: str, adapter_cls: Type[BaseDatasetAdapt
 
 
 def get_dataset_adapter(dataset_id: str) -> BaseDatasetAdapter:
-    """Instantiate a registered dataset adapter by canonical dataset_id."""
     if not isinstance(dataset_id, str) or not dataset_id.strip():
         raise DatasetValidationError("dataset_id must be a non-empty string")
     key = dataset_id.strip().lower()
@@ -35,12 +31,10 @@ def get_dataset_adapter(dataset_id: str) -> BaseDatasetAdapter:
 
 
 def list_dataset_adapters() -> list[str]:
-    """Return sorted canonical IDs of registered dataset adapters."""
     return sorted(_REGISTRY)
 
 
 def list_dataset_descriptors() -> list[DatasetDescriptor]:
-    """Return static descriptors for all registered datasets in deterministic ID order."""
     return [_REGISTRY[key].descriptor for key in sorted(_REGISTRY)]
 
 

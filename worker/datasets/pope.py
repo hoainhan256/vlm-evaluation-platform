@@ -1,5 +1,3 @@
-"""POPE (Polling-based Object Probing Evaluation) dataset adapter."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -130,7 +128,6 @@ def _extract_pope_image_name(row: dict[str, Any], sample_id: str) -> str:
 
 
 def normalize_pope_qid(raw_qid: Any) -> int | str | None:
-    """Normalize POPE question_id consistently (e.g. '007' -> 7) across dataset & response loaders."""
     if isinstance(raw_qid, bool) or raw_qid is None:
         return None
     if isinstance(raw_qid, int):
@@ -149,7 +146,6 @@ def try_derive_pope_sample_id(
     file_strategy: str | None = None,
     default_strategy: str | None = None,
 ) -> tuple[str, str | None]:
-    """Return (derived_or_explicit_sample_id, normalized_strategy) or ('', strategy)."""
     raw_strat = (
         row.get("strategy")
         or row.get("category")
@@ -175,8 +171,6 @@ def try_derive_pope_sample_id(
 
 
 class POPEDatasetAdapter(BaseDatasetAdapter):
-    """Streaming dataset adapter for POPE (random, popular, adversarial splits)."""
-
     descriptor = POPE_DESCRIPTOR
 
     def _stream_raw_entries(
@@ -262,17 +256,14 @@ class POPEDatasetAdapter(BaseDatasetAdapter):
             limit=limit,
         )
 
-        if require_images and image_dir is None and artifact_root is None:
-            raise DatasetValidationError(
-                "require_images=True requires either artifact_root or image_dir"
-            )
         resolved_img_root: Path | None = None
         if require_images:
-            resolved_img_root = (
-                Path(image_dir).resolve()
-                if image_dir is not None
-                else Path(artifact_root).resolve()  # type: ignore[union-attr]
-            )
+            img_root = image_dir if image_dir is not None else artifact_root
+            if img_root is None:
+                raise DatasetValidationError(
+                    "require_images=True requires either artifact_root or image_dir"
+                )
+            resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []
         for sid, strategy, qid_val, row in selected:

@@ -1,5 +1,3 @@
-"""CLI for inspecting normalized datasets and importing historical runs into run-bundle v1.0."""
-
 from __future__ import annotations
 
 import argparse
@@ -103,7 +101,7 @@ def _cmd_import_run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="worker.datasets")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="List registered dataset descriptors as JSON")
