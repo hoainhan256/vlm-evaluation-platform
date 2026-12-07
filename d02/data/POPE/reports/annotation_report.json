@@ -1,0 +1,3114 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:49:21.796768+00:00",
+  "counts": {
+    "total_eligible_samples": 900,
+    "unlabeled": 0,
+    "correct": 779,
+    "false_premise": 121,
+    "unclear": 0,
+    "disputed": 0,
+    "approved": 900,
+    "rejected": 0,
+    "pending_review": 0
+  },
+  "consistency": {
+    "disputed_samples": [],
+    "disputed_count": 0,
+    "same_image_divergent_labels": [
+      {
+        "image_identity_key": "sha256::022af18fd0ef47fa208c91095fa61ec501bb78367344b97fe513e3d6a3054d7f",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::3500",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3503",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6502",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::04954893291bb7fab92ae46d08351512b727f8e2600de9366f6a1a6452ead6cf",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1239",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1240",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7238",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7240",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::0cf2742d5de5e983adc244ca44a880c926e32d8ef534ad4a2746db667099a62c",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1818",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1822",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4823",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7822",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::0f3eb2992fe46102bf52e00dfc6859e960b2233a84e648931e751a0beca884ec",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1620",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1625",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::1193a537ae6a1c17923502f38d848eec9f2c8a129d55d22b4a7f9de42363e1ca",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1326",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1328",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1330",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1331",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4326",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4329",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::121ee059d117c350598a2fa760c32a056e3f9ec420900a8fc5e7334abef3d275",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5371",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5374",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8375",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::1a7d2e389aba8128b4dedd973a088148a853b8db3f1f16e1cb009316739802c1",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4872",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4876",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7874",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::1ea978ad0db8f2fe2d02b43789a92b768eb2ba9f501b12695c93d7cdcdcac891",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2904",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2909",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8908",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2391bb1f9d5edabce4dda550c52e3d102a3e3934ade4d5b14134e6019c5740ff",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2845",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2849",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5845",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5848",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8844",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8848",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::253da0d20e55e8dd79299b49f02a8c7de632a4a8c327d34f2ab1335c3401634b",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2087",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5087",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2548d08433fb8fc8b4385576c9440f7f5685aa68a2a24e8a8ce7a7beb69013dd",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1435",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1437",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7439",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2593d6d12ecb6074d5149f79b980e449177e079b94634b283441c9789fbf370d",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1423",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1427",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::26756a5bbc8dc86c0bdc9287a94f9b0f1d8b9652d0d79cbaddce755933d120a2",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4249",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4251",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7250",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2782c9340026328b7757dc64e697e215b2d6f91db38db513dd8949e785e424d8",
+        "sample_count": 5,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2062",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5063",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8058",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8059",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8060",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2cd184f0d2eeeb61360d58e987c9b92d2a5d8417debff6451d6042f1eb06fd09",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::246",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::248",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::251",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3246",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3248",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3251",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::2e63a097b55f643ca56771dee07327cbdba782f226883b79f2610af4fe1d2ac9",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::87",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3084",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6087",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::3070471415e64194607d13a46145b12665b6e075d1d4b5bbcd11f50d26ca535a",
+        "sample_count": 5,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5529",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5530",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8527",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8530",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8531",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::3660151b108113212a69061144a74d0138c004db704ac12591262d5d30579206",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::560",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3559",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::38202d18b30e8517205485b9fed68d8ff569264643a32ca830cdd94a32bdbb81",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::772",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3769",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6771",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::3fb00293b139c3cd848d6f4a0239397ac40913c031c887920f70fc1ae9f852e8",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1283",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4283",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7278",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7280",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::402b9da3facbfbaac8644c7b56d23eef88a6fc4ced8e11a512d3b98635330786",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2618",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5620",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8620",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::42a176712ae734ba4c6c41b2898f63efc533aef61d34f135c1011928458fb50c",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5383",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5386",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8385",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::43b78548be7f728f9cae26ce9c07412f854c29d3ba5ab67af829780827a2cafc",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4133",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7133",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::463bf4d872d13df4dc657f3c4ec234766a1af1785e5556eb2e54a129aeeb6faf",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::7274",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7275",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::467f408764b4e3abab862a140ce26a08fa66b9b2395bb5b36f693c32d5f8661b",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1446",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1451",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4451",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7449",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4721783a59abfdd53cb4f13fb2fd383a0b1580822e98963a66d9013b5640262b",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2505",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8505",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4b6b8eb55000c3d818ed0a5e5bc666bee3b135e22641f9cae513699c6bced276",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1415",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7415",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4ca815c8165a19d1fea11c9bbe09d56b4e2684836eb908d35a89f161846e4920",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::6384",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6389",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4d5dd1df183e78ebef82df35b74055dddcea512de0b1dddae514de609896b644",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1591",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7590",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4f460d75f2472905de2749fc7304f002d2cfcab156e96365f248b7467e63c191",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2204",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8202",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::4f5b25f4fd26e7d405d87b412e62743ff525b2a7cb7b7944d5afeef3d374e941",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::3014",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3016",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6012",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::56c3ff3b7931fc1f2ed4677ba1c393f30c946fb1ce6e57d56d816518c63f95b4",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5591",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8588",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::58806d8d7610707a5ca87f3d33f95df91594644b47cc87dd5dba5f7c29f41f94",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5012",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5013",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5015",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::5a9c40822104ba28ddca69f0e92e7b18d70816962ba5abbe6752c899df083251",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1950",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1952",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7953",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::60e28402de20cca5dc91bfe52430cede08f57c26ff3c1a512037588f35194b77",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2928",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5933",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8929",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8931",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::60f1cebad8fd5fe6a195a5efdc4bab3e13710addfa5c6839437171fb1d2f462d",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1769",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4764",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7769",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::62d4e1eaed55b4254b8f280c6013f8e32e2fe00ddca2704235b2bdc074c17f5e",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5268",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5271",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::62e6244cb5ae41125b13a86ecb3683062eaa4602d43b08ba1b765b9b54ca1ce9",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1214",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1216",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::64974549af24d25b23bac3baeef69239814b4970518ab06d88b3306490085f00",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::3380",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3382",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::65c486d33058be5fe9c6f43fecfdc11a4169035ec9c5f16923b721327f540017",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1082",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4080",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::67036f0e8011771c535646b18174e9d20de0d66854ec9575b03843091999752e",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2221",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2225",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5220",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5221",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::67fcfc4b6fe6894c563013a708f609c3742cfe50bff9b954d4c9e09e63fc8272",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::758",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::760",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::6b9c4a2be3dbb5e80e2e1b4e4d387c49340c71e3735479365e2ec323dff0bb6e",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::231",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::232",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6233",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::719175fd50c9a25ea1f0988d335e34329636c4df579007648b2976b10603c07e",
+        "sample_count": 7,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2510",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2511",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5508",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5509",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5511",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5513",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8513",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::7663063afb75bebead215ed8dbee267d587705cdaceec64e2e5ea4e3cdb8e47c",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1506",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7506",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7509",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::77924308ae317c1405fe110cd6609a932bf54ccb5e567b61e843cb8f16fceacf",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5096",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8094",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::7b4e6bfc2ab7ce12da0048bc2a506b10976deb503ad65f10439033ef3cf94e94",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::920",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3922",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::7bfb20dacb5fbc98ebbddc3f7cf17bd0c0a8215a7444bb04c93547d7d29639f2",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4375",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4378",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7378",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7379",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::7d8f80eef47b1fd36f8476f6a202ffd5a19c56703820c44b5a7bac0ee2ae0fa4",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1291",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7291",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7292",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7293",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::7ff6e78000afb286a6b174a582ba527f41fab3664a211b8ad38ae9a516de5235",
+        "sample_count": 5,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2232",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2235",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5232",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5235",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5237",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::81128f15cada3524325a1538a88e99b25cc7c35284a43d4fe898a7e85346efe9",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1981",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4980",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4982",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7981",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::847fa01be0a04fe4aebbd684f95d761d1c2b10ec4ea2cb6352bbbb3667264765",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1062",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7064",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::9cacaaff07b216f6d4799ec52af06108ec27377de5fba2fafd456eb676053ebd",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::666",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::670",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6667",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::9da5a360dd067e940966211d4cb8d2ea4aeda22ee9d0745c044fa11d6186d01b",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::258",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3263",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::a1c78806660c50bb6bd78b8a763114c3117ed7b2d4e0ea108440821c48dfb761",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2076",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2078",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8076",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::a333754f11a920c0ec27279d453dc128cf86c642e071cd6bdcf39d49623ca899",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::241",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6240",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::a45d38989e07118eb3d4c81a13c6b3a108e420d71a6c43c071ca51adcc46d61f",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::98",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3097",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::a9f81bd477c4794b431866bb50671957ce48719a987eb60f9f7fa49c7d514250",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::253",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::255",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::256",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3256",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::ac4cdb451fdaabaf730196731aa37cbba5a6ba8102f713a2e608c83fb453cefd",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::120",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::122",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6121",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b0e9bbea10630a0fc05e84b481a8d47a17357659d16f513917360f809fae3071",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4034",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4036",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4037",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7032",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b388fc56bff44861f3b8be932ab99b532aaac1096bbe2abab24c6c02821e8775",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::786",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::6787",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b3ba8a9030e7a18c28edba63346bd5c4d3b4e02b5bcb8b3c5f9da56d1efa36a0",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1097",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4095",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7095",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b3d0fce3b90a2d4559cf94597914b883e3ec1dbd7bc0d75f124d51b41a2aad3a",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::8983",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8984",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b4324fe2be0908f36f0ef151197df7d209ea750e66c15b98379e069667e801aa",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::555",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3557",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b5264e1ea9c5d8cb569a4ab5f134998dac7d5d58f2cbc835c42fcf602cc118ee",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::166",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3163",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3166",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::b58a6145b416efa302caad74e5e2e7fea284766286267e0fae2edea1294f9e6d",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5977",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8976",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::bdf1cc63e28c435c139e925f1777856c2bab6bd8d57c0acac2b6faadeeef7644",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1210",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7209",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::bfa63d5b08f0821023627ca6996a3ee211da47e22d060da1624e8c758c5c8af1",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2253",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5251",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::c76f28fc03bd64d78fe42ca8de9321303ccee7880128baf13b68fd112cfcfce3",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1708",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7706",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::c8a2e88dbb60d3448fac415b4cf5562d27e4d6882b8b50c3a21b5362ab3b574f",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1909",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1913",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4910",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7910",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::ce588092e38121f6ac82d58aeef04cf35d7eb406f713eabfc2a4ef747a03d18f",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2001",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::2003",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::4998",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8000",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::d12bcd22dddaa0c870fb9aa9b3b0cd419d1f76c8d3dc27bca6fbd79640827728",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1597",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1600",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1601",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::d311ff9dbc1be79cc1e12d34c4e6add4627bc0b816a27d7b4b7ebd2429eb299c",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::4788",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7791",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::d3195c3b50983c47b09bf0cbea85ef7f156b5f6f219c307a988711fe37c72a44",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1890",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7894",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::d86cb4f7be0a0a8a213898b897c8a57b19511ae00433413dc381207db7d347f1",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::5677",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5678",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::d92321a749627ce660cb1f0c6e6d0ece863bfc8c58bef6048b2869088fb58545",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1782",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7783",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::e320a9424ec8bb1d1d68e9f25f4251e47f11fee7c9efce42bb7aa7012cf4bb9e",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::901",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3902",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::e65aa01d1085d607ca2e961b7fe9efa81133227caf5535967b66287e5639ba28",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2340",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5343",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8341",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::e9790268de006f0fb52d77db12da05c8268c469d20d8dc259a053072f578c8fa",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::2791",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::5793",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::8795",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::ea72564b52e6d6fce02039335c83824c9b57c2195817e7aff1e1befce6b06049",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1009",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1013",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7009",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::f780b0d1226633cee80a8174aefcfc04b59febe01a3f4ad576e85dfadab89e22",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::630",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::3634",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::fd1a30ee2c4be3ce81e20451b23aa4bcd382cfa15d4352afd166680593142d00",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pope_subset_900_seed42::1224",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::1225",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7228",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pope_subset_900_seed42::7229",
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "label": "correct"
+          }
+        ]
+      }
+    ],
+    "same_question_divergent_labels": [
+      {
+        "question": "is there a backpack in the image?",
+        "sample_count": 16,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::270",
+          "pope_subset_900_seed42::478",
+          "pope_subset_900_seed42::497",
+          "pope_subset_900_seed42::545",
+          "pope_subset_900_seed42::1163",
+          "pope_subset_900_seed42::1415",
+          "pope_subset_900_seed42::1625",
+          "pope_subset_900_seed42::2148",
+          "pope_subset_900_seed42::2195",
+          "pope_subset_900_seed42::2225",
+          "pope_subset_900_seed42::2256",
+          "pope_subset_900_seed42::2505",
+          "pope_subset_900_seed42::4943",
+          "pope_subset_900_seed42::5105",
+          "pope_subset_900_seed42::7697",
+          "pope_subset_900_seed42::8826"
+        ]
+      },
+      {
+        "question": "is there a baseball glove in the image?",
+        "sample_count": 13,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::450",
+          "pope_subset_900_seed42::1710",
+          "pope_subset_900_seed42::2163",
+          "pope_subset_900_seed42::2865",
+          "pope_subset_900_seed42::4524",
+          "pope_subset_900_seed42::5736",
+          "pope_subset_900_seed42::6102",
+          "pope_subset_900_seed42::6735",
+          "pope_subset_900_seed42::7255",
+          "pope_subset_900_seed42::7461",
+          "pope_subset_900_seed42::7650",
+          "pope_subset_900_seed42::8760",
+          "pope_subset_900_seed42::8940"
+        ]
+      },
+      {
+        "question": "is there a bear in the image?",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::907",
+          "pope_subset_900_seed42::6151",
+          "pope_subset_900_seed42::6727",
+          "pope_subset_900_seed42::6983"
+        ]
+      },
+      {
+        "question": "is there a bed in the image?",
+        "sample_count": 9,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::620",
+          "pope_subset_900_seed42::3126",
+          "pope_subset_900_seed42::3338",
+          "pope_subset_900_seed42::3922",
+          "pope_subset_900_seed42::4034",
+          "pope_subset_900_seed42::6627",
+          "pope_subset_900_seed42::6736",
+          "pope_subset_900_seed42::7532",
+          "pope_subset_900_seed42::8585"
+        ]
+      },
+      {
+        "question": "is there a bench in the image?",
+        "sample_count": 11,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1600",
+          "pope_subset_900_seed42::2614",
+          "pope_subset_900_seed42::3380",
+          "pope_subset_900_seed42::3704",
+          "pope_subset_900_seed42::5194",
+          "pope_subset_900_seed42::6411",
+          "pope_subset_900_seed42::6530",
+          "pope_subset_900_seed42::6687",
+          "pope_subset_900_seed42::8194",
+          "pope_subset_900_seed42::8215",
+          "pope_subset_900_seed42::8614"
+        ]
+      },
+      {
+        "question": "is there a bottle in the image?",
+        "sample_count": 28,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::64",
+          "pope_subset_900_seed42::391",
+          "pope_subset_900_seed42::535",
+          "pope_subset_900_seed42::1300",
+          "pope_subset_900_seed42::1331",
+          "pope_subset_900_seed42::1437",
+          "pope_subset_900_seed42::1796",
+          "pope_subset_900_seed42::2909",
+          "pope_subset_900_seed42::2993",
+          "pope_subset_900_seed42::3371",
+          "pope_subset_900_seed42::3503",
+          "pope_subset_900_seed42::3855",
+          "pope_subset_900_seed42::3947",
+          "pope_subset_900_seed42::4133",
+          "pope_subset_900_seed42::4283",
+          "pope_subset_900_seed42::4727",
+          "pope_subset_900_seed42::4796",
+          "pope_subset_900_seed42::5087",
+          "pope_subset_900_seed42::5450",
+          "pope_subset_900_seed42::5530",
+          "pope_subset_900_seed42::5552",
+          "pope_subset_900_seed42::5600",
+          "pope_subset_900_seed42::6334",
+          "pope_subset_900_seed42::7292",
+          "pope_subset_900_seed42::7300",
+          "pope_subset_900_seed42::7520",
+          "pope_subset_900_seed42::8530",
+          "pope_subset_900_seed42::8641"
+        ]
+      },
+      {
+        "question": "is there a bowl in the image?",
+        "sample_count": 22,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::120",
+          "pope_subset_900_seed42::464",
+          "pope_subset_900_seed42::560",
+          "pope_subset_900_seed42::630",
+          "pope_subset_900_seed42::1584",
+          "pope_subset_900_seed42::1886",
+          "pope_subset_900_seed42::2076",
+          "pope_subset_900_seed42::2849",
+          "pope_subset_900_seed42::4454",
+          "pope_subset_900_seed42::4584",
+          "pope_subset_900_seed42::4607",
+          "pope_subset_900_seed42::4931",
+          "pope_subset_900_seed42::5184",
+          "pope_subset_900_seed42::5718",
+          "pope_subset_900_seed42::7250",
+          "pope_subset_900_seed42::7509",
+          "pope_subset_900_seed42::7791",
+          "pope_subset_900_seed42::7886",
+          "pope_subset_900_seed42::8076",
+          "pope_subset_900_seed42::8354",
+          "pope_subset_900_seed42::8913",
+          "pope_subset_900_seed42::8931"
+        ]
+      },
+      {
+        "question": "is there a broccoli in the image?",
+        "sample_count": 7,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1100",
+          "pope_subset_900_seed42::2078",
+          "pope_subset_900_seed42::2366",
+          "pope_subset_900_seed42::2960",
+          "pope_subset_900_seed42::2990",
+          "pope_subset_900_seed42::5366",
+          "pope_subset_900_seed42::7981"
+        ]
+      },
+      {
+        "question": "is there a cake in the image?",
+        "sample_count": 5,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::986",
+          "pope_subset_900_seed42::3678",
+          "pope_subset_900_seed42::6678",
+          "pope_subset_900_seed42::6715",
+          "pope_subset_900_seed42::6986"
+        ]
+      },
+      {
+        "question": "is there a car in the image?",
+        "sample_count": 83,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::57",
+          "pope_subset_900_seed42::223",
+          "pope_subset_900_seed42::231",
+          "pope_subset_900_seed42::253",
+          "pope_subset_900_seed42::258",
+          "pope_subset_900_seed42::427",
+          "pope_subset_900_seed42::529",
+          "pope_subset_900_seed42::853",
+          "pope_subset_900_seed42::871",
+          "pope_subset_900_seed42::974",
+          "pope_subset_900_seed42::1161",
+          "pope_subset_900_seed42::1285",
+          "pope_subset_900_seed42::1433",
+          "pope_subset_900_seed42::1568",
+          "pope_subset_900_seed42::1695",
+          "pope_subset_900_seed42::1723",
+          "pope_subset_900_seed42::1847",
+          "pope_subset_900_seed42::1863",
+          "pope_subset_900_seed42::1909",
+          "pope_subset_900_seed42::1921",
+          "pope_subset_900_seed42::1948",
+          "pope_subset_900_seed42::2008",
+          "pope_subset_900_seed42::2031",
+          "pope_subset_900_seed42::2062",
+          "pope_subset_900_seed42::2065",
+          "pope_subset_900_seed42::2221",
+          "pope_subset_900_seed42::2439",
+          "pope_subset_900_seed42::2510",
+          "pope_subset_900_seed42::2645",
+          "pope_subset_900_seed42::2845",
+          "pope_subset_900_seed42::2947",
+          "pope_subset_900_seed42::3016",
+          "pope_subset_900_seed42::3022",
+          "pope_subset_900_seed42::3047",
+          "pope_subset_900_seed42::3331",
+          "pope_subset_900_seed42::3341",
+          "pope_subset_900_seed42::3351",
+          "pope_subset_900_seed42::3363",
+          "pope_subset_900_seed42::3399",
+          "pope_subset_900_seed42::3471",
+          "pope_subset_900_seed42::3557",
+          "pope_subset_900_seed42::3769",
+          "pope_subset_900_seed42::3849",
+          "pope_subset_900_seed42::4095",
+          "pope_subset_900_seed42::4137",
+          "pope_subset_900_seed42::4249",
+          "pope_subset_900_seed42::4265",
+          "pope_subset_900_seed42::4329",
+          "pope_subset_900_seed42::4451",
+          "pope_subset_900_seed42::4497",
+          "pope_subset_900_seed42::4665",
+          "pope_subset_900_seed42::4737",
+          "pope_subset_900_seed42::4757",
+          "pope_subset_900_seed42::4839",
+          "pope_subset_900_seed42::4863",
+          "pope_subset_900_seed42::4901",
+          "pope_subset_900_seed42::4994",
+          "pope_subset_900_seed42::5013",
+          "pope_subset_900_seed42::5073",
+          "pope_subset_900_seed42::5107",
+          "pope_subset_900_seed42::5115",
+          "pope_subset_900_seed42::5145",
+          "pope_subset_900_seed42::5235",
+          "pope_subset_900_seed42::5289",
+          "pope_subset_900_seed42::5334",
+          "pope_subset_900_seed42::5434",
+          "pope_subset_900_seed42::5487",
+          "pope_subset_900_seed42::5529",
+          "pope_subset_900_seed42::5627",
+          "pope_subset_900_seed42::5817",
+          "pope_subset_900_seed42::5845",
+          "pope_subset_900_seed42::5901",
+          "pope_subset_900_seed42::5973",
+          "pope_subset_900_seed42::5977",
+          "pope_subset_900_seed42::6022",
+          "pope_subset_900_seed42::6240",
+          "pope_subset_900_seed42::6578",
+          "pope_subset_900_seed42::6926",
+          "pope_subset_900_seed42::7120",
+          "pope_subset_900_seed42::7228",
+          "pope_subset_900_seed42::7238",
+          "pope_subset_900_seed42::7344",
+          "pope_subset_900_seed42::7486"
+        ]
+      },
+      {
+        "question": "is there a chair in the image?",
+        "sample_count": 60,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::251",
+          "pope_subset_900_seed42::278",
+          "pope_subset_900_seed42::438",
+          "pope_subset_900_seed42::447",
+          "pope_subset_900_seed42::822",
+          "pope_subset_900_seed42::1320",
+          "pope_subset_900_seed42::1390",
+          "pope_subset_900_seed42::1769",
+          "pope_subset_900_seed42::1851",
+          "pope_subset_900_seed42::2141",
+          "pope_subset_900_seed42::2879",
+          "pope_subset_900_seed42::2969",
+          "pope_subset_900_seed42::3035",
+          "pope_subset_900_seed42::3093",
+          "pope_subset_900_seed42::3119",
+          "pope_subset_900_seed42::3321",
+          "pope_subset_900_seed42::3353",
+          "pope_subset_900_seed42::3365",
+          "pope_subset_900_seed42::3449",
+          "pope_subset_900_seed42::3599",
+          "pope_subset_900_seed42::3809",
+          "pope_subset_900_seed42::4037",
+          "pope_subset_900_seed42::4185",
+          "pope_subset_900_seed42::4251",
+          "pope_subset_900_seed42::4301",
+          "pope_subset_900_seed42::4320",
+          "pope_subset_900_seed42::4337",
+          "pope_subset_900_seed42::4470",
+          "pope_subset_900_seed42::4515",
+          "pope_subset_900_seed42::4583",
+          "pope_subset_900_seed42::4613",
+          "pope_subset_900_seed42::4703",
+          "pope_subset_900_seed42::5015",
+          "pope_subset_900_seed42::5019",
+          "pope_subset_900_seed42::5039",
+          "pope_subset_900_seed42::5063",
+          "pope_subset_900_seed42::5075",
+          "pope_subset_900_seed42::5091",
+          "pope_subset_900_seed42::5128",
+          "pope_subset_900_seed42::5172",
+          "pope_subset_900_seed42::5433",
+          "pope_subset_900_seed42::5441",
+          "pope_subset_900_seed42::5508",
+          "pope_subset_900_seed42::5561",
+          "pope_subset_900_seed42::5591",
+          "pope_subset_900_seed42::5741",
+          "pope_subset_900_seed42::5793",
+          "pope_subset_900_seed42::5855",
+          "pope_subset_900_seed42::5867",
+          "pope_subset_900_seed42::5933",
+          "pope_subset_900_seed42::5957",
+          "pope_subset_900_seed42::6420",
+          "pope_subset_900_seed42::6652",
+          "pope_subset_900_seed42::6822",
+          "pope_subset_900_seed42::6842",
+          "pope_subset_900_seed42::7275",
+          "pope_subset_900_seed42::7393",
+          "pope_subset_900_seed42::8645",
+          "pope_subset_900_seed42::8776",
+          "pope_subset_900_seed42::8976"
+        ]
+      },
+      {
+        "question": "is there a clock in the image?",
+        "sample_count": 15,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::786",
+          "pope_subset_900_seed42::1136",
+          "pope_subset_900_seed42::1506",
+          "pope_subset_900_seed42::1718",
+          "pope_subset_900_seed42::1818",
+          "pope_subset_900_seed42::1844",
+          "pope_subset_900_seed42::2244",
+          "pope_subset_900_seed42::2340",
+          "pope_subset_900_seed42::4136",
+          "pope_subset_900_seed42::6665",
+          "pope_subset_900_seed42::7136",
+          "pope_subset_900_seed42::7280",
+          "pope_subset_900_seed42::7506",
+          "pope_subset_900_seed42::7676",
+          "pope_subset_900_seed42::8149"
+        ]
+      },
+      {
+        "question": "is there a cow in the image?",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::166",
+          "pope_subset_900_seed42::3166",
+          "pope_subset_900_seed42::7347"
+        ]
+      },
+      {
+        "question": "is there a cup in the image?",
+        "sample_count": 25,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::65",
+          "pope_subset_900_seed42::555",
+          "pope_subset_900_seed42::1001",
+          "pope_subset_900_seed42::1888",
+          "pope_subset_900_seed42::2087",
+          "pope_subset_900_seed42::2253",
+          "pope_subset_900_seed42::2428",
+          "pope_subset_900_seed42::3251",
+          "pope_subset_900_seed42::3263",
+          "pope_subset_900_seed42::3299",
+          "pope_subset_900_seed42::3401",
+          "pope_subset_900_seed42::3419",
+          "pope_subset_900_seed42::3827",
+          "pope_subset_900_seed42::4355",
+          "pope_subset_900_seed42::4655",
+          "pope_subset_900_seed42::4691",
+          "pope_subset_900_seed42::4823",
+          "pope_subset_900_seed42::5195",
+          "pope_subset_900_seed42::5219",
+          "pope_subset_900_seed42::5237",
+          "pope_subset_900_seed42::5428",
+          "pope_subset_900_seed42::5513",
+          "pope_subset_900_seed42::7921",
+          "pope_subset_900_seed42::8059",
+          "pope_subset_900_seed42::8480"
+        ]
+      },
+      {
+        "question": "is there a dining table in the image?",
+        "sample_count": 84,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::256",
+          "pope_subset_900_seed42::505",
+          "pope_subset_900_seed42::525",
+          "pope_subset_900_seed42::670",
+          "pope_subset_900_seed42::772",
+          "pope_subset_900_seed42::778",
+          "pope_subset_900_seed42::959",
+          "pope_subset_900_seed42::982",
+          "pope_subset_900_seed42::1009",
+          "pope_subset_900_seed42::1025",
+          "pope_subset_900_seed42::1269",
+          "pope_subset_900_seed42::1287",
+          "pope_subset_900_seed42::1316",
+          "pope_subset_900_seed42::1357",
+          "pope_subset_900_seed42::1427",
+          "pope_subset_900_seed42::1429",
+          "pope_subset_900_seed42::1435",
+          "pope_subset_900_seed42::1451",
+          "pope_subset_900_seed42::1516",
+          "pope_subset_900_seed42::1559",
+          "pope_subset_900_seed42::1567",
+          "pope_subset_900_seed42::1591",
+          "pope_subset_900_seed42::1601",
+          "pope_subset_900_seed42::1947",
+          "pope_subset_900_seed42::1981",
+          "pope_subset_900_seed42::2001",
+          "pope_subset_900_seed42::2057",
+          "pope_subset_900_seed42::2091",
+          "pope_subset_900_seed42::2110",
+          "pope_subset_900_seed42::2235",
+          "pope_subset_900_seed42::2349",
+          "pope_subset_900_seed42::2524",
+          "pope_subset_900_seed42::2547",
+          "pope_subset_900_seed42::2665",
+          "pope_subset_900_seed42::3097",
+          "pope_subset_900_seed42::3163",
+          "pope_subset_900_seed42::3169",
+          "pope_subset_900_seed42::3256",
+          "pope_subset_900_seed42::3356",
+          "pope_subset_900_seed42::3421",
+          "pope_subset_900_seed42::3463",
+          "pope_subset_900_seed42::3559",
+          "pope_subset_900_seed42::3577",
+          "pope_subset_900_seed42::3721",
+          "pope_subset_900_seed42::3795",
+          "pope_subset_900_seed42::3813",
+          "pope_subset_900_seed42::3895",
+          "pope_subset_900_seed42::4255",
+          "pope_subset_900_seed42::4381",
+          "pope_subset_900_seed42::4393",
+          "pope_subset_900_seed42::4471",
+          "pope_subset_900_seed42::4573",
+          "pope_subset_900_seed42::4633",
+          "pope_subset_900_seed42::4651",
+          "pope_subset_900_seed42::4735",
+          "pope_subset_900_seed42::4832",
+          "pope_subset_900_seed42::4945",
+          "pope_subset_900_seed42::4993",
+          "pope_subset_900_seed42::5047",
+          "pope_subset_900_seed42::5071",
+          "pope_subset_900_seed42::5167",
+          "pope_subset_900_seed42::5221",
+          "pope_subset_900_seed42::5245",
+          "pope_subset_900_seed42::5263",
+          "pope_subset_900_seed42::5271",
+          "pope_subset_900_seed42::5281",
+          "pope_subset_900_seed42::5343",
+          "pope_subset_900_seed42::5371",
+          "pope_subset_900_seed42::5383",
+          "pope_subset_900_seed42::5511",
+          "pope_subset_900_seed42::5545",
+          "pope_subset_900_seed42::5602",
+          "pope_subset_900_seed42::5611",
+          "pope_subset_900_seed42::5628",
+          "pope_subset_900_seed42::5641",
+          "pope_subset_900_seed42::5677",
+          "pope_subset_900_seed42::5749",
+          "pope_subset_900_seed42::5806",
+          "pope_subset_900_seed42::5893",
+          "pope_subset_900_seed42::5935",
+          "pope_subset_900_seed42::6940",
+          "pope_subset_900_seed42::7174",
+          "pope_subset_900_seed42::7274",
+          "pope_subset_900_seed42::7997"
+        ]
+      },
+      {
+        "question": "is there a fork in the image?",
+        "sample_count": 7,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::4000",
+          "pope_subset_900_seed42::5848",
+          "pope_subset_900_seed42::6700",
+          "pope_subset_900_seed42::7000",
+          "pope_subset_900_seed42::8275",
+          "pope_subset_900_seed42::8446",
+          "pope_subset_900_seed42::8848"
+        ]
+      },
+      {
+        "question": "is there a handbag in the image?",
+        "sample_count": 18,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::67",
+          "pope_subset_900_seed42::322",
+          "pope_subset_900_seed42::479",
+          "pope_subset_900_seed42::1214",
+          "pope_subset_900_seed42::1283",
+          "pope_subset_900_seed42::1394",
+          "pope_subset_900_seed42::1597",
+          "pope_subset_900_seed42::1913",
+          "pope_subset_900_seed42::2129",
+          "pope_subset_900_seed42::2283",
+          "pope_subset_900_seed42::3724",
+          "pope_subset_900_seed42::5620",
+          "pope_subset_900_seed42::6820",
+          "pope_subset_900_seed42::7465",
+          "pope_subset_900_seed42::8033",
+          "pope_subset_900_seed42::8449",
+          "pope_subset_900_seed42::8620",
+          "pope_subset_900_seed42::8752"
+        ]
+      },
+      {
+        "question": "is there a knife in the image?",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::4378",
+          "pope_subset_900_seed42::7378",
+          "pope_subset_900_seed42::8527"
+        ]
+      },
+      {
+        "question": "is there a motorcycle in the image?",
+        "sample_count": 4,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::972",
+          "pope_subset_900_seed42::1620",
+          "pope_subset_900_seed42::2003",
+          "pope_subset_900_seed42::2702"
+        ]
+      },
+      {
+        "question": "is there a person in the image?",
+        "sample_count": 135,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::104",
+          "pope_subset_900_seed42::186",
+          "pope_subset_900_seed42::193",
+          "pope_subset_900_seed42::241",
+          "pope_subset_900_seed42::305",
+          "pope_subset_900_seed42::348",
+          "pope_subset_900_seed42::372",
+          "pope_subset_900_seed42::393",
+          "pope_subset_900_seed42::452",
+          "pope_subset_900_seed42::480",
+          "pope_subset_900_seed42::517",
+          "pope_subset_900_seed42::666",
+          "pope_subset_900_seed42::793",
+          "pope_subset_900_seed42::806",
+          "pope_subset_900_seed42::870",
+          "pope_subset_900_seed42::992",
+          "pope_subset_900_seed42::1062",
+          "pope_subset_900_seed42::1171",
+          "pope_subset_900_seed42::1197",
+          "pope_subset_900_seed42::1225",
+          "pope_subset_900_seed42::1291",
+          "pope_subset_900_seed42::1309",
+          "pope_subset_900_seed42::1371",
+          "pope_subset_900_seed42::1423",
+          "pope_subset_900_seed42::1458",
+          "pope_subset_900_seed42::1632",
+          "pope_subset_900_seed42::1753",
+          "pope_subset_900_seed42::1782",
+          "pope_subset_900_seed42::1862",
+          "pope_subset_900_seed42::1866",
+          "pope_subset_900_seed42::1885",
+          "pope_subset_900_seed42::1904",
+          "pope_subset_900_seed42::1996",
+          "pope_subset_900_seed42::2090",
+          "pope_subset_900_seed42::2216",
+          "pope_subset_900_seed42::2232",
+          "pope_subset_900_seed42::2246",
+          "pope_subset_900_seed42::2298",
+          "pope_subset_900_seed42::2318",
+          "pope_subset_900_seed42::2330",
+          "pope_subset_900_seed42::2415",
+          "pope_subset_900_seed42::2454",
+          "pope_subset_900_seed42::2546",
+          "pope_subset_900_seed42::2592",
+          "pope_subset_900_seed42::2636",
+          "pope_subset_900_seed42::2778",
+          "pope_subset_900_seed42::2789",
+          "pope_subset_900_seed42::2854",
+          "pope_subset_900_seed42::2856",
+          "pope_subset_900_seed42::2862",
+          "pope_subset_900_seed42::2934",
+          "pope_subset_900_seed42::3084",
+          "pope_subset_900_seed42::3152",
+          "pope_subset_900_seed42::3158",
+          "pope_subset_900_seed42::3200",
+          "pope_subset_900_seed42::3266",
+          "pope_subset_900_seed42::3366",
+          "pope_subset_900_seed42::3470",
+          "pope_subset_900_seed42::3480",
+          "pope_subset_900_seed42::3708",
+          "pope_subset_900_seed42::3914",
+          "pope_subset_900_seed42::4045",
+          "pope_subset_900_seed42::4080",
+          "pope_subset_900_seed42::4180",
+          "pope_subset_900_seed42::4219",
+          "pope_subset_900_seed42::4309",
+          "pope_subset_900_seed42::4339",
+          "pope_subset_900_seed42::4375",
+          "pope_subset_900_seed42::4387",
+          "pope_subset_900_seed42::4458",
+          "pope_subset_900_seed42::4468",
+          "pope_subset_900_seed42::4501",
+          "pope_subset_900_seed42::4526",
+          "pope_subset_900_seed42::4585",
+          "pope_subset_900_seed42::4646",
+          "pope_subset_900_seed42::4652",
+          "pope_subset_900_seed42::4764",
+          "pope_subset_900_seed42::4836",
+          "pope_subset_900_seed42::4862",
+          "pope_subset_900_seed42::4904",
+          "pope_subset_900_seed42::4922",
+          "pope_subset_900_seed42::5012",
+          "pope_subset_900_seed42::5030",
+          "pope_subset_900_seed42::5113",
+          "pope_subset_900_seed42::5124",
+          "pope_subset_900_seed42::5150",
+          "pope_subset_900_seed42::5216",
+          "pope_subset_900_seed42::5232",
+          "pope_subset_900_seed42::5251",
+          "pope_subset_900_seed42::5389",
+          "pope_subset_900_seed42::5509",
+          "pope_subset_900_seed42::5644",
+          "pope_subset_900_seed42::5670",
+          "pope_subset_900_seed42::5767",
+          "pope_subset_900_seed42::5854",
+          "pope_subset_900_seed42::5902",
+          "pope_subset_900_seed42::5946",
+          "pope_subset_900_seed42::6012",
+          "pope_subset_900_seed42::6050",
+          "pope_subset_900_seed42::6072",
+          "pope_subset_900_seed42::6152",
+          "pope_subset_900_seed42::6172",
+          "pope_subset_900_seed42::6452",
+          "pope_subset_900_seed42::6502",
+          "pope_subset_900_seed42::6612",
+          "pope_subset_900_seed42::6782",
+          "pope_subset_900_seed42::6816",
+          "pope_subset_900_seed42::6824",
+          "pope_subset_900_seed42::6870",
+          "pope_subset_900_seed42::6938",
+          "pope_subset_900_seed42::6948",
+          "pope_subset_900_seed42::6968",
+          "pope_subset_900_seed42::7032",
+          "pope_subset_900_seed42::7204",
+          "pope_subset_900_seed42::7420",
+          "pope_subset_900_seed42::7492",
+          "pope_subset_900_seed42::7590",
+          "pope_subset_900_seed42::7652",
+          "pope_subset_900_seed42::7706",
+          "pope_subset_900_seed42::7722",
+          "pope_subset_900_seed42::7736",
+          "pope_subset_900_seed42::7874",
+          "pope_subset_900_seed42::7894",
+          "pope_subset_900_seed42::8000",
+          "pope_subset_900_seed42::8094",
+          "pope_subset_900_seed42::8150",
+          "pope_subset_900_seed42::8168",
+          "pope_subset_900_seed42::8202",
+          "pope_subset_900_seed42::8294",
+          "pope_subset_900_seed42::8310",
+          "pope_subset_900_seed42::8612",
+          "pope_subset_900_seed42::8644",
+          "pope_subset_900_seed42::8810",
+          "pope_subset_900_seed42::8844",
+          "pope_subset_900_seed42::8984"
+        ]
+      },
+      {
+        "question": "is there a potted plant in the image?",
+        "sample_count": 13,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::20",
+          "pope_subset_900_seed42::281",
+          "pope_subset_900_seed42::304",
+          "pope_subset_900_seed42::901",
+          "pope_subset_900_seed42::916",
+          "pope_subset_900_seed42::2323",
+          "pope_subset_900_seed42::3392",
+          "pope_subset_900_seed42::4726",
+          "pope_subset_900_seed42::6087",
+          "pope_subset_900_seed42::6304",
+          "pope_subset_900_seed42::6776",
+          "pope_subset_900_seed42::7518",
+          "pope_subset_900_seed42::7825"
+        ]
+      },
+      {
+        "question": "is there a remote in the image?",
+        "sample_count": 9,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::98",
+          "pope_subset_900_seed42::2320",
+          "pope_subset_900_seed42::2332",
+          "pope_subset_900_seed42::4036",
+          "pope_subset_900_seed42::5782",
+          "pope_subset_900_seed42::6299",
+          "pope_subset_900_seed42::6389",
+          "pope_subset_900_seed42::6997",
+          "pope_subset_900_seed42::8929"
+        ]
+      },
+      {
+        "question": "is there a sink in the image?",
+        "sample_count": 8,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::174",
+          "pope_subset_900_seed42::888",
+          "pope_subset_900_seed42::2800",
+          "pope_subset_900_seed42::3582",
+          "pope_subset_900_seed42::4002",
+          "pope_subset_900_seed42::4872",
+          "pope_subset_900_seed42::7291",
+          "pope_subset_900_seed42::7743"
+        ]
+      },
+      {
+        "question": "is there a spoon in the image?",
+        "sample_count": 14,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::122",
+          "pope_subset_900_seed42::255",
+          "pope_subset_900_seed42::1210",
+          "pope_subset_900_seed42::1244",
+          "pope_subset_900_seed42::1446",
+          "pope_subset_900_seed42::4876",
+          "pope_subset_900_seed42::4982",
+          "pope_subset_900_seed42::6384",
+          "pope_subset_900_seed42::6451",
+          "pope_subset_900_seed42::6616",
+          "pope_subset_900_seed42::7166",
+          "pope_subset_900_seed42::7619",
+          "pope_subset_900_seed42::8245",
+          "pope_subset_900_seed42::8958"
+        ]
+      },
+      {
+        "question": "is there a sports ball in the image?",
+        "sample_count": 12,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1082",
+          "pope_subset_900_seed42::2204",
+          "pope_subset_900_seed42::2818",
+          "pope_subset_900_seed42::3310",
+          "pope_subset_900_seed42::5374",
+          "pope_subset_900_seed42::5672",
+          "pope_subset_900_seed42::6310",
+          "pope_subset_900_seed42::7064",
+          "pope_subset_900_seed42::7528",
+          "pope_subset_900_seed42::7552",
+          "pope_subset_900_seed42::7664",
+          "pope_subset_900_seed42::8588"
+        ]
+      },
+      {
+        "question": "is there a suitcase in the image?",
+        "sample_count": 5,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1216",
+          "pope_subset_900_seed42::2618",
+          "pope_subset_900_seed42::5386",
+          "pope_subset_900_seed42::6284",
+          "pope_subset_900_seed42::6899"
+        ]
+      },
+      {
+        "question": "is there a toilet in the image?",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::3892",
+          "pope_subset_900_seed42::5678",
+          "pope_subset_900_seed42::6112",
+          "pope_subset_900_seed42::6543",
+          "pope_subset_900_seed42::7391",
+          "pope_subset_900_seed42::8375"
+        ]
+      },
+      {
+        "question": "is there a traffic light in the image?",
+        "sample_count": 10,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::246",
+          "pope_subset_900_seed42::1464",
+          "pope_subset_900_seed42::3246",
+          "pope_subset_900_seed42::4380",
+          "pope_subset_900_seed42::4998",
+          "pope_subset_900_seed42::5220",
+          "pope_subset_900_seed42::6323",
+          "pope_subset_900_seed42::6654",
+          "pope_subset_900_seed42::8287",
+          "pope_subset_900_seed42::8555"
+        ]
+      },
+      {
+        "question": "is there a train in the image?",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::758",
+          "pope_subset_900_seed42::5096",
+          "pope_subset_900_seed42::6787",
+          "pope_subset_900_seed42::7713",
+          "pope_subset_900_seed42::7953",
+          "pope_subset_900_seed42::8708"
+        ]
+      },
+      {
+        "question": "is there a truck in the image?",
+        "sample_count": 30,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::87",
+          "pope_subset_900_seed42::211",
+          "pope_subset_900_seed42::248",
+          "pope_subset_900_seed42::689",
+          "pope_subset_900_seed42::1013",
+          "pope_subset_900_seed42::1047",
+          "pope_subset_900_seed42::1097",
+          "pope_subset_900_seed42::1224",
+          "pope_subset_900_seed42::1239",
+          "pope_subset_900_seed42::2511",
+          "pope_subset_900_seed42::2791",
+          "pope_subset_900_seed42::2850",
+          "pope_subset_900_seed42::2928",
+          "pope_subset_900_seed42::3248",
+          "pope_subset_900_seed42::3264",
+          "pope_subset_900_seed42::3500",
+          "pope_subset_900_seed42::4346",
+          "pope_subset_900_seed42::4788",
+          "pope_subset_900_seed42::4878",
+          "pope_subset_900_seed42::5850",
+          "pope_subset_900_seed42::6193",
+          "pope_subset_900_seed42::7133",
+          "pope_subset_900_seed42::7266",
+          "pope_subset_900_seed42::7278",
+          "pope_subset_900_seed42::7992",
+          "pope_subset_900_seed42::8006",
+          "pope_subset_900_seed42::8060",
+          "pope_subset_900_seed42::8514",
+          "pope_subset_900_seed42::8653",
+          "pope_subset_900_seed42::8687"
+        ]
+      },
+      {
+        "question": "is there a tv in the image?",
+        "sample_count": 15,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::341",
+          "pope_subset_900_seed42::425",
+          "pope_subset_900_seed42::1315",
+          "pope_subset_900_seed42::1326",
+          "pope_subset_900_seed42::1890",
+          "pope_subset_900_seed42::1901",
+          "pope_subset_900_seed42::2904",
+          "pope_subset_900_seed42::3042",
+          "pope_subset_900_seed42::3234",
+          "pope_subset_900_seed42::3876",
+          "pope_subset_900_seed42::4326",
+          "pope_subset_900_seed42::5268",
+          "pope_subset_900_seed42::5640",
+          "pope_subset_900_seed42::6331",
+          "pope_subset_900_seed42::8841"
+        ]
+      },
+      {
+        "question": "is there a vase in the image?",
+        "sample_count": 10,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1230",
+          "pope_subset_900_seed42::2322",
+          "pope_subset_900_seed42::2742",
+          "pope_subset_900_seed42::5322",
+          "pope_subset_900_seed42::6233",
+          "pope_subset_900_seed42::6748",
+          "pope_subset_900_seed42::7379",
+          "pope_subset_900_seed42::7769",
+          "pope_subset_900_seed42::8553",
+          "pope_subset_900_seed42::8575"
+        ]
+      },
+      {
+        "question": "is there a wine glass in the image?",
+        "sample_count": 6,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::1950",
+          "pope_subset_900_seed42::6203",
+          "pope_subset_900_seed42::6332",
+          "pope_subset_900_seed42::7395",
+          "pope_subset_900_seed42::7439",
+          "pope_subset_900_seed42::8831"
+        ]
+      },
+      {
+        "question": "is there an orange in the image?",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::4910",
+          "pope_subset_900_seed42::7896",
+          "pope_subset_900_seed42::7910"
+        ]
+      },
+      {
+        "question": "is there an oven in the image?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pope_subset_900_seed42::6515",
+          "pope_subset_900_seed42::7783"
+        ]
+      }
+    ],
+    "inter_annotator_agreement": {
+      "status": "not_applicable",
+      "reason": "Requires at least 2 independent annotators rating shared samples.",
+      "pairs": []
+    }
+  }
+}

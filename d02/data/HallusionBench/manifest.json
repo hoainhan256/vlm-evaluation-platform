@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-07T09:01:22.804858+00:00",
+  "sources": [
+    {
+      "source_id": "hallusion-smolvlm2",
+      "adapter": "hallusion_bench",
+      "source_path": "d02\\data\\HallusionBench\\smolvlm2_hallusionbench_responses.json",
+      "file_type": "json",
+      "dataset_id": "unknown",
+      "dataset_name": "unknown",
+      "dataset_version": "unknown",
+      "benchmark_name": "unknown",
+      "model_id": "unknown",
+      "model_name": "unknown",
+      "model_revision": "unknown",
+      "run_id": "unknown",
+      "dataset_source_path": "d02\\data\\HallusionBench\\smolvlm2_hallusionbench_evaluation.json",
+      "config_source_path": "d02\\data\\HallusionBench\\run_metadata.json",
+      "image_root": "d02\\data\\HallusionBench\\hb\\images",
+      "field_mapping": {},
+      "notes": null,
+      "import_timestamp": "2026-12-07T09:01:22.804815+00:00",
+      "processing_status": "registered",
+      "record_count": 0,
+      "error_count": 0,
+      "last_error": null
+    }
+  ]
+}

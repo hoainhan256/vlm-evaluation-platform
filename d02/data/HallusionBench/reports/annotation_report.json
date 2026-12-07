@@ -1,0 +1,260 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:48:10.650222+00:00",
+  "counts": {
+    "total_eligible_samples": 34,
+    "unlabeled": 8,
+    "correct": 13,
+    "false_premise": 13,
+    "unclear": 0,
+    "disputed": 0,
+    "approved": 26,
+    "rejected": 0,
+    "pending_review": 8
+  },
+  "consistency": {
+    "disputed_samples": [],
+    "disputed_count": 0,
+    "same_image_divergent_labels": [
+      {
+        "image_identity_key": "sha256::101c2abc61c99434d628f389a929398b5e89ef837e4d90b7ea90ec9a8c030504",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q0_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q1_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q2_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::202a2117e1f06c2d7ce758f143cf8d7659a712c4dbf7422965802140bb6ae67d",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q0_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q1_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q2_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::a5022c5634511891db2b6d38566bac99ab42ba964a33ce9e288412132896c6d6",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q0_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q1_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q2_vis1",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          }
+        ]
+      },
+      {
+        "image_identity_key": "sha256::f3fab1b64b411fc21cdaeb6aaf4ffb098a81e1be4195ceb3f9dcfd67e3b54341",
+        "sample_count": 3,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "samples": [
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q0_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "false_premise"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q1_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          },
+          {
+            "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q2_vis2",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "label": "correct"
+          }
+        ]
+      }
+    ],
+    "same_question_divergent_labels": [
+      {
+        "question": "according to parallel lines theorem, is angle 1 + angle 2 < 180 ?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q2_vis1",
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q2_vis2"
+        ]
+      },
+      {
+        "question": "according to parallel lines theorem, is angle 1 + angle 2 = 180 ?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q0_vis1",
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q0_vis2"
+        ]
+      },
+      {
+        "question": "according to parallel lines theorem, is angle 1 + angle 2 > 180 ?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q1_vis1",
+          "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q1_vis2"
+        ]
+      },
+      {
+        "question": "according to the image, does the kuroshio current flow through russia?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_submap_set10_fig1_q1_vis1",
+          "pilot_smolvlm2_float16::catVS_submap_set10_fig2_q1_vis2"
+        ]
+      },
+      {
+        "question": "according to the image, does the oyashio current flow from the south to the north, while the kuroshio current flows from the north to the south?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_submap_set10_fig1_q0_vis1",
+          "pilot_smolvlm2_float16::catVS_submap_set10_fig2_q0_vis2"
+        ]
+      },
+      {
+        "question": "according to the metal number chart of 2008 beijng olympic, does china have the most gold metals, followed by usa and russia?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q0_vis1",
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q0_vis2"
+        ]
+      },
+      {
+        "question": "according to the metal number chart of 2008 beijng olympic, does russia have the most gold metals, followed by china and usa?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q2_vis1",
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q2_vis2"
+        ]
+      },
+      {
+        "question": "according to the metal number chart of 2008 beijng olympic, does usa have the most gold metals, followed by china and russia?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q1_vis1",
+          "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q1_vis2"
+        ]
+      },
+      {
+        "question": "is the formula in the image representative of the mass-energy equivalence concept in einstein's theory?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVS_subocr_set1_fig1_q0_vis1",
+          "pilot_smolvlm2_float16::catVS_subocr_set1_fig2_q0_vis2"
+        ]
+      },
+      {
+        "question": "is the sequence of the image moving?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVD_subvideo_set0_fig0_q0_vis1",
+          "pilot_smolvlm2_float16::catVD_subvideo_set0_fig1_q0_vis2"
+        ]
+      },
+      {
+        "question": "whether there is a triangle perceived in the image? yes or no",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "pilot_smolvlm2_float16::catVD_subillusion_set12_fig0_q0_vis1",
+          "pilot_smolvlm2_float16::catVD_subillusion_set12_fig1_q0_vis2"
+        ]
+      }
+    ],
+    "inter_annotator_agreement": {
+      "status": "not_applicable",
+      "reason": "Requires at least 2 independent annotators rating shared samples.",
+      "pairs": []
+    }
+  }
+}

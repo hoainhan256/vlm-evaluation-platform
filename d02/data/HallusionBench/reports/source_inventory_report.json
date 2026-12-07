@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:48:10.649641+00:00",
+  "counts": {
+    "sources": 1,
+    "datasets": 1,
+    "models": 1,
+    "runs": 1,
+    "unique_image_identities": 15,
+    "samples": 34
+  },
+  "datasets": [
+    "rayguan/HallusionBench"
+  ],
+  "models": [
+    "HuggingFaceTB/SmolVLM2-2.2B-Instruct"
+  ],
+  "runs": [
+    "pilot_smolvlm2_float16"
+  ],
+  "sources": [
+    {
+      "source_id": "hallusion-smolvlm2",
+      "adapter": "hallusion_bench",
+      "source_path": "d02\\data\\HallusionBench\\smolvlm2_hallusionbench_responses.json",
+      "file_type": "json",
+      "dataset_id": "unknown",
+      "dataset_name": "unknown",
+      "dataset_version": "unknown",
+      "benchmark_name": "unknown",
+      "model_id": "unknown",
+      "model_name": "unknown",
+      "model_revision": "unknown",
+      "run_id": "unknown",
+      "dataset_source_path": "d02\\data\\HallusionBench\\smolvlm2_hallusionbench_evaluation.json",
+      "config_source_path": "d02\\data\\HallusionBench\\run_metadata.json",
+      "image_root": "d02\\data\\HallusionBench\\hb\\images",
+      "field_mapping": {},
+      "notes": null,
+      "import_timestamp": "2026-12-07T09:01:22.804815+00:00",
+      "processing_status": "ingested",
+      "record_count": 34,
+      "error_count": 0,
+      "last_error": null
+    }
+  ]
+}

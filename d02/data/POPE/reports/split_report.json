@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:49:21.804819+00:00",
+  "split_version": "v1.0-pope",
+  "split_mode": "official_approved",
+  "prompt_dev": {
+    "samples": 632,
+    "split_groups": 299,
+    "unique_images": 299,
+    "labels": {
+      "correct": 547,
+      "false_premise": 85
+    },
+    "datasets": {
+      "lmms-lab-encoder/POPE": 632
+    },
+    "models": {
+      "microsoft/Phi-4-multimodal-instruct": 632
+    }
+  },
+  "evaluation": {
+    "samples": 268,
+    "split_groups": 127,
+    "unique_images": 127,
+    "labels": {
+      "correct": 232,
+      "false_premise": 36
+    },
+    "datasets": {
+      "lmms-lab-encoder/POPE": 268
+    },
+    "models": {
+      "microsoft/Phi-4-multimodal-instruct": 268
+    }
+  }
+}

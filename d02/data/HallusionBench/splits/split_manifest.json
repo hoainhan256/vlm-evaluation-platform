@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "split_version": "v1.0-hb",
+  "split_mode": "official_approved",
+  "created_at": "2026-12-07T10:48:09.423101+00:00",
+  "seed": 42,
+  "eval_ratio_requested": 0.5,
+  "split_reason": "Group-aware stratified split by image/group_id to prevent data leakage",
+  "grouping_keys": [
+    "group_id",
+    "image_identity_key",
+    "image_sha256",
+    "resolved_image_path",
+    "image_id",
+    "duplicate_cluster_id"
+  ],
+  "readiness_assessment": {
+    "total_inventory": 34,
+    "eligible_for_split": 26,
+    "independent_groups": 8,
+    "label_distribution": {
+      "correct": 13,
+      "false_premise": 13
+    },
+    "dataset_distribution": {
+      "rayguan/HallusionBench": 26
+    },
+    "unverified_image_count": 0,
+    "recommended_eval_ratio": 0.5,
+    "recommendation_rationale": "Small group count (<30): 50/50 preserves enough approved groups in evaluation for reliable error counts.",
+    "warnings": [
+      "missing_label_in_pool:unclear"
+    ]
+  },
+  "counts": {
+    "total_split_samples": 26,
+    "prompt_dev": 12,
+    "evaluation": 14,
+    "prompt_dev_groups": 4,
+    "evaluation_groups": 4
+  },
+  "group_mapping": {
+    "sg-00001": "prompt_dev",
+    "sg-00002": "evaluation",
+    "sg-00003": "evaluation",
+    "sg-00004": "prompt_dev",
+    "sg-00005": "evaluation",
+    "sg-00006": "evaluation",
+    "sg-00007": "prompt_dev",
+    "sg-00008": "prompt_dev"
+  },
+  "record_splits": {
+    "pilot_smolvlm2_float16::catVD_subfigure_set0_fig0_q0_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVD_subfigure_set0_fig1_q0_vis2": "prompt_dev",
+    "pilot_smolvlm2_float16::catVD_subillusion_set12_fig0_q0_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVD_subillusion_set12_fig1_q0_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q0_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q1_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q2_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q0_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q1_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q2_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVD_subvideo_set0_fig0_q0_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVD_subvideo_set0_fig1_q0_vis2": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subchart_set11_fig1_q0_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVS_subchart_set11_fig1_q1_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVS_submap_set10_fig1_q0_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVS_submap_set10_fig1_q1_vis1": "evaluation",
+    "pilot_smolvlm2_float16::catVS_submap_set10_fig2_q0_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVS_submap_set10_fig2_q1_vis2": "evaluation",
+    "pilot_smolvlm2_float16::catVS_subocr_set1_fig1_q0_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subocr_set1_fig2_q0_vis2": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q0_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q1_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig1_q2_vis1": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q0_vis2": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q1_vis2": "prompt_dev",
+    "pilot_smolvlm2_float16::catVS_subtable_set0_fig2_q2_vis2": "prompt_dev"
+  },
+  "outputs": {
+    "prompt_dev": "d02\\data\\HallusionBench\\splits\\prompt_dev.jsonl",
+    "evaluation": "d02\\data\\HallusionBench\\splits\\evaluation.jsonl"
+  }
+}

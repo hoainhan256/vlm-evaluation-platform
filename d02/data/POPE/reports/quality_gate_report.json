@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:49:21.814900+00:00",
+  "all_passed": true,
+  "checks": [
+    {
+      "id": 1,
+      "name": "unique_record_uid",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 2,
+      "name": "no_missing_required_fields",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 3,
+      "name": "valid_labels_only",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 4,
+      "name": "approved_has_reason",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 5,
+      "name": "approved_has_evidence",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 6,
+      "name": "no_missing_image_marked_verified",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 7,
+      "name": "exact_duplicates_blocked_from_eligible",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 8,
+      "name": "no_group_id_leakage",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 9,
+      "name": "no_image_identity_leakage",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 10,
+      "name": "official_evaluation_only_approved",
+      "passed": true,
+      "failures": [],
+      "note": null
+    },
+    {
+      "id": 11,
+      "name": "complete_source_traceability",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": 12,
+      "name": "exception_report_generated",
+      "passed": true,
+      "failures": []
+    }
+  ]
+}

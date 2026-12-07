@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-07T09:01:27.233442+00:00",
+  "sources": [
+    {
+      "source_id": "pope-phi4",
+      "adapter": "pope",
+      "source_path": "d02/data/POPE/vlm_predictions.csv",
+      "file_type": "csv",
+      "dataset_id": "unknown",
+      "dataset_name": "unknown",
+      "dataset_version": "unknown",
+      "benchmark_name": "unknown",
+      "model_id": "unknown",
+      "model_name": "unknown",
+      "model_revision": "unknown",
+      "run_id": "unknown",
+      "dataset_source_path": "d02\\data\\POPE\\pope\\pope_questions.csv",
+      "config_source_path": "d02\\data\\POPE\\inference_summary.json",
+      "image_root": "d02\\data\\POPE\\pope\\images",
+      "field_mapping": {},
+      "notes": null,
+      "import_timestamp": "2026-12-07T09:01:27.233396+00:00",
+      "processing_status": "registered",
+      "record_count": 0,
+      "error_count": 0,
+      "last_error": null
+    }
+  ]
+}

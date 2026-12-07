@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:48:09.455876+00:00",
+  "passed": true,
+  "prompt_dev_count": 12,
+  "evaluation_count": 14,
+  "total_leakage_findings": 0,
+  "leaks_by_dimension": {
+    "group_id": [],
+    "split_group_id": [],
+    "image_identity_key": [],
+    "image_sha256": [],
+    "resolved_image_path": [],
+    "image_id": []
+  },
+  "near_duplicate_cross_split": [],
+  "unverified_image_identity_uids": []
+}

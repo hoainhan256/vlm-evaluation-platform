@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-07T10:48:10.655860+00:00",
+  "split_version": "v1.0-hb",
+  "split_mode": "official_approved",
+  "prompt_dev": {
+    "samples": 12,
+    "split_groups": 4,
+    "unique_images": 8,
+    "labels": {
+      "correct": 7,
+      "false_premise": 5
+    },
+    "datasets": {
+      "rayguan/HallusionBench": 12
+    },
+    "models": {
+      "HuggingFaceTB/SmolVLM2-2.2B-Instruct": 12
+    }
+  },
+  "evaluation": {
+    "samples": 14,
+    "split_groups": 4,
+    "unique_images": 7,
+    "labels": {
+      "correct": 6,
+      "false_premise": 8
+    },
+    "datasets": {
+      "rayguan/HallusionBench": 14
+    },
+    "models": {
+      "HuggingFaceTB/SmolVLM2-2.2B-Instruct": 14
+    }
+  }
+}
