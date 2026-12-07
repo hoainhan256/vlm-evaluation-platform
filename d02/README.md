@@ -1,64 +1,186 @@
-# D02 – Detect – Tập đối chiếu ảnh & Pipeline Curation
+# D02 – Detect: Pipeline chuẩn hóa, gán nhãn và xây dựng tập đối chiếu ảnh
 
-Thư mục `d02/` đóng gói gọn toàn bộ mã nguồn, công cụ gán nhãn, kiểm thử và tài liệu cho đầu việc **D02** trong một thư mục độc lập:
+D02 là một pipeline phục vụ **thu thập, chuẩn hóa, kiểm tra, gán nhãn, kiểm duyệt và chia tập dữ liệu đa phương thức**. Pipeline được thiết kế để chuẩn bị dữ liệu Ground Truth có thể truy xuất nguồn gốc, hỗ trợ phát triển detector và đánh giá khả năng phát hiện hallucination của mô hình Vision-Language Model (VLM).
 
-- `worker/`: Mã nguồn Python của pipeline D02 (18 module + gói `adapters/`, chạy qua `python -m d02.worker.cli ...` hoặc `python -m d02.worker ...`).
-- `annotator.html`: Công cụ gán nhãn ảnh trên trình duyệt, hỗ trợ **Auto Server** (`python -m d02.worker.cli ui`), nạp 1 lần cả thư mục offline (`⚡ Chọn thư mục data`), **🤖 Gợi ý nháp hàng loạt** từ `reference` / `benchmark_evaluation`, zoom/xoay ảnh và kiểm tra trực tiếp quy tắc bằng chứng.
-- `tests/`: Bộ kiểm thử unit, CLI & UI server (`python -m unittest discover -s d02/tests -v` — hiện có 9 file test, 15 test cases).
-- `docs/`: 6 tài liệu chuẩn hóa, hướng dẫn vận hành, báo cáo kiểm thử và bàn giao (`D02_INITIAL_ASSESSMENT.md`, `D02_ANNOTATION_GUIDELINES.md`, `D02_DATA_DICTIONARY.md`, `D02_PIPELINE_GUIDE.md`, `D02_TEST_REPORT.md`, `D02_HANDOVER.md`).
-- `data/`: Nơi lưu dữ liệu thực tế theo từng workspace/bộ dữ liệu (ví dụ `d02/data/MMHalBench/`). Thư mục này được [`.gitignore`](.gitignore) loại trừ hoàn toàn khỏi Git.
+Toàn bộ thành phần của D02 được tổ chức trong thư mục `d02/`, gồm mã nguồn Python, giao diện gán nhãn, bộ kiểm thử, tài liệu và các workspace dữ liệu thực tế.
+
+## 1. Tổng quan chức năng
+
+- **Multi-source ingestion:** tiếp nhận dữ liệu từ nhiều benchmark và định dạng khác nhau thông qua adapter.
+- **Source registry:** quản lý nguồn dữ liệu, dataset, model và inference run.
+- **Validation & normalization:** kiểm tra cấu trúc, chuẩn hóa trạng thái inference và tạo bản ghi thống nhất.
+- **Image identity & duplicate detection:** định vị ảnh, xác minh ảnh, tạo mã SHA-256/dHash và nhận diện quan hệ ảnh trùng hoặc gần trùng.
+- **Annotation:** xuất mẫu gán nhãn, hỗ trợ gán nhãn bằng trình duyệt hoặc CSV.
+- **Human-in-the-loop review:** quản lý trạng thái duyệt, bất đồng và lịch sử annotation.
+- **Group-aware splitting:** chia `prompt_dev` và `evaluation` theo nhóm ảnh, không tách các mẫu có liên hệ ảnh sang hai tập.
+- **Leakage audit & quality gates:** kiểm tra rò rỉ dữ liệu và sinh báo cáo chất lượng.
+- **Reporting:** tạo báo cáo JSON cho nguồn dữ liệu, chất lượng, annotation, chia tập, leakage và quality gates.
+
+## 2. Cấu trúc thư mục
+
+```text
+d02/
+├── README.md
+├── annotator.html
+├── .gitignore
+├── worker/
+│   ├── adapters/
+│   ├── annotation.py
+│   ├── annotation_review.py
+│   ├── cli.py
+│   ├── config.py
+│   ├── deduplicate.py
+│   ├── image_identity.py
+│   ├── ingest.py
+│   ├── inventory.py
+│   ├── leakage.py
+│   ├── normalize.py
+│   ├── pipeline.py
+│   ├── registry.py
+│   ├── report.py
+│   ├── split.py
+│   └── validate.py
+├── tests/
+│   ├── test_annotation.py
+│   ├── test_cli.py
+│   ├── test_duplicate.py
+│   ├── test_ingest.py
+│   ├── test_registry.py
+│   ├── test_reports_e2e.py
+│   ├── test_split_leakage.py
+│   ├── test_ui_server.py
+│   └── test_validate_normalize.py
+├── docs/
+│   ├── D02_INITIAL_ASSESSMENT.md
+│   ├── D02_ANNOTATION_GUIDELINES.md
+│   ├── D02_DATA_DICTIONARY.md
+│   ├── D02_PIPELINE_GUIDE.md
+│   ├── D02_TEST_REPORT.md
+│   └── D02_HANDOVER.md
+└── data/
+    ├── MMHalBench/
+    ├── HallusionBench/
+    └── POPE/
+```
+
+`data/` là nơi lưu các workspace dữ liệu. Mỗi workspace chứa manifest, dữ liệu nguồn, ảnh (nếu có), inventory, annotation, split và các báo cáo tương ứng. Thư mục dữ liệu được loại khỏi Git theo `.gitignore` của D02.
+
+## 3. Trạng thái dữ liệu hiện có
+
+Số liệu dưới đây được tổng hợp từ các báo cáo JSON nằm trong từng workspace, cập nhật ngày **07/12/2026**.
+
+| Workspace | Dataset / Model | Số mẫu đã nhập | Mẫu đã duyệt | Prompt dev | Evaluation | Leakage |
+|---|---|---:|---:|---:|---:|---|
+| `MMHalBench` | MMHal-Bench / Qwen3-VL-4B-Instruct | 96 | 96 | 48 | 48 | 0 |
+| `HallusionBench` | HallusionBench / SmolVLM2-2.2B-Instruct | 34 | 26 | 12 | 14 | 0 |
+| `POPE` | POPE / Phi-4-multimodal-instruct | 900 | 900 | 632 | 268 | 0 |
+| **Tổng** | **3 benchmark workspace** | **1.030** | **1.022** | **692** | **330** | **0** |
+
+Cả ba workspace đều có báo cáo quality gate với **12/12 kiểm tra đạt**. Các số liệu được lưu riêng trong `data/<workspace>/reports/` và `data/<workspace>/splits/`.
+
+### Phân bố nhãn của các mẫu đã duyệt
+
+| Workspace | `correct` | `false_premise` | `unclear` |
+|---|---:|---:|---:|
+| `MMHalBench` | 75 | 17 | 4 |
+| `HallusionBench` | 13 | 13 | 0 |
+| `POPE` | 779 | 121 | 0 |
+
+## 4. Yêu cầu môi trường
+
+- Python **3.11 trở lên**.
+- Windows + PowerShell được dùng trong hướng dẫn vận hành; pipeline dựa chủ yếu trên thư viện chuẩn Python.
+- Pillow được sử dụng cho một số thao tác xử lý ảnh khi có sẵn.
+- Không yêu cầu `pandas` hoặc `jsonschema` để chạy lõi pipeline.
+- Có thể dùng VS Code để mở mã nguồn, CSV, JSON/JSONL và tài liệu Markdown.
+
+## 5. Chạy nhanh
+
+Thực hiện các lệnh từ thư mục gốc repository, nơi có thư mục `d02/`.
+
+### 5.1. Xem các adapter
+
+```powershell
+python -m d02.worker.cli list-adapters
+```
+
+Các adapter được đăng ký trong phiên bản hiện tại:
+
+- `run_bundle`
+- `mmhal_inference`
+- `mmhal_eval`
+- `pope`
+- `hallusion_bench`
+- `tabular`
+
+### 5.2. Chạy giao diện gán nhãn cho một workspace
+
+Ví dụ với MMHalBench:
+
+```powershell
+python -m d02.worker.cli ui --workspace d02/data/MMHalBench
+```
+
+Giao diện được phục vụ cục bộ trên trình duyệt. Có thể dùng chế độ Auto Server để tự nạp inventory, template và ảnh thuộc workspace.
+
+### 5.3. Chạy bộ kiểm thử D02
+
+```powershell
+python -m unittest discover -s d02/tests -v
+```
+
+Kết quả kiểm thử của gói D02 trong lần xác minh ngày 07/12/2026: **17 tests, OK**.
+
+## 6. Luồng xử lý tổng thể
+
+```text
+Nguồn dữ liệu + ảnh
+        │
+        ▼
+Source Registry
+        │
+        ▼
+Adapters & Ingestion
+        │
+        ▼
+Validation & Normalization
+        │
+        ▼
+Image Identity & Duplicate Detection
+        │
+        ▼
+Sample Inventory
+        │
+        ▼
+Annotation Template & Annotator UI
+        │
+        ▼
+Annotation Import & Review
+        │
+        ▼
+Group-aware Split
+        │
+        ▼
+Leakage Audit
+        │
+        ▼
+Quality Gates & Reports
+        │
+        ▼
+prompt_dev.jsonl / evaluation.jsonl
+```
+
+## 7. Tài liệu chi tiết
+
+| Tài liệu | Nội dung |
+|---|---|
+| [D02_INITIAL_ASSESSMENT.md](docs/D02_INITIAL_ASSESSMENT.md) | Tổng quan kiến trúc, thành phần và trạng thái triển khai |
+| [D02_ANNOTATION_GUIDELINES.md](docs/D02_ANNOTATION_GUIDELINES.md) | Quy tắc gán nhãn, bằng chứng và kiểm duyệt |
+| [D02_DATA_DICTIONARY.md](docs/D02_DATA_DICTIONARY.md) | Từ điển dữ liệu và schema chuẩn hóa |
+| [D02_PIPELINE_GUIDE.md](docs/D02_PIPELINE_GUIDE.md) | Hướng dẫn cài đặt và vận hành pipeline |
+| [D02_TEST_REPORT.md](docs/D02_TEST_REPORT.md) | Kết quả kiểm thử và thống kê workspace |
+| [D02_HANDOVER.md](docs/D02_HANDOVER.md) | Tài liệu bàn giao đầu ra cho các task liên quan |
 
 ---
 
-## Quy trình chạy nhanh trên Windows (PowerShell)
-
-Chạy từ thư mục gốc repository (thay `--workspace d02/data/MMHalBench` nếu muốn tách riêng theo bộ dữ liệu; mặc định CLI dùng `d02/data`):
-
-1. **Đăng ký nguồn dữ liệu** (ví dụ `Qwen/Qwen3-VL-4B-Instruct` trên `MMHal-Bench`):
-   ```powershell
-   python -m d02.worker.cli register-source `
-     --manifest d02/data/MMHalBench/manifest.json `
-     --source-id mmhal-qwen3-run001 `
-     --adapter mmhal_inference `
-     --source-path "d02/data/MMHalBench/qwen3_mmhal_responses.json" `
-     --dataset-source-path "d02/data/MMHalBench/response_template.json" `
-     --config-source-path "d02/data/MMHalBench/inference_config.json" `
-     --image-root "d02/data/MMHalBench/images" `
-     --dataset-id "Shengcao1006/MMHal-Bench" `
-     --dataset-name "MMHal-Bench" `
-     --benchmark-name "MMHal-Bench" `
-     --model-id "Qwen/Qwen3-VL-4B-Instruct" `
-     --model-name "Qwen3-VL-4B-Instruct" `
-     --run-id "qwen3-mmhal-run-001" `
-     --overwrite
-   ```
-
-2. **Nhập dữ liệu, kiểm tra ảnh & xuất template gán nhãn:**
-   ```powershell
-   python -m d02.worker.cli ingest --manifest d02/data/MMHalBench/manifest.json --workspace d02/data/MMHalBench
-   python -m d02.worker.cli export-template --workspace d02/data/MMHalBench
-   ```
-
-3. **Gán nhãn ảnh bằng `d02/annotator.html`:**
-   - **Cách nhanh nhất (Auto Server):** trình duyệt tự mở, tự nạp sẵn `annotation_template.csv` + `sample_inventory.jsonl` (`reference`, `metadata`) + ảnh thật từ thư mục đã đăng ký, có nút **🤖 Gợi ý nháp hàng loạt** và **💾 Lưu workspace** ghi thẳng về `annotations_import.csv`:
-     ```powershell
-     python -m d02.worker.cli ui --workspace d02/data/MMHalBench
-     ```
-   - **Hoặc mở offline (`file://`):** nhấp đúp `d02/annotator.html` → bấm **⚡ Chọn thư mục data** (chọn `d02/data/MMHalBench`) → bấm **⬇ Tải CSV** để xuất `annotations_import.csv`.
-
-4. **Nhập nhãn, kiểm duyệt, chia tập chống rò rỉ & xuất báo cáo:**
-   ```powershell
-   python -m d02.worker.cli import-annotations --workspace d02/data/MMHalBench --files d02/data/MMHalBench/annotations_import.csv
-   python -m d02.worker.cli review --workspace d02/data/MMHalBench --all-pending --decision APPROVED --reviewer-id "<ma_nguoi_duyet>"
-   python -m d02.worker.cli check-readiness --workspace d02/data/MMHalBench
-   python -m d02.worker.cli split --workspace d02/data/MMHalBench --eval-ratio 0.4 --seed 42 --split-version v1.0
-   python -m d02.worker.cli check-leakage --prompt-dev d02/data/MMHalBench/splits/prompt_dev.jsonl --evaluation d02/data/MMHalBench/splits/evaluation.jsonl --out d02/data/MMHalBench/splits/leakage_report.json
-   python -m d02.worker.cli report --workspace d02/data/MMHalBench
-   ```
-
-5. **Chạy kiểm thử tự động:**
-   ```powershell
-   python -m unittest discover -s d02/tests -v
-   ```
-
-Xem hướng dẫn chi tiết tại [`docs/D02_PIPELINE_GUIDE.md`](docs/D02_PIPELINE_GUIDE.md), quy chuẩn gán nhãn tại [`docs/D02_ANNOTATION_GUIDELINES.md`](docs/D02_ANNOTATION_GUIDELINES.md), từ điển dữ liệu tại [`docs/D02_DATA_DICTIONARY.md`](docs/D02_DATA_DICTIONARY.md), báo cáo kiểm thử tại [`docs/D02_TEST_REPORT.md`](docs/D02_TEST_REPORT.md) và hiện trạng bàn giao tại [`docs/D02_HANDOVER.md`](docs/D02_HANDOVER.md).
+**D02 – Detect** cung cấp lớp dữ liệu đã được chuẩn hóa, gán nhãn và chia tập để các thành phần detector và đánh giá có thể sử dụng nhất quán, đồng thời duy trì khả năng truy xuất từ mỗi mẫu về nguồn dữ liệu ban đầu.

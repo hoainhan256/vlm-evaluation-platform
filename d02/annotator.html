@@ -203,6 +203,13 @@ function toCSV(cols,rows){return '\ufeff'+cols.join(',')+'\r\n'+rows.map(r=>cols
 function keyOf(r){return r.annotation_id||((r.run_id||'')+'::'+(r.sample_id||''))}
 function baseName(p){return String(p||'').split(/[\\/]/).pop()}
 function stemName(p){return baseName(p).replace(/\.[^.]+$/,'')}
+const DRAFT_RE=/^\s*\[Nháp\]\s*/i;
+const stripDraft=s=>String(s||'').replace(DRAFT_RE,'');
+const STATUS_ANNOTATED='ANNOTATED',STATUS_REVIEW_OK='APPROVED';
+function confirmEntry(k,annotator){
+  const a=S[k];if(!a) return;
+  a.autoDraft=false;a.reason=stripDraft(a.reason);a.annotator_id=annotator;
+}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 
 function validateEntry(r,a){
@@ -388,15 +395,15 @@ function autoSuggestRow(r,imgOk){
 
 function buildOut(cols,rows,S,annotator,includeReview){
   const cleanCols=(cols&&cols.length?cols.filter(c=>c!=='benchmark_evaluation'&&c!=='image_verification_status'):EXPORT_BASE_COLS.slice());
-  const need=['label','reason','evidence','annotator_id','annotation_status'];
+  const need=['label','reason','evidence','annotator_id','annotation_status','review_status'];
   const outCols=cleanCols.slice();need.forEach(c=>{if(!outCols.includes(c))outCols.push(c)});
   const out=[];
   rows.forEach(r=>{
     const a=S[keyOf(r)]||{};const o={};
     outCols.forEach(c=>{o[c]=r[c]==null?'':r[c]});
     const ok=isDone(r,a);const isRev=a.label==='needs_review';
-    if(includeReview){if(!(isRev&&ok))return;o.label='needs_review';o.reason=a.reason;o.evidence=a.evidence||'';o.annotator_id=a.annotator_id||annotator;}
-    else{if(isRev)return;if(ok){o.label=a.label;o.reason=a.reason;o.evidence=a.evidence;o.annotator_id=a.annotator_id||annotator;o.annotation_status='ANNOTATED'}}
+    if(includeReview){if(!(isRev&&ok))return;o.label='needs_review';o.reason=stripDraft(a.reason);o.evidence=a.evidence||'';o.annotator_id=a.annotator_id||annotator;}
+    else{if(isRev)return;if(ok&&!a.autoDraft){o.label=a.label;o.reason=stripDraft(a.reason);o.evidence=a.evidence;o.annotator_id=a.annotator_id||annotator;o.annotation_status=STATUS_ANNOTATED;o.review_status=STATUS_REVIEW_OK}}
     out.push(o);
   });
   return {cols:outCols,rows:out};
@@ -455,7 +462,7 @@ function loadRows(cols,rows){
   ROWS.forEach(r=>{
     const k=keyOf(r);
     if(!S[k]&&LABELS.includes(r.label)&&r.reason){
-      S[k]={label:r.label,reason:r.reason,evidence:r.evidence||'',annotator_id:r.annotator_id||'',autoDraft:false};
+      S[k]={label:r.label,reason:r.reason,evidence:r.evidence||'',annotator_id:r.annotator_id||'',autoDraft:DRAFT_RE.test(r.reason)};
     }
   });
   $('start').style.display='none';
@@ -667,7 +674,7 @@ $('autoSuggestBtn').onclick=()=>{
 $('confirmOneBtn').onclick=()=>{
   const r=cur();if(!r) return;
   const k=keyOf(r);
-  if(S[k]){S[k].autoDraft=false;S[k].annotator_id=$('ann').value;save()}
+  if(S[k]){confirmEntry(k,$('ann').value);save()}
   go(1);
 };
 
@@ -677,7 +684,7 @@ $('confirmAllDraftsBtn').onclick=()=>{
   if(!confirm('Xác nhận toàn bộ '+drafts+' nháp gợi ý hiện tại là đã được bạn kiểm tra?')) return;
   ROWS.forEach(r=>{
     const k=keyOf(r);
-    if(S[k]&&S[k].autoDraft){S[k].autoDraft=false;S[k].annotator_id=$('ann').value}
+    if(S[k]&&S[k].autoDraft) confirmEntry(k,$('ann').value);
   });
   save();buildOrder();render();
 };
@@ -696,7 +703,7 @@ const goNextTodo=()=>{
   if(!order.length) return;
   const curRow=cur();
   if(curRow && S[keyOf(curRow)] && S[keyOf(curRow)].autoDraft){
-    S[keyOf(curRow)].autoDraft=false;S[keyOf(curRow)].annotator_id=$('ann').value;save();
+    confirmEntry(keyOf(curRow),$('ann').value);save();
   }
   for(let step=1;step<=order.length;step++){
     const cand=(pos+step)%order.length;
@@ -740,7 +747,8 @@ $('exp').onclick=()=>{
   const ann=requireAnnotator();if(!ann)return;
   const o=buildOut(COLS,ROWS,S,ann,false);
   dl('annotations_import.csv',toCSV(o.cols,o.rows));
-  alert('Đã tải annotations_import.csv ('+o.rows.filter(r=>r.annotation_status==='ANNOTATED').length+' mẫu hợp lệ).');
+  const pend=ROWS.filter(r=>{const a=S[keyOf(r)];return a&&a.autoDraft&&a.label!=='needs_review'}).length;
+  alert('Đã tải annotations_import.csv ('+o.rows.filter(r=>r.annotation_status===STATUS_ANNOTATED).length+' mẫu đã xác nhận).'+(pend?'\n'+pend+' mẫu còn là nháp tự động nên giữ nguyên PENDING — hãy xác nhận trước khi xuất.':''));
 };
 
 $('expr').onclick=()=>{
@@ -761,7 +769,8 @@ $('saveWs').onclick=async ()=>{
   if(rev.rows.length){
     await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:'needs_review.csv',csv_text:toCSV(rev.cols,rev.rows)})});
   }
-  alert('Đã lưu trực tiếp '+o.rows.filter(r=>r.annotation_status==='ANNOTATED').length+' mẫu vào:\n'+data.saved_path);
+  const pend=ROWS.filter(r=>{const a=S[keyOf(r)];return a&&a.autoDraft&&a.label!=='needs_review'}).length;
+  alert('Đã lưu trực tiếp '+o.rows.filter(r=>r.annotation_status===STATUS_ANNOTATED).length+' mẫu đã xác nhận vào:\n'+data.saved_path+(pend?'\n'+pend+' mẫu còn là nháp tự động nên giữ nguyên PENDING.':''));
 };
 
 // Auto-connect if served from `python -m d02.worker.cli ui`

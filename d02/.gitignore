@@ -1,0 +1,8 @@
+# Keep real datasets, images, internal reports, and caches out of Git
+data/
+artifacts/
+__pycache__/
+*.py[cod]
+.venv/
+.cache/
+*.log
