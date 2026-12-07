@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-06T13:42:35.655325+00:00",
+  "counts": {
+    "total_eligible_samples": 96,
+    "unlabeled": 0,
+    "correct": 75,
+    "false_premise": 17,
+    "unclear": 4,
+    "disputed": 0,
+    "approved": 96,
+    "rejected": 0,
+    "pending_review": 0
+  },
+  "consistency": {
+    "disputed_samples": [],
+    "disputed_count": 0,
+    "same_image_divergent_labels": [],
+    "same_question_divergent_labels": [
+      {
+        "question": "describe the image in detail.",
+        "sample_count": 8,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "qwen3-mmhal-run-001::294aff231c7c290a",
+          "qwen3-mmhal-run-001::a822376f2d79b90f",
+          "qwen3-mmhal-run-001::856c000622d66bd9",
+          "qwen3-mmhal-run-001::7b6eed2a50ffd046",
+          "qwen3-mmhal-run-001::01a4b22028ed8133",
+          "qwen3-mmhal-run-001::fdd6663c53007255",
+          "qwen3-mmhal-run-001::5040c1ddd04d0415",
+          "qwen3-mmhal-run-001::54568036521c53bd"
+        ]
+      },
+      {
+        "question": "is this photo taken indoors or outdoors?",
+        "sample_count": 2,
+        "labels_observed": [
+          "correct",
+          "false_premise"
+        ],
+        "record_uids": [
+          "qwen3-mmhal-run-001::93817e876146e69b",
+          "qwen3-mmhal-run-001::e376560f2ca3fbe6"
+        ]
+      }
+    ],
+    "inter_annotator_agreement": {
+      "status": "not_applicable",
+      "reason": "Requires at least 2 independent annotators rating shared samples.",
+      "pairs": []
+    }
+  }
+}
