@@ -1,133 +1,163 @@
-# D02 Data Dictionary — Từ điển dữ liệu & Schema chuẩn hóa
+# D02 – Từ điển dữ liệu và Schema chuẩn hóa
 
 > **Phiên bản schema D02:** `1.0`  
-> **Quan hệ với schema dùng chung:** Độc lập với `contracts/run-bundle.schema.json` (`schema_version: "1.0"`). D02 không sửa đổi cấu trúc `run-bundle.schema.json`; mọi bản ghi D02 giữ nguyên khóa liên kết `run_id + sample_id` và tách bạch 3 lớp thông tin: **Original Dataset / Source**, **Inference Result**, và **D02 Annotation & Split**.
+> **Định danh mẫu:** `record_uid = run_id + "::" + sample_id`  
+> **Định dạng dữ liệu chính:** JSON, JSONL và CSV UTF-8-SIG
 
 ---
 
-## 1. Source Registry Record (`source_registry.json`)
+## 1. Tổng quan mô hình dữ liệu
 
-Quản lý từng nguồn dữ liệu đầu vào độc lập (dataset gốc, file inference, run_bundle, evaluation file, thư mục ảnh).
+D02 tiếp nhận dữ liệu từ nhiều benchmark và inference run, sau đó chuẩn hóa về một cấu trúc thống nhất. Bản ghi D02 giữ riêng các nhóm thông tin:
 
-| Trường | Kiểu | Bắt buộc | Nguồn gốc | Mô tả |
-|---|---|---|---|---|
-| `source_id` | `string` | Có | Khai báo | Định danh duy nhất của nguồn (ví dụ `mmhal-qwen3-run001`). |
-| `adapter` | `string` | Có | Khai báo | Bộ adapter xử lý (`run_bundle`, `mmhal_inference`, `mmhal_eval`, `pope`, `hallusion_bench`, `tabular`). |
-| `dataset_id` | `string` | Có | Kế thừa / khai báo | Mã định danh dataset (nếu thiếu ghi `"unknown"`). |
-| `dataset_name` | `string` | Có | Kế thừa / khai báo | Tên hiển thị của dataset (ví dụ `MMHal-Bench`). |
-| `dataset_version` | `string` | Có | Kế thừa / `"unknown"` | Phiên bản dataset. **Không tự suy đoán** nếu nguồn không cung cấp. |
-| `benchmark_name` | `string` | Có | Kế thừa / khai báo | Tên benchmark (`MMHal-Bench`, `POPE`, `HallusionBench`, `unknown`, ...). |
-| `model_id` | `string` | Có | Kế thừa / `"unknown"` | Mã mô hình VLM (ví dụ `Qwen/Qwen3-VL-4B-Instruct`). |
-| `model_name` | `string` | Có | Kế thừa / `"unknown"` | Tên ngắn của mô hình. |
-| `model_revision` | `string` | Có | Kế thừa / `"unknown"` | Commit/tag/checkpoint revision của model. **Không tự suy đoán**. |
-| `run_id` | `string` | Có | Kế thừa / khai báo | Mã lượt chạy inference (ví dụ `qwen3-mmhal-run-001`). |
-| `source_path` | `string` | Có | Đầu vào | Đường dẫn file dữ liệu chính (ví dụ `d02\data\MMHalBench\qwen3_mmhal_responses.json`). |
-| `file_type` | `string` | Có | Tự động nhận diện | `json`, `jsonl`, `csv`, `directory`. |
-| `dataset_source_path` | `string \| null` | Không | Đầu vào | File dataset gốc bổ sung để nối `image_id` / `image_src` / `group_id` (ví dụ `response_template.json`). |
-| `config_source_path` | `string \| null` | Không | Đầu vào | File cấu hình inference đi kèm (ví dụ `inference_config.json`). |
-| `image_root` | `string \| null` | Không | Đầu vào | Thư mục gốc chứa ảnh cục bộ cho nguồn này (cũng được `ui_server.py` dùng để hiển thị ảnh an toàn). |
-| `field_mapping` | `object` | Không | Khai báo | Ánh xạ tên cột tùy biến cho adapter `tabular`. |
-| `notes` | `string \| null` | Không | Khai báo | Ghi chú bổ sung cho nguồn. |
-| `import_timestamp` | `string` | Có | D02 tạo (ISO-8601 UTC) | Thời điểm nhập nguồn vào registry. |
-| `processing_status` | `string` | Có | D02 cập nhật | `registered`, `ingested`, `failed`. |
-| `record_count` | `integer` | Có | D02 thống kê | Số bản ghi đọc được từ nguồn. |
-| `error_count` | `integer` | Có | D02 thống kê | Số lỗi phát hiện ở nguồn này. |
-| `last_error` | `string \| null` | Không | D02 cập nhật | Thông báo lỗi gần nhất nếu nguồn thất bại. |
+1. **Source:** nguồn dữ liệu, dataset, model và run.
+2. **Sample:** ảnh, câu hỏi, câu trả lời, reference và metadata.
+3. **Quality:** kết quả validation, xác minh ảnh và quan hệ duplicate.
+4. **Annotation:** nhãn, lý do, bằng chứng và trạng thái kiểm duyệt.
+5. **Split:** nhóm chia tập, tên split và phiên bản split.
 
----
+Dữ liệu benchmark gốc và kết quả inference được bảo toàn về nguồn gốc; annotation và split là các lớp thông tin do D02 bổ sung.
 
-## 2. Normalized Sample Record (`sample_inventory.jsonl` / `prompt_dev.jsonl` / `evaluation.jsonl`)
+## 2. Source Registry (`manifest.json`, `source_registry.json`)
 
-Mỗi dòng là một bản ghi chuẩn hóa cho 1 mẫu trong 1 lượt chạy (`run_id + sample_id`), giữ truy xuất đầy đủ về nguồn gốc.
+Source Registry quản lý từng nguồn đầu vào độc lập.
 
-### 2.1. Nhóm thông tin Nguồn (Source Information — Kế thừa & D02 gắn mã)
-
-| Trường | Bắt buộc | Nguồn gốc | Mô tả |
-|---|---|---|---|
-| `d02_schema_version` | Có | D02 tạo | Phiên bản schema D02 (`"1.0"`). |
-| `record_uid` | Có | D02 tạo | Khóa chuẩn hóa `{run_id}::{sample_id}`. |
-| `source_id` | Có | Kế thừa từ Registry | Tham chiếu ngược về `source_registry.json`. |
-| `dataset_id` | Có | Kế thừa | Mã dataset (`"unknown"` nếu thiếu). |
-| `dataset_name` | Có | Kế thừa | Tên dataset. |
-| `dataset_version` | Có | Kế thừa | Phiên bản dataset (`"unknown"` nếu không có). |
-| `benchmark_name` | Có | Kế thừa | Tên benchmark (`"unknown"` nếu không có). |
-| `model_id` | Có | Kế thừa | Mã mô hình (`"unknown"` nếu không có). |
-| `model_name` | Có | Kế thừa | Tên mô hình. |
-| `model_revision` | Có | Kế thừa | Revision mô hình (`"unknown"` nếu không có). |
-| `run_id` | Có | Kế thừa / kiểm tra | Mã inference run. |
-| `original_source_path` | Có | D02 tạo | Đường dẫn file gốc nơi trích xuất bản ghi. |
-
-### 2.2. Nhóm thông tin Mẫu (Sample Information — Kế thừa & Chuẩn hóa)
-
-| Trường | Bắt buộc | Nguồn gốc | Mô tả |
-|---|---|---|---|
-| `sample_id` | Có | Kế thừa | Mã mẫu trong run. |
-| `image_id` | Tùy chọn (`null` nếu thiếu) | Kế thừa | Mã ảnh từ benchmark/nguồn (ví dụ `df62a56fdc1bb12b`). |
-| `image_ref` | Tùy chọn (`null` nếu thiếu) | Kế thừa | Tham chiếu ảnh gốc trong dữ liệu nguồn (ví dụ `/demo/jar.png`, `https://.../7206072054_c53d53b97d_o.jpg`). |
-| `resolved_image_path` | Tùy chọn (`null` nếu chưa tìm thấy) | D02 tạo | Đường dẫn tuyệt đối tới file ảnh thực tế đã định vị trên đĩa. |
-| `image_verification_status` | Có | D02 tạo | `verified`, `unverified`, `missing_file`, `invalid_image`, `not_applicable` (text-only). |
-| `image_sha256` | Tùy chọn (`null`) | D02 tạo | SHA-256 checksum của nội dung file ảnh (nếu đọc được file). |
-| `image_dhash` | Tùy chọn (`null`) | D02 tạo | Perceptual difference hash 64-bit hex (nếu có Pillow để tính và ảnh không đơn sắc phẳng). |
-| `image_identity_key` | Tùy chọn (`null`) | D02 tạo | Khóa định danh ảnh đáng tin cậy để nhóm chống leakage (`sha256::<h>`, `image_id::<ds>::<id>`, hoặc `null` nếu chưa xác minh). |
-| `question` | Có (có thể rỗng khi kiểm tra lỗi) | Kế thừa | Câu hỏi đầu vào cho VLM. |
-| `response` | Tùy chọn (`null`) | Kế thừa | Câu trả lời của VLM. **Không tự sinh nếu thiếu**. |
-| `reference` | Tùy chọn (`null`) | Kế thừa | Đáp án tham chiếu của benchmark. **Không tự sinh nếu thiếu**. |
-| `inference_status` | Có | Chuẩn hóa | Chuẩn hóa về `completed`, `failed`, `queued`, `running`, `unknown`. |
-| `inference_error` | Tùy chọn (`null`) | Kế thừa | Thông báo lỗi suy luận nếu có. |
-| `benchmark_evaluation` | Tùy chọn (`null`) | Kế thừa | Giữ nguyên điểm benchmark nếu nguồn có (tách biệt với nhãn D02). |
-| `metadata` | Có (`{}`) | Kế thừa | Bảo toàn metadata gốc (`question_type`, `question_topic`, `image_content`, `image_src`, `inference_config`, `category`, ...). |
-
-### 2.3. Nhóm kiểm tra chất lượng & trùng lặp (D02 tạo)
-
-| Trường | Bắt buộc | Mô tả |
+| Trường | Kiểu | Mô tả |
 |---|---|---|
-| `validation_errors` | Có | Danh sách mã lỗi nghiêm trọng (thiếu `sample_id`, thiếu `question`, sai trạng thái inference...). |
-| `validation_warnings` | Có | Cảnh báo (thiếu `metadata`, thiếu `reference`, thiếu `image_ref`...). |
-| `eligible_for_annotation` | Có (`bool`) | `true` khi không có `validation_errors`, `inference_status == "completed"`, có `response` và ảnh ở trạng thái `verified` hoặc `not_applicable`. |
-| `ineligible_reasons` | Có | Lý do mẫu chưa đủ điều kiện đưa vào gán nhãn. |
-| `duplicate_flags` | Có | Danh sách quan hệ trùng lặp (`exact_duplicate`, `same_image_different_sample`, `same_image_different_model`, `same_image_different_dataset`, `same_image_different_question`, `near_duplicate`, `related_image_group`). |
-| `duplicate_cluster_id` | Tùy chọn | Mã cụm liên kết mẫu/ảnh trùng. |
+| `source_id` | string | Định danh duy nhất của nguồn |
+| `adapter` | string | Adapter đọc định dạng nguồn |
+| `source_path` | string | Đường dẫn file dữ liệu chính |
+| `dataset_id` | string | Mã dataset |
+| `dataset_name` | string | Tên dataset |
+| `dataset_version` | string | Phiên bản dataset hoặc `unknown` |
+| `benchmark_name` | string | Tên benchmark |
+| `model_id` | string | Mã mô hình |
+| `model_name` | string | Tên hiển thị của mô hình |
+| `model_revision` | string | Revision/checkpoint hoặc `unknown` |
+| `run_id` | string | Định danh lượt chạy inference |
+| `dataset_source_path` | string/null | File dữ liệu benchmark phụ trợ |
+| `config_source_path` | string/null | File cấu hình inference |
+| `image_root` | string/null | Thư mục gốc chứa ảnh |
+| `field_mapping` | object | Ánh xạ tên trường cho nguồn dạng bảng |
+| `import_timestamp` | string | Thời điểm đăng ký/nhập nguồn |
+| `processing_status` | string | Trạng thái xử lý nguồn |
+| `record_count` | integer | Số bản ghi đọc được |
+| `error_count` | integer | Số lỗi nhập nguồn |
+| `last_error` | string/null | Lỗi gần nhất nếu có |
 
-### 2.4. Nhóm Annotation (D02 tạo — Gán nhãn & Kiểm duyệt)
+Các adapter hiện có: `run_bundle`, `mmhal_inference`, `mmhal_eval`, `pope`, `hallusion_bench` và `tabular`.
 
-| Trường | Bắt buộc | Mô tả |
+## 3. Normalized Sample Record
+
+Các file `sample_inventory.jsonl`, `prompt_dev.jsonl` và `evaluation.jsonl` lưu mỗi mẫu trên một dòng JSON.
+
+### 3.1. Nhóm định danh và nguồn gốc
+
+| Trường | Kiểu | Mô tả |
 |---|---|---|
-| `annotation_id` | Có | Mã định danh bản ghi annotation (`ann::{run_id}::{sample_id}`). |
-| `label` | Tùy chọn (`null` khi chưa gán) | Nhãn hiện hành: `correct`, `false_premise`, `unclear` (hoặc `null`). |
-| `reason` | Tùy chọn (`null`) | Lý do gán nhãn. |
-| `evidence` | Tùy chọn (`null`) | Bằng chứng quan sát được từ ảnh/nguồn. |
-| `annotator_id` | Tùy chọn (`null`) | Người gán nhãn chính / gần nhất. |
-| `annotation_status` | Có | `UNLABELED`, `ANNOTATED`, `REVIEW_PENDING`. |
-| `review_status` | Có | `PENDING`, `APPROVED`, `REJECTED`, `DISPUTED`. |
-| `annotation_version` | Có | Phiên bản guideline áp dụng (`"1.0-draft"`). |
-| `reviewed_by` | Tùy chọn (`null`) | Người kiểm duyệt / phân xử. |
-| `review_timestamp` | Tùy chọn (`null`) | Thời điểm duyệt (ISO-8601 UTC). |
-| `review_notes` | Tùy chọn (`null`) | Ghi chú của reviewer khi duyệt/từ chối/phân xử. |
-| `annotations_history` | Có (`list`) | Lưu riêng từng bản ghi chấm theo `annotator_id` để không ghi đè người chấm trước và phát hiện bất đồng. |
+| `d02_schema_version` | string | Phiên bản schema D02 |
+| `record_uid` | string | Khóa duy nhất `{run_id}::{sample_id}` |
+| `source_id` | string | Khóa liên kết về Source Registry |
+| `original_source_path` | string | Đường dẫn dữ liệu nguồn |
+| `dataset_id` | string | Mã dataset |
+| `dataset_name` | string | Tên dataset |
+| `dataset_version` | string | Phiên bản dataset |
+| `benchmark_name` | string | Tên benchmark |
+| `model_id` | string | Mã mô hình |
+| `model_name` | string | Tên mô hình |
+| `model_revision` | string | Revision mô hình |
+| `run_id` | string | Mã lượt chạy |
+| `sample_id` | string | Mã mẫu trong lượt chạy |
 
-### 2.5. Nhóm Split (D02 tạo)
+Các thông tin version/revision không có trong nguồn được giữ ở trạng thái `unknown`, không tự suy đoán.
 
-| Trường | Bắt buộc | Mô tả |
+### 3.2. Nhóm nội dung mẫu
+
+| Trường | Kiểu | Mô tả |
 |---|---|---|
-| `group_id` | Tùy chọn (`null`) | Group ID gốc (ví dụ HallusionBench `set_id` được scope theo `category/subcategory`). |
-| `split_group_id` | Tùy chọn (`null`) | ID thành phần liên thông theo `group_id + image_identity_key + image_sha256 + resolved_image_path + image_id + duplicate_cluster_id` dùng để chia tập chống rò rỉ. |
-| `split` | Tùy chọn (`null`) | `prompt_dev`, `evaluation`, hoặc `null` (chưa chia / bị loại khỏi tập chia). |
-| `split_version` | Tùy chọn (`null`) | Phiên bản lần chia tập (ví dụ `v1.0`). |
-| `split_reason` | Tùy chọn (`null`) | Quy tắc/lý do gán vào split đó. |
+| `image_id` | string/null | Mã ảnh trong benchmark |
+| `image_ref` | string/null | Tham chiếu ảnh theo nguồn |
+| `resolved_image_path` | string/null | Đường dẫn ảnh cục bộ đã định vị |
+| `question` | string | Câu hỏi gửi cho mô hình |
+| `response` | string/null | Câu trả lời của mô hình |
+| `reference` | string/null | Đáp án tham chiếu |
+| `inference_status` | string | `completed`, `failed`, `queued`, `running` hoặc `unknown` |
+| `inference_error` | string/null | Thông tin lỗi inference |
+| `benchmark_evaluation` | object/null | Kết quả đánh giá benchmark nếu nguồn có |
+| `metadata` | object | Metadata gốc và thông tin bổ sung |
 
----
+`benchmark_evaluation` được giữ riêng, không thay thế `label` của D02.
 
-## 3. Annotation Template & Tệp xuất từ UI (`annotation_template.csv` / `annotations_import.csv`)
+### 3.3. Nhóm định danh và xác minh ảnh
 
-Các file CSV được xuất bằng mã hóa **`utf-8-sig`** (UTF-8 có BOM) để Excel trên Windows và trình duyệt hiển thị đúng tiếng Việt và không hỏng dấu khi lưu lại.
+| Trường | Kiểu | Mô tả |
+|---|---|---|
+| `image_verification_status` | string | `verified`, `unverified`, `missing_file`, `invalid_image`, `not_applicable` |
+| `image_sha256` | string/null | SHA-256 của file ảnh |
+| `image_dhash` | string/null | Perceptual hash của ảnh |
+| `image_identity_key` | string/null | Khóa định danh ảnh để nhóm chống leakage |
+| `duplicate_flags` | array | Các quan hệ duplicate được phát hiện |
+| `duplicate_cluster_id` | string/null | ID cụm ảnh/bản ghi có liên hệ |
 
-14 cột chuẩn trong `annotation_template.csv`:
+Một ảnh có thể được dùng cho nhiều câu hỏi. Quan hệ cùng ảnh không đồng nghĩa với việc các mẫu là bản ghi trùng hoàn toàn.
+
+### 3.4. Nhóm validation và điều kiện xử lý
+
+| Trường | Kiểu | Mô tả |
+|---|---|---|
+| `validation_errors` | array | Các lỗi validation |
+| `validation_warnings` | array | Các cảnh báo validation |
+| `eligible_for_annotation` | boolean | Mẫu đủ điều kiện annotation |
+| `ineligible_reasons` | array | Lý do mẫu không đủ điều kiện |
+
+Điều kiện đủ chuẩn cho annotation được xác định từ trạng thái inference, câu trả lời, lỗi validation và trạng thái ảnh. Với dữ liệu text-only, `not_applicable` là trạng thái ảnh được hỗ trợ.
+
+### 3.5. Nhóm Annotation
+
+| Trường | Kiểu | Mô tả |
+|---|---|---|
+| `annotation_id` | string | Mã annotation |
+| `label` | string/null | `correct`, `false_premise`, `unclear` hoặc null |
+| `reason` | string/null | Lý do gán nhãn |
+| `evidence` | string/null | Bằng chứng đối chiếu |
+| `annotator_id` | string/null | Người gán nhãn |
+| `annotation_status` | string | `UNLABELED`, `ANNOTATED`, `REVIEW_PENDING` |
+| `review_status` | string | `PENDING`, `APPROVED`, `REJECTED`, `DISPUTED` |
+| `annotation_version` | string | Phiên bản quy chuẩn annotation |
+| `reviewed_by` | string/null | Người kiểm duyệt |
+| `review_timestamp` | string/null | Thời điểm kiểm duyệt |
+| `review_notes` | string/null | Ghi chú kiểm duyệt |
+| `annotations_history` | array | Lịch sử annotation của các annotator |
+
+### 3.6. Nhóm Split
+
+| Trường | Kiểu | Mô tả |
+|---|---|---|
+| `group_id` | string/null | Nhóm gốc của benchmark |
+| `split_group_id` | string/null | Nhóm liên thông dùng để chia tập |
+| `split` | string/null | `prompt_dev`, `evaluation` hoặc null |
+| `split_version` | string/null | Phiên bản chia tập |
+| `split_reason` | string/null | Lý do/quy tắc gán split |
+
+`split_group_id` được hình thành từ các quan hệ nhóm và định danh ảnh như `group_id`, `image_identity_key`, `image_sha256`, `resolved_image_path`, `image_id` và `duplicate_cluster_id`.
+
+## 4. Annotation Template và CSV Import
+
+D02 xuất template ở hai định dạng:
+
+- `annotation_template.csv`
+- `annotation_template.jsonl`
+
+CSV sử dụng mã hóa `utf-8-sig` để tương thích với Excel trên Windows.
+
+Các cột chính trong template:
+
 1. `annotation_id`
 2. `sample_id`
 3. `run_id`
 4. `dataset_id`
 5. `model_id`
-6. `image_ref` (tự ưu tiên ghi `resolved_image_path` nếu đã xác minh để khớp ảnh cục bộ nhanh)
+6. `image_ref`
 7. `question`
 8. `response`
 9. `label`
@@ -137,4 +167,38 @@ Các file CSV được xuất bằng mã hóa **`utf-8-sig`** (UTF-8 có BOM) đ
 13. `annotation_status`
 14. `review_status`
 
-Khi mở qua `d02/worker/ui_server.py` (`python -m d02.worker.cli ui`) hoặc nạp `sample_inventory.jsonl` vào `d02/annotator.html`, giao diện hiển thị thêm các trường tra cứu (`reference`, `question_type`, `image_content`) và xuất về `annotations_import.csv` (cùng `needs_review.csv` nếu có mẫu lỗi dữ liệu) để nhập thẳng vào `cli import-annotations`.
+Khi xuất template, D02 giữ lại các trường định danh và nội dung mẫu để người đánh giá tập trung nhập annotation. Giao diện có thể hiển thị thêm `reference`, `question_type`, `image_content` và các metadata liên quan.
+
+## 5. Các file đầu ra trong một workspace
+
+| File | Nội dung |
+|---|---|
+| `manifest.json` | Khai báo nguồn đầu vào |
+| `source_registry.json` | Registry sau khi nạp nguồn |
+| `sample_inventory.jsonl` | Toàn bộ bản ghi đã chuẩn hóa |
+| `duplicate_clusters.json` | Quan hệ duplicate và cụm ảnh |
+| `annotation_template.csv` | Template annotation dạng CSV |
+| `annotation_template.jsonl` | Template annotation dạng JSONL |
+| `annotations_import.csv` | Annotation được nhập từ UI/CSV |
+| `splits/prompt_dev.jsonl` | Tập phát triển prompt/detector |
+| `splits/evaluation.jsonl` | Tập đánh giá |
+| `splits/split_manifest.json` | Manifest mô tả lần chia tập |
+| `splits/leakage_report.json` | Báo cáo leakage |
+| `reports/*.json` | Các báo cáo tổng hợp của workspace |
+
+## 6. Cấu trúc báo cáo JSON
+
+D02 sinh sáu báo cáo:
+
+- `source_inventory_report.json`
+- `data_quality_report.json`
+- `annotation_report.json`
+- `split_report.json`
+- `leakage_report.json`
+- `quality_gate_report.json`
+
+Các báo cáo sử dụng `schema_version: "1.0"` và trường `generated_at` theo định dạng ISO-8601 UTC. Số liệu trong báo cáo được tổng hợp trực tiếp từ registry, inventory, annotation và các file split tương ứng.
+
+---
+
+Từ điển dữ liệu này mô tả cấu trúc trao đổi chung của D02, giúp các bước annotation, detector và đánh giá sử dụng cùng một cách hiểu về định danh mẫu, ảnh, nhãn và split.

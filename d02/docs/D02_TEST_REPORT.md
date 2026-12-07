@@ -1,11 +1,16 @@
-# D02 Test Report — Kết quả kiểm thử & kiểm tra tương thích
+# D02 – Báo cáo kiểm thử và kết quả thực nghiệm trên dữ liệu
 
-> **Ngày chạy kiểm thử gần nhất:** 2026-12-06  
-> **Môi trường thực tế:** Windows, Python `3.14.3` (`C:\Python314\python.exe`), Node.js `v24.14.0`, npm `11.9.0`
+> **Ngày cập nhật báo cáo:** 07/12/2026  
+> **Phiên bản schema:** `1.0`  
+> **Bộ kiểm thử:** `d02/tests/`  
+> **Môi trường xác minh gói:** Python `3.13.5`  
+> **Kết quả chạy kiểm thử trong lần xác minh gói:** `17/17 tests — OK`
 
 ---
 
-## 1. Kiểm thử Unit, CLI & UI Server của Pipeline D02 (`d02/tests/`)
+## 1. Kiểm thử tự động của D02
+
+Bộ kiểm thử được triển khai bằng `unittest`, bao gồm 9 module kiểm thử và 17 test case.
 
 Lệnh thực thi:
 
@@ -13,55 +18,233 @@ Lệnh thực thi:
 python -m unittest discover -s d02/tests -v
 ```
 
-**Kết quả:** `Ran 15 tests in 2.134s — OK` (`15/15` passed, `0` failed, `0` skipped) trên 9 tệp kiểm thử:
+**Kết quả:** `Ran 17 tests — OK` (`17/17` passed, `0` failed).
 
-| File kiểm thử                          | Test case đã chạy                                                                  | Phạm vi xác minh                                                                                                                                                         | Kết quả |
-| ---------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `d02/tests/test_registry.py`           | `test_register_save_load_and_missing_versions_marked_unknown`                       | Đăng ký nguồn, lưu/đọc JSON, giữ `unknown` khi thiếu version/revision                                                                                            | PASS      |
-| `d02/tests/test_registry.py`           | `test_duplicate_source_id_rejected_by_default`                                      | Chặn ghi đè `source_id` trùng trừ khi `overwrite=True`                                                                                                              | PASS      |
-| `d02/tests/test_ingest.py`             | `test_multi_format_and_fault_isolation`                                             | Đọc đồng thời `run_bundle` JSON, `pope` JSONL, `hallusion_bench` CSV; cô lập lỗi nguồn JSON hỏng không làm mất dữ liệu 3 nguồn hợp lệ               | PASS      |
-| `d02/tests/test_ingest.py`             | `test_mmhal_inference_joins_template_metadata_and_keeps_missing_image`              | Nối metadata từ `response_template.json` sang `qwen3_mmhal_responses`                                                                                                 | PASS      |
-| `d02/tests/test_validate_normalize.py` | `test_missing_required_fields_and_invalid_status`                                   | Phát hiện thiếu `sample_id`, thiếu `question`, `inference_status` không hợp lệ, thiếu `metadata`/`reference`                                              | PASS      |
-| `d02/tests/test_validate_normalize.py` | `test_completed_without_response_is_error_and_queued_is_kept_ineligible`            | Bắt lỗi `completed` thiếu `response`; giữ mẫu `queued` trong inventory với cờ không đủ điều kiện                                                         | PASS      |
-| `d02/tests/test_duplicate.py`          | `test_same_image_different_filename_model_dataset_question_and_exact_dup`           | Phát hiện `exact_duplicate`, cùng ảnh (SHA-256) khác tên file/model/dataset/question, và phân biệt ảnh thiếu file                                              | PASS      |
-| `d02/tests/test_annotation.py`         | `test_valid_invalid_missing_fields_dispute_and_approval_protection`                 | Kiểm tra 3 nhãn hợp lệ, chặn nhãn sai/thiếu lý do/evidence trùng response, bảo vệ bản ghi `APPROVED`, phát hiện `DISPUTED`, phân xử và tính Cohen's Kappa | PASS      |
-| `d02/tests/test_annotation.py`         | `test_kappa_not_applicable_when_single_annotator`                                   | Trả về `not_applicable` khi chỉ có 1 người chấm                                                                                                                     | PASS      |
-| `d02/tests/test_split_leakage.py`      | `test_shared_image_and_group_stay_in_same_split_across_datasets_and_models`         | Gom chung split cho mẫu dùng chung ảnh khác model/dataset và mẫu chung `group_id`                                                                                    | PASS      |
-| `d02/tests/test_split_leakage.py`      | `test_freeze_existing_evaluation_and_detect_planted_leakage`                        | Bảo toàn tập `evaluation` cũ khi bổ sung nguồn mới; bắt được leakage khi cố tình cài trùng                                                                 | PASS      |
-| `d02/tests/test_split_leakage.py`      | `test_readiness_warns_when_dataset_too_small_and_unverified_rejected_from_official` | Cảnh báo khi số lượng mẫu/nhóm quá ít trước khi chia                                                                                                              | PASS      |
-| `d02/tests/test_reports_e2e.py`        | `test_full_pipeline_exact_counts_and_quality_gates`                                 | Tích hợp đầu-cuối: ingest -> export CSV -> import CSV -> approve -> split -> leakage -> kiểm tra khớp số liệu & pass 12/12 quality gates                           | PASS      |
-| `d02/tests/test_cli.py`                | `test_cli_end_to_end_and_all_pending_skips_disputed`                                | Kiểm thử CLI đầy đủ (`register-source` đến `report`) và xác nhận `--all-pending` bỏ qua mẫu `DISPUTED`                                                       | PASS      |
-| `d02/tests/test_ui_server.py`          | `test_auto_loads_bundle_serves_safe_image_and_saves_csv`                            | Kiểm thử server cục bộ (`ui_server.py`): tự nạp bundle, trả ảnh an toàn trong thư mục cho phép và lưu `annotations_import.csv`                                  | PASS      |
+| File kiểm thử | Phạm vi xác minh |
+|---|---|
+| `test_registry.py` | Đăng ký nguồn, lưu/đọc registry và xử lý `source_id` trùng |
+| `test_ingest.py` | Ingest nhiều định dạng, nối metadata MMHal và xử lý cấu trúc POPE/HallusionBench |
+| `test_validate_normalize.py` | Kiểm tra trường bắt buộc, trạng thái inference và chuẩn hóa bản ghi |
+| `test_duplicate.py` | Nhận diện bản ghi trùng, cùng ảnh khác tên file và các quan hệ ảnh |
+| `test_annotation.py` | Kiểm tra nhãn, reason/evidence, review, dispute và Cohen's Kappa |
+| `test_split_leakage.py` | Chia theo nhóm, bảo toàn split cũ và phát hiện leakage |
+| `test_reports_e2e.py` | Kiểm thử đầu-cuối từ ingest đến báo cáo và 12 quality gates |
+| `test_cli.py` | Kiểm thử luồng lệnh CLI |
+| `test_ui_server.py` | Kiểm thử UI server, nạp dữ liệu, phục vụ ảnh và lưu annotation |
 
----
+### 1.1. Các nhóm chức năng đã được kiểm thử
 
-## 2. Kết quả chạy thực tế trên workspace `d02/data/MMHalBench/` (`Qwen3-VL-4B-Instruct` trên `MMHal-Bench`)
+- Đăng ký và quản lý nhiều nguồn dữ liệu.
+- Đọc dữ liệu JSON, JSONL, CSV và các định dạng benchmark được hỗ trợ.
+- Nối dữ liệu inference với template/metadata benchmark.
+- Chuẩn hóa trạng thái inference và xác định điều kiện hợp lệ.
+- Xác minh ảnh, phát hiện duplicate và tạo nhóm ảnh.
+- Import annotation, kiểm tra nhãn và quản lý trạng thái review.
+- Chia tập theo nhóm và kiểm tra leakage.
+- Sinh báo cáo tổng hợp và kiểm tra 12 quality gates.
+- Khởi chạy UI server và lưu file annotation.
 
-Dữ liệu đầu vào đặt tại `d02/data/MMHalBench/` (ngoài Git) và chạy qua đầy đủ các bước của pipeline `d02/worker/cli.py` + `d02/annotator.html`:
+## 2. Kết quả dữ liệu thực tế
 
-**Số liệu quan sát thực tế từ các file báo cáo trong `d02/data/MMHalBench/reports/` (cập nhật 2026-12-06):**
+Các số liệu trong phần này được đọc từ báo cáo JSON hiện có trong từng workspace thuộc `d02/data/`. Thời điểm sinh báo cáo gần nhất của các workspace là ngày **07/12/2026**.
 
-- `source_inventory_report.json`: `sources = 1` (`mmhal-qwen3-run001`), `datasets = 1` (`Shengcao1006/MMHal-Bench`), `models = 1` (`Qwen/Qwen3-VL-4B-Instruct`), `runs = 1` (`qwen3-mmhal-run-001`), `unique_image_identities = 96`, `samples = 96`.
-- `data_quality_report.json`: `total_samples = 96`, `eligible_samples = 96`, `ineligible_samples = 0`, `missing_or_unverified_image = 0`, `missing_response = 0`, `samples_with_validation_errors = 0`, `samples_with_duplicate_flags = 0`, `source_ingestion_errors = 0`, `image_status_breakdown = {"verified": 96}`, `inference_status_breakdown = {"completed": 96}`.
-- `annotation_report.json`: `total_eligible_samples = 96`, `unlabeled = 0`, `correct = 75`, `false_premise = 17`, `unclear = 4`, `approved = 96`, `disputed = 0`, `rejected = 0`, `pending_review = 0`, `inter_annotator_agreement.status = "not_applicable"` (mới có 1 người chấm `nguyenvanthuong`; trong `annotations_import.csv` có `59` mẫu còn tiền tố `[Nháp]` từ bộ gợi ý và `37` mẫu ghi lý do thủ công; `reviewed_by` đang là `"ten_nguoi_duyet"`).
-- `split_report.json`: `split_version = v1.0`, `split_mode = official_approved`:
-  - `prompt_dev.jsonl`: `57` mẫu (`57` nhóm, `57` ảnh duy nhất) — `correct: 45`, `false_premise: 10`, `unclear: 2`.
-  - `evaluation.jsonl`: `39` mẫu (`39` nhóm, `39` ảnh duy nhất) — `correct: 30`, `false_premise: 7`, `unclear: 2`.
-- `leakage_report.json`: `passed = true`, `total_leakage_findings = 0` trên toàn bộ 6 chiều kiểm tra + `near_duplicate_cross_split = []` + `unverified_image_identity_uids = []`.
-- `quality_gate_report.json`: `all_passed = true` (`12/12` checks PASS).
+### 2.1. Tổng quan ba workspace
 
----
+| Chỉ tiêu | MMHalBench | HallusionBench | POPE |
+|---|---:|---:|---:|
+| Tổng mẫu trong inventory | 96 | 34 | 900 |
+| Mẫu đủ điều kiện | 96 | 34 | 900 |
+| Mẫu đã duyệt | 96 | 26 | 900 |
+| Ảnh duy nhất theo source inventory | 96 | 15 | 426 |
+| Mẫu trong `prompt_dev` | 48 | 12 | 632 |
+| Mẫu trong `evaluation` | 48 | 14 | 268 |
+| Leakage findings | 0 | 0 | 0 |
+| Quality gates | 12/12 | 12/12 | 12/12 |
 
-## 3. Kiểm tra tương thích toàn dự án (theo `README.md`)
+### 2.2. MMHalBench – Qwen3-VL-4B-Instruct
 
-| Lệnh kiểm tra                                           | Kết quả thực tế                                                                                                                             | Giải thích                                                                               |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `python -m worker contracts/examples/premise-demo.json` | **PASS** — Exit code `0`, in `{"run_id": "demo-premise-001", "source": "synthetic_demo", "samples": 3, "outputs": 3, "findings": 3}` | D02 không sửa `worker/__main__.py` hay `contracts/run-bundle.schema.json`.           |
-| `npm test`                                              | **PASS** — `tests 2, pass 2, fail 0` (`apps/api/test/app.test.js`)                                                                   | API fixture và schema validation không bị ảnh hưởng.                                |
-| `npm run build`                                         | **PASS** — `vite v7.3.8`, `28 modules transformed`, `built in 1.64s`                                                               | Build frontend React thành công, không xung đột.                                      |
-| `python -m unittest discover -s d02/tests -v`           | **PASS** — `Ran 15 tests in 2.134s — OK`                                                                                                     | Toàn bộ unit, CLI và UI server test của `d02/` đạt yêu cầu.                     |
+**Nguồn dữ liệu**
 
-### Đánh giá xung đột với các đầu việc khác
+- Dataset: `Shengcao1006/MMHal-Bench`
+- Model: `Qwen/Qwen3-VL-4B-Instruct`
+- Run: `qwen3-mmhal-run-001`
+- Source ID: `mmhal-qwen3-run001`
+- Số mẫu: 96
+- Số ảnh đã xác minh: 96
 
-- **B02, B03, B05, B06:** Không xung đột; D02 không sửa `apps/api/`, `contracts/run-bundle.schema.json`, hay `worker/__main__.py`.
-- **D01, D03, D04, D05:** D02 tách riêng hoàn toàn trong `d02/` và xuất sẵn định dạng JSONL chuẩn hóa (`prompt_dev.jsonl`, `evaluation.jsonl`, `split_manifest.json`) để D03/D04/D05 đọc trực tiếp.
+**Chất lượng dữ liệu**
+
+| Chỉ tiêu | Kết quả |
+|---|---:|
+| Tổng mẫu | 96 |
+| Eligible samples | 96 |
+| Inference completed | 96 |
+| Ảnh verified | 96 |
+| Missing response | 0 |
+| Validation errors | 0 |
+| Source ingestion errors | 0 |
+
+**Phân bố nhãn đã duyệt**
+
+| Nhãn | Số mẫu |
+|---|---:|
+| `correct` | 75 |
+| `false_premise` | 17 |
+| `unclear` | 4 |
+| **Tổng** | **96** |
+
+**Kết quả chia tập**
+
+| Split | Số mẫu | Số nhóm | Ảnh duy nhất | correct | false_premise | unclear |
+|---|---:|---:|---:|---:|---:|---:|
+| `prompt_dev` | 48 | 48 | 48 | 37 | 9 | 2 |
+| `evaluation` | 48 | 48 | 48 | 38 | 8 | 2 |
+
+- Split version: `v1.0-mmhal`
+- Split mode: `official_approved`
+- Leakage: `passed = true`, `total_leakage_findings = 0`
+- Quality gates: `12/12` PASS
+
+### 2.3. HallusionBench – SmolVLM2-2.2B-Instruct
+
+**Nguồn dữ liệu**
+
+- Dataset: `rayguan/HallusionBench`
+- Model: `HuggingFaceTB/SmolVLM2-2.2B-Instruct`
+- Run: `pilot_smolvlm2_float16`
+- Source ID: `hallusion-smolvlm2`
+- Số mẫu trong inventory: 34
+- Số mẫu đã duyệt và đưa vào split: 26
+
+**Chất lượng dữ liệu**
+
+| Chỉ tiêu | Kết quả |
+|---|---:|
+| Tổng mẫu | 34 |
+| Eligible samples | 34 |
+| Inference completed | 34 |
+| Validation errors | 0 |
+| Missing response | 0 |
+| Source ingestion errors | 0 |
+
+Bộ dữ liệu có các mẫu sử dụng chung ảnh cho nhiều câu hỏi. Pipeline ghi nhận quan hệ ảnh liên quan và sử dụng thông tin nhóm trong quá trình chia tập.
+
+**Phân bố nhãn đã duyệt**
+
+| Nhãn | Số mẫu |
+|---|---:|
+| `correct` | 13 |
+| `false_premise` | 13 |
+| **Tổng** | **26** |
+
+**Kết quả chia tập**
+
+| Split | Số mẫu | Số nhóm | Ảnh duy nhất | correct | false_premise |
+|---|---:|---:|---:|---:|---:|
+| `prompt_dev` | 12 | 4 | 8 | 7 | 5 |
+| `evaluation` | 14 | 4 | 7 | 6 | 8 |
+
+- Split version: `v1.0-hb`
+- Split mode: `official_approved`
+- Leakage: `passed = true`, `total_leakage_findings = 0`
+- Quality gates: `12/12` PASS
+
+### 2.4. POPE – Phi-4-multimodal-instruct
+
+**Nguồn dữ liệu**
+
+- Dataset: `lmms-lab-encoder/POPE`
+- Model: `microsoft/Phi-4-multimodal-instruct`
+- Run: `pope_subset_900_seed42`
+- Source ID: `pope-phi4`
+- Số mẫu: 900
+- Số ảnh duy nhất: 426
+
+**Chất lượng dữ liệu**
+
+| Chỉ tiêu | Kết quả |
+|---|---:|
+| Tổng mẫu | 900 |
+| Eligible samples | 900 |
+| Inference completed | 900 |
+| Ảnh verified | 900 |
+| Missing response | 0 |
+| Validation errors | 0 |
+| Source ingestion errors | 0 |
+| Exact duplicate UIDs | 0 |
+
+POPE có nhiều câu hỏi trên cùng một ảnh. Các quan hệ `same_image_different_question` và `related_image_group` được giữ lại để đảm bảo những mẫu liên quan không bị tách sang hai split khác nhau.
+
+**Phân bố nhãn đã duyệt**
+
+| Nhãn | Số mẫu |
+|---|---:|
+| `correct` | 779 |
+| `false_premise` | 121 |
+| **Tổng** | **900** |
+
+**Kết quả chia tập**
+
+| Split | Số mẫu | Số nhóm | Ảnh duy nhất | correct | false_premise |
+|---|---:|---:|---:|---:|---:|
+| `prompt_dev` | 632 | 299 | 299 | 547 | 85 |
+| `evaluation` | 268 | 127 | 127 | 232 | 36 |
+
+- Split version: `v1.0-pope`
+- Split mode: `official_approved`
+- Leakage: `passed = true`, `total_leakage_findings = 0`
+- Quality gates: `12/12` PASS
+
+## 3. Kết quả kiểm tra Data Leakage
+
+D02 kiểm tra giao nhau giữa `prompt_dev` và `evaluation` theo sáu chiều:
+
+1. `group_id`
+2. `split_group_id`
+3. `image_identity_key`
+4. `image_sha256`
+5. `resolved_image_path`
+6. `image_id`
+
+Ngoài ra, pipeline kiểm tra ảnh gần trùng dựa trên dHash và kiểm tra định danh ảnh chưa được xác minh.
+
+| Workspace | Prompt dev | Evaluation | Leakage findings | Trạng thái |
+|---|---:|---:|---:|---|
+| MMHalBench | 48 | 48 | 0 | PASS |
+| HallusionBench | 12 | 14 | 0 | PASS |
+| POPE | 632 | 268 | 0 | PASS |
+
+Cả ba `leakage_report.json` đều ghi nhận `passed = true`.
+
+## 4. Kết quả Quality Gates
+
+D02 triển khai 12 kiểm tra chất lượng tự động:
+
+| STT | Quality gate | Nội dung xác minh |
+|---:|---|---|
+| 1 | `unique_record_uid` | Không trùng định danh bản ghi |
+| 2 | `no_missing_required_fields` | Đủ các trường bắt buộc |
+| 3 | `valid_labels_only` | Nhãn thuộc tập nhãn hợp lệ |
+| 4 | `approved_has_reason` | Annotation đã duyệt có lý do |
+| 5 | `approved_has_evidence` | Annotation đã duyệt có bằng chứng |
+| 6 | `no_missing_image_marked_verified` | Ảnh verified có đường dẫn ảnh hợp lệ |
+| 7 | `exact_duplicates_blocked_from_eligible` | Bản ghi exact duplicate không lọt vào tập eligible |
+| 8 | `no_group_id_leakage` | Không rò rỉ group ID giữa các split |
+| 9 | `no_image_identity_leakage` | Không rò rỉ image identity giữa các split |
+| 10 | `official_evaluation_only_approved` | Evaluation chính thức chỉ gồm mẫu đã duyệt |
+| 11 | `complete_source_traceability` | Có thông tin truy xuất nguồn gốc |
+| 12 | `exception_report_generated` | Có báo cáo ngoại lệ |
+
+**Kết quả trên cả ba workspace:** 12/12 kiểm tra PASS.
+
+## 5. Kết luận kiểm thử
+
+Kết quả kiểm thử tự động xác nhận các nhóm chức năng chính của D02 hoạt động trong bộ test: ingestion, normalization, image identity, duplicate detection, annotation, review, split, leakage audit, report generation, CLI và UI server.
+
+Kết quả trên dữ liệu thực tế cho thấy pipeline đã được áp dụng với ba benchmark và ba mô hình khác nhau:
+
+- Qwen3-VL-4B-Instruct trên MMHal-Bench.
+- SmolVLM2-2.2B-Instruct trên HallusionBench.
+- Phi-4-multimodal-instruct trên POPE.
+
+Các workspace đều có đầu ra split, leakage report và quality gate report. Cả ba workspace đều ghi nhận không có leakage findings và đạt 12/12 quality gates.

@@ -1,86 +1,73 @@
-# D02 Pipeline Guide — Hướng dẫn cài đặt và vận hành trên Windows & VS Code
+# D02 – Hướng dẫn cài đặt và vận hành Pipeline
 
-> Hướng dẫn chi tiết dành cho thành viên phụ trách Task D02 trên **Windows + VS Code + PowerShell**.  
-> Mọi lệnh dưới đây khớp trực tiếp với CLI `python -m d02.worker.cli` và công cụ `d02/annotator.html` hiện có trong gói `d02/`.
-
----
-
-## 1. Yêu cầu môi trường (theo `README.md`)
-
-| Công cụ     | Phiên bản tối thiểu         | Phiên bản đã kiểm tra trên máy |
-| ------------- | ------------------------------- | ------------------------------------- |
-| Python        | `3.11+`                       | `3.14.3`                            |
-| Node.js       | `22.12+` (nếu chạy API/Web) | `v24.14.0`                          |
-| npm           | đi kèm Node.js                | `11.9.0`                            |
-| Git & VS Code | bản hiện hành                | -                                     |
+> **Nền tảng hướng dẫn:** Windows, VS Code và PowerShell  
+> **Lệnh CLI:** `python -m d02.worker.cli`  
+> **Thư mục làm việc:** thư mục gốc repository, nơi có thư mục `d02/`
 
 ---
 
-## 2. Chuẩn bị môi trường trong VS Code (PowerShell)
+## 1. Giới thiệu
 
-1. Mở **VS Code** → `File` → `Open Folder...` → chọn thư mục gốc dự án `vlm-evaluation-platform-work-detect`.
-2. Mở Terminal trong VS Code (`Ctrl + ~`), kiểm tra góc phải terminal đang chọn **PowerShell**.
-3. Kiểm tra phiên bản Python:
+Pipeline D02 xử lý dữ liệu theo chuỗi: đăng ký nguồn, nhập dữ liệu, xác minh ảnh, chuẩn hóa, gán nhãn, kiểm duyệt, chia tập và tạo báo cáo.
+
+Mỗi benchmark nên được quản lý trong một workspace riêng, ví dụ:
+
+```text
+d02/data/
+├── MMHalBench/
+├── HallusionBench/
+└── POPE/
+```
+
+Cách tổ chức này giúp dữ liệu, manifest, annotation, split và báo cáo của từng benchmark được quản lý độc lập.
+
+## 2. Môi trường chạy
+
+- Python 3.11 trở lên.
+- VS Code hoặc trình soạn thảo tương đương.
+- PowerShell trên Windows.
+- Pillow hỗ trợ các thao tác xử lý ảnh; pipeline có cơ chế kiểm tra ảnh dự phòng khi Pillow không có sẵn.
+
+Mở terminal tại thư mục gốc repository và kiểm tra Python:
 
 ```powershell
 python --version
 ```
 
-4. Tạo và kích hoạt môi trường ảo `.venv` (khuyên dùng; `.venv/` đã có trong `.gitignore`):
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-```
-
-*(Nếu PowerShell báo lỗi chặn script `Activate.ps1`, chạy lệnh sau một lần cho user hiện tại rồi kích hoạt lại:)*
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
-```
-
-5. Cài Pillow (tùy chọn nhưng **khuyên dùng** để kiểm tra toàn vẹn ảnh JPEG/PNG và tính `dHash` tìm ảnh gần giống — pipeline vẫn chạy được nếu thiếu Pillow bằng fallback kiểm tra header):
-
-```powershell
-pip install pillow
-```
-
-6. Kiểm tra CLI D02 hoạt động:
+Kiểm tra các adapter đang có:
 
 ```powershell
 python -m d02.worker.cli list-adapters
 ```
 
----
+## 3. Các adapter dữ liệu
 
-## 3. Chuẩn bị dữ liệu ngoài Git
+| Adapter | Mục đích |
+|---|---|
+| `run_bundle` | Đọc run bundle JSON của nền tảng |
+| `mmhal_inference` | Đọc kết quả inference MMHal-Bench |
+| `mmhal_eval` | Đọc file đánh giá MMHal-Bench |
+| `pope` | Đọc dữ liệu POPE |
+| `hallusion_bench` | Đọc dữ liệu HallusionBench |
+| `tabular` | Đọc CSV, JSON, JSONL với ánh xạ trường |
 
-Repo gốc có `.gitignore` chặn `/data/` và `/artifacts/`, đồng thời `d02/.gitignore` chặn `data/`, `artifacts/` và `__pycache__/`. **Tuyệt đối không** đưa ảnh thật, kết quả inference nội bộ hoặc báo cáo nội bộ lên Git.
+Adapter chịu trách nhiệm đọc cấu trúc riêng của từng nguồn và chuyển bản ghi về cấu trúc trung gian chung.
 
-Nên tạo thư mục con theo từng bộ dữ liệu trong `d02\data\` (ví dụ `d02\data\MMHalBench`):
+## 4. Quy trình vận hành
+
+### Bước 1 – Chuẩn bị workspace
+
+Tạo thư mục riêng cho benchmark, ví dụ:
 
 ```powershell
-New-Item -ItemType Directory -Force -Path d02\data\MMHalBench
+New-Item -ItemType Directory -Force d02/data/MyBenchmark
 ```
 
-Đặt file dữ liệu nguồn (ví dụ `qwen3_mmhal_responses.json`, `response_template.json`, `inference_config.json`) và thư mục `images\` vào `d02\data\MMHalBench\` (hoặc trỏ tới thư mục ngoài repo qua `--source-path` và `--image-root`).
+Đặt file inference, file dataset/template, file cấu hình và thư mục ảnh vào workspace tương ứng.
 
----
+### Bước 2 – Đăng ký nguồn dữ liệu
 
-## 4. Quy trình chạy từng bước bằng CLI & UI thực tế
-
-### Bước 1: Kiểm tra các adapter hỗ trợ
-
-```powershell
-python -m d02.worker.cli list-adapters
-```
-
-Kết quả hiện có: `hallusion_bench`, `mmhal_eval`, `mmhal_inference`, `pope`, `run_bundle`, `tabular`.
-
-### Bước 2: Đăng ký nguồn dữ liệu vào `manifest.json`
-
-Ví dụ với gói dữ liệu **Qwen3 MMHal-Bench** đã đặt trong `d02\data\MMHalBench\`:
+Ví dụ đăng ký một nguồn MMHal inference:
 
 ```powershell
 python -m d02.worker.cli register-source `
@@ -96,153 +83,189 @@ python -m d02.worker.cli register-source `
   --benchmark-name "MMHal-Bench" `
   --model-id "Qwen/Qwen3-VL-4B-Instruct" `
   --model-name "Qwen3-VL-4B-Instruct" `
-  --run-id "qwen3-mmhal-run-001" `
-  --overwrite
+  --run-id "qwen3-mmhal-run-001"
 ```
 
-Khi có thêm nguồn thứ 2 (ví dụ `SmolVLM2` theo format `run_bundle`, hoặc `POPE`, `HallusionBench`), gọi lại `register-source` với `--source-id` khác (không dùng `--overwrite` cho nguồn mới):
+Một nguồn mới cần có `source_id` riêng. Khi cần cập nhật một nguồn đã đăng ký, CLI hỗ trợ cờ `--overwrite`.
+
+### Bước 3 – Ingest, chuẩn hóa và tạo inventory
 
 ```powershell
-python -m d02.worker.cli register-source `
+python -m d02.worker.cli ingest `
   --manifest d02/data/MMHalBench/manifest.json `
-  --source-id mmhal-smolvlm2-run002 `
-  --adapter run_bundle `
-  --source-path "d02/data/SmolVLM2/smolvlm2_bundle.json" `
-  --image-root "d02/data/MMHalBench/images"
+  --workspace d02/data/MMHalBench
 ```
 
-### Bước 3: Nhập dữ liệu, kiểm tra ảnh, phát hiện trùng lặp & tạo Inventory
+Pipeline thực hiện các bước:
 
-```powershell
-python -m d02.worker.cli ingest --manifest d02/data/MMHalBench/manifest.json --workspace d02/data/MMHalBench
-```
+1. Đọc các nguồn trong manifest.
+2. Chuẩn hóa bản ghi về cấu trúc D02.
+3. Kiểm tra trường dữ liệu và trạng thái inference.
+4. Định vị, xác minh ảnh và tạo image identity.
+5. Phát hiện quan hệ duplicate.
+6. Tạo inventory và các báo cáo ban đầu.
 
-Đầu ra tự động sinh trong `d02/data/MMHalBench/`:
+Các đầu ra chính:
 
 - `source_registry.json`
-- `sample_inventory.jsonl` (giữ đủ mọi mẫu kể cả thiếu ảnh/lỗi/queued)
+- `sample_inventory.jsonl`
 - `duplicate_clusters.json`
 - `reports/source_inventory_report.json`
 - `reports/data_quality_report.json`
 - `reports/annotation_report.json`
 - `reports/quality_gate_report.json`
 
-### Bước 4: Xuất Annotation Template & Gán nhãn ảnh
+### Bước 4 – Xuất template annotation
 
 ```powershell
-python -m d02.worker.cli export-template --workspace d02/data/MMHalBench
+python -m d02.worker.cli export-template `
+  --workspace d02/data/MMHalBench
 ```
 
-File xuất ra:
-- `d02/data/MMHalBench/annotation_template.csv` (mã hóa `utf-8-sig`)
-- `d02/data/MMHalBench/annotation_template.jsonl`
+Mặc định, template được xuất thành:
 
-#### Cách A — Gán nhãn bằng Auto Server UI (Khuyên dùng)
-1. Chạy lệnh:
-   ```powershell
-   python -m d02.worker.cli ui --workspace d02/data/MMHalBench
-   ```
-2. Trình duyệt tự mở tại `http://127.0.0.1:8765/`, hiển thị badge xanh **`Auto Server`** và tự nạp sẵn toàn bộ ảnh, câu hỏi, câu trả lời mô hình cùng `reference` / `question_type` / `image_content`.
-3. Nhập mã người đánh giá vào ô **Người chấm** ở thanh trên cùng.
-4. *(Tùy chọn hỗ trợ nhanh)* Bấm **🤖 Gợi ý nháp hàng loạt** để tạo bản nháp từ `reference` / `benchmark_evaluation` (các ca đã làm trước đó được giữ nguyên; các ca khó sẽ để trống ở mục `Chưa xong`).
-5. Rà soát trực tiếp trên ảnh (có thanh **Zoom 100%–250%**, **↻ Xoay 90°**, click phóng to toàn màn hình), chỉnh sửa lý do/bằng chứng, lọc `Chưa xong (cần xem)` và `Nháp tự động (cần duyệt)` để kiểm tra lại toàn bộ mẫu.
-6. Bấm **💾 Lưu workspace** để ghi thẳng về `d02/data/MMHalBench/annotations_import.csv` (và `needs_review.csv` nếu có mẫu lỗi). Sau đó bấm `Ctrl + C` tại PowerShell để dừng server.
+- `annotation_template.csv`
+- `annotation_template.jsonl`
 
-#### Cách B — Mở file HTML offline (`file://`)
-1. Mở trực tiếp `d02/annotator.html` bằng Chrome/Edge.
-2. Bấm **⚡ Chọn thư mục data** và chọn `d02/data/MMHalBench` (hoặc kéo thả `sample_inventory.jsonl` / `annotation_template.csv` và chọn ảnh thủ công).
-3. Gán nhãn, rồi bấm **⬇ Tải CSV** để lưu thành `annotations_import.csv`.
+CSV được mã hóa UTF-8-SIG để thuận tiện mở bằng Excel.
 
-#### Cách C — Gán nhãn bằng Excel
-Không sửa các cột `annotation_id`, `sample_id`, `run_id`, `dataset_id`, `model_id`, `question`, `response`. Chỉ điền 4 cột: `label` (`correct` / `false_premise` / `unclear`), `reason`, `evidence`, `annotator_id`. Lưu lại dưới định dạng **CSV UTF-8 (Comma delimited)**.
+### Bước 5 – Gán nhãn bằng giao diện trình duyệt
 
-### Bước 5: Nhập file Annotation đã gán nhãn
-
-Có thể nhập 1 hoặc nhiều file của nhiều người đánh giá cùng lúc:
+Chạy:
 
 ```powershell
-python -m d02.worker.cli import-annotations --workspace d02/data/MMHalBench --files d02/data/MMHalBench/annotations_import.csv
+python -m d02.worker.cli ui --workspace d02/data/MMHalBench
 ```
 
-Nếu có 2 người chấm, truyền cả 2 file (`--files ann_1.csv ann_2.csv`). Khi có bất đồng nhãn giữa 2 người, hệ thống **không ghi đè**, tự giữ cả 2 bản ghi trong `annotations_history` và đánh dấu `DISPUTED`.
+UI server cục bộ tự nạp dữ liệu của workspace và mở giao diện trên trình duyệt tại địa chỉ local (mặc định cổng `8765`).
 
-### Bước 6: Kiểm duyệt / Phân xử (Human-in-the-loop)
+Các thao tác chính:
 
-Duyệt từng ca đạt chuẩn (hoặc phân xử ca `DISPUTED`):
+1. Xem ảnh cùng câu hỏi và câu trả lời mô hình.
+2. Đọc thông tin tham chiếu và metadata liên quan.
+3. Chọn nhãn `correct`, `false_premise` hoặc `unclear`.
+4. Nhập `reason`, `evidence` và `annotator_id`.
+5. Sử dụng chức năng gợi ý nháp để hỗ trợ thao tác, sau đó đối chiếu lại nội dung với ảnh.
+6. Lưu annotation về workspace.
+
+UI cũng hỗ trợ mở trực tiếp `d02/annotator.html` theo chế độ offline. Trong chế độ này, người dùng chọn thư mục dữ liệu để nạp inventory, template và ảnh.
+
+### Bước 6 – Import annotation
+
+Khi đã có file annotation:
+
+```powershell
+python -m d02.worker.cli import-annotations `
+  --workspace d02/data/MMHalBench `
+  --files d02/data/MMHalBench/annotations_import.csv
+```
+
+CLI hỗ trợ nhập một hoặc nhiều file CSV/JSONL. Các bản ghi được kiểm tra trước khi cập nhật vào inventory.
+
+### Bước 7 – Review và phê duyệt annotation
+
+Duyệt một mẫu cụ thể:
 
 ```powershell
 python -m d02.worker.cli review `
   --workspace d02/data/MMHalBench `
-  --record-uid "qwen3-mmhal-run-001::df62a56fdc1bb12b" `
+  --record-uid "qwen3-mmhal-run-001::sample_id" `
   --decision APPROVED `
-  --reviewer-id "<ma_nguoi_duyet_that>" `
-  --notes "Da doi chieu anh goc"
+  --reviewer-id "reviewer_id"
 ```
 
-Nếu phân xử ca bất đồng `DISPUTED`, truyền thêm `--final-label`, `--final-reason`, `--final-evidence`.
-
-Để duyệt hàng loạt tất cả các ca `PENDING` không bị bất đồng (`DISPUTED`) sau khi kiểm tra xong:
+Duyệt các mẫu đang ở trạng thái `PENDING`:
 
 ```powershell
 python -m d02.worker.cli review `
   --workspace d02/data/MMHalBench `
   --all-pending `
   --decision APPROVED `
-  --reviewer-id "<ma_nguoi_duyet_that>" `
-  --notes "Da doi chieu toan bo mau PENDING"
+  --reviewer-id "reviewer_id"
 ```
 
-### Bước 7: Kiểm tra mức sẵn sàng trước khi chia tập
+Với mẫu `DISPUTED`, CLI hỗ trợ truyền thông tin phân xử bằng `--final-label`, `--final-reason` và `--final-evidence`.
+
+### Bước 8 – Kiểm tra mức sẵn sàng và chia tập
+
+Xem thông tin nhóm và phân bố nhãn:
 
 ```powershell
-python -m d02.worker.cli check-readiness --workspace d02/data/MMHalBench
+python -m d02.worker.cli check-readiness `
+  --workspace d02/data/MMHalBench
 ```
 
-Xem số lượng nhóm độc lập, phân bố nhãn, cảnh báo mẫu quá ít và tỷ lệ khuyến nghị trước khi quyết định `--eval-ratio`.
-
-### Bước 8: Chia tập `prompt_dev` / `evaluation` & kiểm tra Data Leakage
+Chia tập theo tỷ lệ evaluation 40%, seed 42:
 
 ```powershell
-python -m d02.worker.cli split --workspace d02/data/MMHalBench --eval-ratio 0.4 --seed 42 --split-version v1.0
+python -m d02.worker.cli split `
+  --workspace d02/data/MMHalBench `
+  --eval-ratio 0.4 `
+  --seed 42 `
+  --split-version v1.0
 ```
 
-Khi có thêm nguồn mới và muốn giữ nguyên phân chia `evaluation` cũ:
+Kết quả gồm:
 
-```powershell
-python -m d02.worker.cli split --workspace d02/data/MMHalBench --eval-ratio 0.4 --seed 42 --split-version v1.1 --existing-manifest d02/data/MMHalBench/splits/split_manifest.json
-```
+- `splits/prompt_dev.jsonl`
+- `splits/evaluation.jsonl`
+- `splits/split_manifest.json`
+- `splits/leakage_report.json`
 
-### Bước 9: Kiểm tra lại Leakage & Xuất báo cáo tổng hợp
+Khi workspace đã có split manifest trước đó, CLI hỗ trợ `--existing-manifest` để duy trì phân chia evaluation đã được khóa.
+
+### Bước 9 – Kiểm tra leakage và cập nhật báo cáo
+
+Có thể kiểm tra độc lập hai file split:
 
 ```powershell
 python -m d02.worker.cli check-leakage `
   --prompt-dev d02/data/MMHalBench/splits/prompt_dev.jsonl `
   --evaluation d02/data/MMHalBench/splits/evaluation.jsonl `
   --out d02/data/MMHalBench/splits/leakage_report.json
+```
 
+Tạo lại các báo cáo tổng hợp:
+
+```powershell
 python -m d02.worker.cli report --workspace d02/data/MMHalBench
 ```
 
-### Bước 10: Chạy bộ kiểm thử tự động của D02
+### Bước 10 – Chạy kiểm thử
 
 ```powershell
 python -m unittest discover -s d02/tests -v
 ```
 
+## 5. Các báo cáo được tạo
+
+Mỗi workspace có sáu báo cáo tổng hợp:
+
+| File | Nội dung |
+|---|---|
+| `source_inventory_report.json` | Số nguồn, dataset, model, run, ảnh và mẫu |
+| `data_quality_report.json` | Trạng thái dữ liệu, ảnh, inference, validation và duplicate |
+| `annotation_report.json` | Phân bố nhãn, trạng thái duyệt và tính nhất quán |
+| `split_report.json` | Thống kê `prompt_dev` và `evaluation` |
+| `leakage_report.json` | Kết quả kiểm tra giao nhau và ảnh gần trùng |
+| `quality_gate_report.json` | Kết quả 12 quality gates |
+
+## 6. Một số lệnh CLI hữu ích
+
+| Lệnh | Chức năng |
+|---|---|
+| `list-adapters` | Liệt kê adapter |
+| `register-source` | Đăng ký nguồn vào manifest |
+| `ingest` | Nhập nguồn và tạo inventory |
+| `export-template` | Xuất template annotation |
+| `import-annotations` | Nhập file annotation |
+| `review` | Duyệt hoặc phân xử annotation |
+| `check-readiness` | Thống kê mức sẵn sàng chia tập |
+| `split` | Chia `prompt_dev` và `evaluation` |
+| `check-leakage` | Kiểm tra data leakage |
+| `report` | Tạo lại báo cáo |
+| `ui` | Khởi chạy giao diện gán nhãn |
+
 ---
 
-## 5. Bảng xử lý 11 lỗi thường gặp
-
-| Lỗi                                             | Nguyên nhân phổ biến                                                                                                | Cách xử lý                                                                                                                                                     |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ModuleNotFoundError`                            | Chạy Python sai thư mục gốc repo hoặc chưa kích hoạt `.venv`.                                                 | `cd` về `vlm-evaluation-platform-work-detect`, chạy `.\.venv\Scripts\Activate.ps1`, chạy dạng `python -m d02.worker.cli ...`.                                |
-| `FileNotFoundError`                              | Đường dẫn `--manifest`, `--source-path`, `--workspace` hoặc `--image-root` sai hoặc thiếu dấu ngoặc kép khi có dấu cách. | Luôn bọc đường dẫn có dấu cách trong `"..."`, kiểm tra lại file bằng `Test-Path`.                                                                        |
-| `JSONDecodeError`                                | File nguồn JSON bị cắt cụt, thiếu dấu ngoặc hoặc sửa tay lỗi cú pháp.                                       | Mở file nguồn kiểm tra bằng VS Code JSON validator; nguồn lỗi sẽ bị cô lập trong `data_quality_report.json` để sửa riêng.                                |
-| `UnicodeDecodeError`                             | Lưu CSV trên Windows bằng ANSI (`CSV (MS-DOS)`) làm hỏng tiếng Việt.                                           | Trong Excel chọn **Save As → CSV UTF-8 (Comma delimited) (*.csv)**. Pipeline đọc bằng `utf-8-sig`.                                                          |
-| `Invalid schema`                                 | File `run_bundle` sai `schema_version` (khác `"1.0"`) hoặc thiếu `samples`.                                  | Kiểm tra file bằng `python -m worker <file.json>` hoặc chọn đúng `--adapter`.                                                                                  |
-| `Missing image` (`missing_file` / `unverified`)  | Quên truyền `--image-root` hoặc tên file trong `image_ref` không khớp file trên đĩa.                       | Bổ sung `--image-root` chỉ tới thư mục chứa ảnh; kiểm tra `image_filename` hoặc `image_src` trong metadata.                                               |
-| `Duplicate ID`                                   | Trùng `source_id` trong manifest hoặc trùng `run_id + sample_id` trong dữ liệu.                                | Với manifest dùng `source_id` riêng cho từng run (hoặc `--overwrite` nếu cố ý cập nhật); với sample trùng UID xem `duplicate_clusters.json`.           |
-| `Invalid annotation`                             | Nhãn không thuộc `{correct, false_premise, unclear}` hoặc viết hoa/dư khoảng trắng.                           | Chuẩn hóa chính xác chữ thường `correct`, `false_premise`, `unclear`.                                                                                       |
-| `Missing evidence` / `evidence_equals_model_response` | Để trống `reason`/`evidence` hoặc copy nguyên câu trả lời của mô hình vào ô `evidence`.              | Ghi rõ chi tiết quan sát được trên ảnh làm bằng chứng độc lập với `response`.                                                                           |
-| `Split leakage`                                  | Hai mẫu dùng chung ảnh/nhóm bị tách sang 2 file thủ công hoặc ảnh chưa có SHA-256 hợp lệ.                 | Không sửa tay file `prompt_dev.jsonl`/`evaluation.jsonl`; luôn chạy `cli split` và kiểm tra bằng `cli check-leakage`.                                     |
-| `PermissionError`                                | Đang mở file CSV trong Excel nên Windows khóa ghi file.                                                           | Đóng cửa sổ Excel đang mở file CSV rồi chạy lại lệnh xuất/nhập hoặc bấm **💾 Lưu workspace**.                                                           |
+Với cấu trúc workspace độc lập, cùng một quy trình CLI có thể được sử dụng cho MMHalBench, HallusionBench, POPE và các nguồn dữ liệu tương thích khác.
