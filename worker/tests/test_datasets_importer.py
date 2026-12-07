@@ -593,5 +593,37 @@ class DatasetImporterTests(unittest.TestCase):
                 import_run()
 
 
+    def test_import_smollvlm_historical_ids_and_raw_responses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            template = folder / "response_template.json"
+            responses = folder / "predictions.jsonl"
+            template.write_text(json.dumps([
+                {"image_filename": "a.jpg", "question": "Q0?", "gt_answer": "A0"},
+                {"image_filename": "b.jpg", "question": "Q1?", "gt_answer": "A1"},
+            ]), encoding="utf-8")
+            rows = [
+                {"sample_id": "mmhal-001", "question": "Q1?", "raw_prediction": " raw 1 "},
+                {"sample_id": "mmhal-000", "question": "Q0?", "raw_prediction": " raw 0 "},
+            ]
+            def write_rows():
+                responses.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            def import_run():
+                return import_historical_run(
+                    dataset_id="mmhal", responses_path=responses, template_path=template,
+                    run_id="historical", model_id="demo/model", model_label="Demo",
+                )
+            write_rows()
+            bundle = import_run()
+            self.assertEqual(
+                [(row["sample_id"], row["response"]) for row in bundle["samples"]],
+                [("mmhal-000", " raw 0 "), ("mmhal-001", " raw 1 ")],
+            )
+            rows[0]["question"] = "Wrong question"
+            write_rows()
+            with self.assertRaisesRegex(DatasetValidationError, "question does not match"):
+                import_run()
+
+
 if __name__ == "__main__":
     unittest.main()

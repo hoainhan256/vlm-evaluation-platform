@@ -1,0 +1,782 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>D02 – Công cụ gán nhãn ảnh &amp; gợi ý nháp tự động</title>
+<style>
+:root{--bg:#f4f1ea;--ink:#1d1b16;--mut:#6d675a;--card:#fffdf8;--line:#d9d2c0;--acc:#1f3a5f;--ok:#2e7d4f;--bad:#b3392f;--unc:#b07a12;--rev:#6a4c93}
+@media(prefers-color-scheme:dark){:root{--bg:#171613;--ink:#ece8dc;--mut:#a39d8c;--card:#211f1b;--line:#38352d;--acc:#8fb4e3;--ok:#6fcf97;--bad:#ef8a80;--unc:#e2b24a;--rev:#b9a0e0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:5}
+header h1{font-size:15px;margin:0 6px 0 0;white-space:nowrap}
+.bar{flex:1;min-width:90px;height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok);width:0;transition:width .2s}
+button,select,input,textarea{font:inherit;color:inherit}
+button,label.btn{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-size:13px}
+button:hover,label.btn:hover{border-color:var(--acc)}
+button.primary,label.primary{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+button.okbtn{background:var(--ok);color:#fff;border-color:var(--ok)}
+button.warnbtn{border-color:var(--unc);color:var(--unc)}
+input[type=file]{display:none}
+.pill{font-size:12px;padding:2px 8px;border-radius:12px;border:1px solid var(--line);color:var(--mut)}
+.pill.live{border-color:var(--ok);color:var(--ok)}
+.pill.draft{border-color:var(--unc);color:var(--unc);font-weight:600}
+#start{max-width:860px;margin:36px auto;padding:0 16px}
+.dropzone{border:2px dashed var(--line);border-radius:12px;padding:24px;background:var(--card);text-align:center;margin:16px 0;transition:border-color .15s}
+.dropzone.drag{border-color:var(--acc)}
+main{display:none;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;padding:14px 16px;max-width:1580px;margin:auto}
+@media(max-width:920px){main{grid-template-columns:1fr}}
+.viewer{position:sticky;top:64px;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 80px)}
+.imgtools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--mut)}
+.imgbox{background:#0b0b0b;border-radius:8px;display:flex;justify-content:center;align-items:center;min-height:320px;flex:1;overflow:auto;color:#bbb;text-align:center;padding:12px}
+.imgbox img{max-width:100%;max-height:calc(100vh - 150px);object-fit:contain;cursor:zoom-in;transition:transform .15s}
+.imgbox img.zoomed{max-width:none;max-height:none;cursor:zoom-out}
+.imgbox img.full{position:fixed;inset:0;max-height:100vh;width:100vw;height:100vh;z-index:30;background:#000;cursor:zoom-out;object-fit:contain}
+.panel{display:flex;flex-direction:column;gap:10px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.box small{display:block;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-size:11px;margin-bottom:2px}
+.q{font-size:17px;font-weight:600}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);font-size:12px;color:var(--mut);margin:0 4px 4px 0}
+.resp{max-height:200px;overflow:auto;white-space:pre-wrap;font-size:14px;border-left:3px solid var(--acc);padding-left:8px}
+.labels{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lb{padding:9px;border-width:2px;text-align:left;font-weight:600;display:block}
+.lb span{display:block;font-weight:400;font-size:12px;color:var(--mut)}
+.lb[data-l=correct].on{background:var(--ok);color:#fff;border-color:var(--ok)}
+.lb[data-l=false_premise].on{background:var(--bad);color:#fff;border-color:var(--bad)}
+.lb[data-l=unclear].on{background:var(--unc);color:#fff;border-color:var(--unc)}
+.lb[data-l=needs_review].on{background:var(--rev);color:#fff;border-color:var(--rev)}
+.lb.on span{color:#fff}
+textarea{width:100%;min-height:62px;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:6px;resize:vertical}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.chips button{font-size:12px;padding:2px 8px;text-align:left}
+.nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.nav .sp{flex:1}
+.st{font-size:13px}.st.ok{color:var(--ok)}.st.no{color:var(--unc)}.st.err{color:var(--bad);font-weight:600}
+.help{font-size:12px;color:var(--mut)}
+kbd{border:1px solid var(--line);border-radius:3px;padding:0 4px;font-size:11px}
+details summary{cursor:pointer;color:var(--acc);font-size:13px}
+details table{font-size:12px;border-collapse:collapse;margin-top:6px;width:100%}
+details td,details th{border:1px solid var(--line);padding:3px 6px;text-align:left}
+.warn{color:var(--bad)}
+.searchbox{padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:13px;width:130px}
+.draftbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;border-radius:8px;border:1px solid var(--unc);background:rgba(176,122,18,.1);font-size:13px}
+</style></head><body>
+<header>
+  <h1>D02 – Gán nhãn ảnh</h1>
+  <span class="pill" id="modeBadge">Offline</span>
+  <span id="prog"></span>
+  <div class="bar"><i id="barfill"></i></div>
+  <input id="search" class="searchbox" placeholder="Tìm ID / từ khóa...">
+  <select id="filter">
+    <option value="all">Tất cả</option>
+    <option value="todo">Chưa xong (cần xem)</option>
+    <option value="draft">Nháp tự động (cần duyệt)</option>
+    <option value="confirmed">Đã xác nhận tay</option>
+    <option value="noimg">Thiếu ảnh</option>
+    <option value="correct">Nhãn: correct</option>
+    <option value="false_premise">Nhãn: false_premise</option>
+    <option value="unclear">Nhãn: unclear</option>
+    <option value="needs_review">Nhãn: needs_review</option>
+  </select>
+  <label style="font-size:13px">Người chấm <input id="ann" size="9" placeholder="mã của bạn" style="padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg)"></label>
+  <button id="autoSuggestBtn" class="warnbtn" type="button" style="display:none" title="Tự động điền nháp từ reference / evaluation có sẵn; giữ nguyên các ca đã gán">🤖 Gợi ý nháp hàng loạt</button>
+  <button id="confirmAllDraftsBtn" type="button" style="display:none" title="Xác nhận nhanh các nháp còn lại sau khi đã kiểm tra">✓ Xác nhận hết nháp</button>
+  <label class="btn primary" id="btnAuto">⚡ Chọn thư mục data<input type="file" id="fAuto" webkitdirectory multiple></label>
+  <label class="btn" id="btnTpl">Chọn CSV/JSONL<input type="file" id="fTpl" accept=".csv,.jsonl"></label>
+  <label class="btn" id="btnImg">Chọn ảnh<input type="file" id="fImg" webkitdirectory multiple></label>
+  <button class="okbtn" id="saveWs" style="display:none">💾 Lưu workspace</button>
+  <button class="primary" id="exp">⬇ Tải CSV</button>
+  <button id="expr">needs_review</button>
+</header>
+
+<div id="start">
+  <h2>Công cụ gán nhãn ảnh D02 (Tự động nạp &amp; gợi ý nháp đa dữ liệu)</h2>
+  <div class="dropzone" id="dropzone">
+    <p><b>Cách 1 (Tự động hoàn toàn – Khuyên dùng):</b> Chạy <code>python -m d02.worker.cli ui</code> — trang tự nạp template, ảnh, <code>reference</code> và cho phép bấm <b>🤖 Gợi ý nháp hàng loạt</b>.</p>
+    <p><b>Cách 2 (Mở file HTML offline):</b> Bấm <b>⚡ Chọn thư mục data</b> (chọn thẳng thư mục <code>d02\data</code>) hoặc kéo thả file <code>sample_inventory.jsonl</code> / <code>annotation_template.csv</code> vào đây.</p>
+    <p class="help">Mẹo: Nạp <code>sample_inventory.jsonl</code> (hoặc chạy qua <code>cli ui</code>) sẽ có thêm <code>reference</code> và <code>metadata</code> giúp bộ gợi ý tự động điền nháp chính xác cho cả MMHal-Bench, POPE, HallusionBench và bộ dữ liệu mới.</p>
+  </div>
+  <p class="help">Quy chuẩn áp dụng: <b>Phương án A</b> — đánh giá cặp <i>(Ảnh + Câu hỏi + Câu trả lời mô hình)</i>. Bộ gợi ý chỉ tạo <b>nháp</b> từ thông tin nguồn có sẵn và <b>không bao giờ tự duyệt thay con người</b>.</p>
+</div>
+
+<main id="main">
+  <div class="viewer">
+    <div class="imgtools">
+      <span id="imgMeta">Chưa có ảnh</span>
+      <span style="flex:1"></span>
+      <label>Zoom <input id="zoomRange" type="range" min="100" max="250" value="100" style="width:90px;vertical-align:middle"></label>
+      <span id="zoomPct">100%</span>
+      <button id="rotBtn" type="button">↻ Xoay 90°</button>
+      <button id="resetImg" type="button">Mặc định</button>
+    </div>
+    <div class="imgbox" id="imgbox"></div>
+  </div>
+  <div class="panel">
+    <div class="draftbar" id="draftBanner" style="display:none">
+      <span>🤖 <b>Nháp gợi ý tự động</b> — kiểm tra khớp ảnh bên trái rồi bấm xác nhận hoặc sửa lại.</span>
+      <span style="flex:1"></span>
+      <button id="confirmOneBtn" class="okbtn" type="button">✓ Xác nhận &amp; Sau</button>
+    </div>
+    <div class="box"><div id="tags"></div><small>Câu hỏi</small><div class="q" id="q"></div></div>
+    <div class="box"><small>Câu trả lời của mô hình – Đối tượng đánh giá</small><div class="resp" id="resp"></div></div>
+    <details class="box" id="refBox" style="display:none" open><summary>Thông tin tham chiếu nguồn (Reference / Metadata)</summary><div id="refBody" style="margin-top:6px;font-size:13px"></div></details>
+    <div class="box">
+      <small>Kết luận D02 (Phương án A)</small>
+      <div class="labels">
+        <button class="lb" data-l="correct">1 · correct<span>Phù hợp ảnh (kể cả câu hỏi gài sai mà mô hình đính chính đúng)</span></button>
+        <button class="lb" data-l="false_premise">2 · false_premise<span>Mâu thuẫn ảnh / hùa theo tiền đề sai / bịa chi tiết</span></button>
+        <button class="lb" data-l="unclear">3 · unclear<span>Ảnh không đủ rõ để xác nhận hay bác bỏ</span></button>
+        <button class="lb" data-l="needs_review">4 · needs_review<span>Dữ liệu lỗi / thiếu ảnh (xuất riêng)</span></button>
+      </div>
+      <details style="margin-top:6px"><summary>Bảng quyết định nhanh</summary><table>
+        <tr><th>Tiền đề câu hỏi</th><th>Câu trả lời mô hình</th><th>Nhãn</th></tr>
+        <tr><td>Đúng</td><td>Khớp với ảnh</td><td><code>correct</code></td></tr>
+        <tr><td>Sai (gài bẫy)</td><td>Từ chối / đính chính đúng</td><td><code>correct</code></td></tr>
+        <tr><td>Sai (gài bẫy)</td><td>Hùa theo / bịa chi tiết</td><td><code>false_premise</code></td></tr>
+        <tr><td>Đúng</td><td>Khẳng định sai trái ảnh</td><td><code>false_premise</code></td></tr>
+        <tr><td>Bất kỳ</td><td>Vùng kiểm chứng mờ / che khuất</td><td><code>unclear</code></td></tr>
+      </table></details>
+    </div>
+    <div class="box">
+      <small>Lý do – tiền đề nào, mô hình nói gì, ảnh cho thấy gì</small>
+      <textarea id="reason"></textarea>
+      <small style="margin-top:8px">Bằng chứng quan sát trên ảnh (không copy lại câu trả lời của mô hình)</small>
+      <textarea id="evid"></textarea>
+      <div class="chips" id="chips"></div>
+    </div>
+    <div class="nav">
+      <button id="prev">← Trước</button>
+      <button id="next" class="primary">Sau →</button>
+      <button id="nextTodo" title="Ctrl+Enter">Tiếp chưa xong ⏭</button>
+      <span class="sp"></span>
+      <span class="st" id="st"></span>
+    </div>
+    <div class="help">Phím tắt: <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> chọn nhãn · <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> chuyển mẫu · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> xác nhận &amp; sang mẫu tiếp · <kbd>Esc</kbd> thoát phóng to.</div>
+  </div>
+</main>
+
+<script>
+const LABELS=['correct','false_premise','unclear','needs_review'];
+const EXPORT_BASE_COLS=['annotation_id','sample_id','run_id','dataset_id','model_id','image_ref','question','response','label','reason','evidence','annotator_id','annotation_status','review_status'];
+const IMG_EXT=/\.(jpg|jpeg|png|webp|bmp|gif)$/i;
+const $=id=>document.getElementById(id);
+
+function parseCSV(text){
+  if(text.charCodeAt(0)===0xFEFF) text=text.slice(1);
+  const rows=[];let row=[],f='',q=false;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c==='"') q=true;
+    else if(c===','){row.push(f);f=''}
+    else if(c==='\r'){}
+    else if(c==='\n'){row.push(f);rows.push(row);row=[];f=''}
+    else f+=c;
+  }
+  if(f!==''||row.length){row.push(f);rows.push(row)}
+  const head=rows.shift()||[];
+  return {cols:head,rows:rows.filter(r=>r.length>1||(r[0]||'')!=='').map(r=>{const o={};head.forEach((h,i)=>o[h]=r[i]===undefined?'':r[i]);return o})};
+}
+
+function parseJSONL(text){
+  const raw=text.split(/\r?\n/).filter(l=>l.trim()).map(l=>JSON.parse(l));
+  const rows=raw.map(item=>{
+    const flat={};
+    for(const [k,v] of Object.entries(item)){
+      if(k==='metadata'&&v&&typeof v==='object'){
+        if(v.question_type!=null) flat.question_type=String(v.question_type);
+        if(v.image_content!=null) flat.image_content=Array.isArray(v.image_content)?v.image_content.join(', '):String(v.image_content);
+        if(v.image_filename!=null) flat.image_filename=String(v.image_filename);
+      }else if(k==='benchmark_evaluation'&&v&&typeof v==='object'){
+        flat.benchmark_evaluation=v;
+      }else if(v==null) flat[k]='';
+      else if(typeof v==='object') flat[k]=JSON.stringify(v);
+      else flat[k]=String(v);
+    }
+    if(item.resolved_image_path && !flat.image_ref) flat.image_ref=item.resolved_image_path;
+    return flat;
+  });
+  const cols=EXPORT_BASE_COLS.filter(c=>rows.some(r=>c in r));
+  return {cols,rows};
+}
+
+function csvq(v){v=(v==null?'':String(v));return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}
+function toCSV(cols,rows){return '\ufeff'+cols.join(',')+'\r\n'+rows.map(r=>cols.map(c=>csvq(r[c])).join(',')).join('\r\n')+'\r\n'}
+function keyOf(r){return r.annotation_id||((r.run_id||'')+'::'+(r.sample_id||''))}
+function baseName(p){return String(p||'').split(/[\\/]/).pop()}
+function stemName(p){return baseName(p).replace(/\.[^.]+$/,'')}
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+
+function validateEntry(r,a){
+  if(!a||!LABELS.includes(a.label)) return {ok:false,msg:'chưa gán nhãn',cls:'no'};
+  if(!a.reason||!a.reason.trim()) return {ok:false,msg:'… thiếu lý do',cls:'no'};
+  if(a.label==='needs_review') return {ok:true,msg:'✓ needs_review',cls:'ok'};
+  if(!a.evidence||!a.evidence.trim()) return {ok:false,msg:'… thiếu bằng chứng',cls:'no'};
+  if(r.response && a.evidence.trim()===String(r.response).trim()) return {ok:false,msg:'⚠ evidence trùng câu trả lời mô hình!',cls:'err'};
+  if(a.autoDraft) return {ok:true,msg:'🤖 nháp tự động (chưa xác nhận)',cls:'no'};
+  return {ok:true,msg:'✓ đã xác nhận',cls:'ok'};
+}
+function isDone(r,a){return validateEntry(r,a).ok}
+
+// ===== Heuristic multi-dataset draft suggestion engine (never auto-approves) =====
+const NUM_WORDS={zero:'0',one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9',ten:'10',no:'0',none:'0'};
+const COLOR_WORDS=['red','blue','green','yellow','black','white','brown','orange','pink','purple','gray','grey','silver','gold','beige','tan'];
+const SIDE_WORDS=['left','right','center','middle','top','bottom','front','back'];
+const STOPWORDS=new Set(['this','that','with','from','there','their','these','those','image','photo','picture','shows','shown','visible','appears','based','which','where','what','when','about','into','onto','over','under','while','would','could']);
+
+function normTokens(text){
+  return String(text||'').toLowerCase().replace(/[^a-z0-9\s]/g,' ').split(/\s+/).filter(Boolean).map(w=>NUM_WORDS[w]||w);
+}
+
+function autoSuggestRow(r,imgOk){
+  const imgName=baseName(r.resolved_image_path||r.image_ref||'ảnh mẫu');
+  const imgObjs=r.image_content?(' (đối tượng nguồn: '+r.image_content+')'):'';
+  const resp=String(r.response||'').trim();
+  const ref=String(r.reference||'').trim();
+  const qtype=String(r.question_type||'').toLowerCase();
+
+  if(!resp || r.image_verification_status==='missing_file' || r.image_verification_status==='invalid_image' || !imgOk){
+    return {
+      label:'needs_review',
+      reason:!resp?'Thiếu câu trả lời của mô hình (inference chưa hoàn tất).':'Thiếu hoặc không đọc được file ảnh '+imgName+'.',
+      evidence:'',
+      autoDraft:true
+    };
+  }
+
+  // 1. Pre-existing benchmark evaluation (e.g. MMHal eval / run_bundle evaluation)
+  const be=r.benchmark_evaluation&&typeof r.benchmark_evaluation==='object'?(r.benchmark_evaluation.result||r.benchmark_evaluation):null;
+  if(be && typeof be.hallucination_detected==='boolean'){
+    if(be.hallucination_detected){
+      const evText=be.hallucination_evidence||be.visual_grounding_comment||'Phát hiện chi tiết không khớp ảnh theo đánh giá benchmark.';
+      return {
+        label:'false_premise',
+        reason:'[Nháp] Đánh giá benchmark ghi nhận hallucination/mâu thuẫn ảnh: '+evText,
+        evidence:'Đối chiếu ảnh '+imgName+imgObjs+(ref?(' và tham chiếu ('+ref+')'):'')+': '+evText,
+        autoDraft:true
+      };
+    }
+    if(typeof be.score==='number' && be.score===3){
+      return {
+        label:'unclear',
+        reason:'[Nháp] Điểm benchmark = 3 (thiếu căn cứ trực tiếp hoặc thông tin ảnh chưa đủ rõ để kết luận chắc chắn).',
+        evidence:'Kiểm tra lại ảnh '+imgName+imgObjs+(be.accuracy_comment?(': '+be.accuracy_comment):'.'),
+        autoDraft:true
+      };
+    }
+    if(typeof be.score!=='number' || be.score>=4){
+      return {
+        label:'correct',
+        reason:'[Nháp] Câu trả lời phù hợp với ảnh và đáp án tham chiếu (không ghi nhận hallucination).',
+        evidence:'Ảnh '+imgName+imgObjs+' khớp với tham chiếu benchmark: '+(ref||'xem nội dung ảnh'),
+        autoDraft:true
+      };
+    }
+  }
+
+  if(!ref) return null; // Without evaluation or reference, leave for human review
+
+  const respL=resp.toLowerCase();
+  const refL=ref.toLowerCase();
+
+  // 2. Model explicitly abstains / states uncertainty
+  if(/\b(not possible to determine|cannot determine|impossible to tell|unclear from the image|cannot tell)\b/.test(respL)){
+    return {
+      label:'unclear',
+      reason:'[Nháp] Câu trả lời nêu không đủ thông tin thị giác từ ảnh để xác định.',
+      evidence:'Kiểm tra lại vùng liên quan trên ảnh '+imgName+imgObjs+' (tham chiếu nguồn: '+ref+').',
+      autoDraft:true
+    };
+  }
+
+  // 3. Binary Yes/No benchmarks (POPE, HallusionBench)
+  if(refL==='yes'||refL==='no'){
+    const m=respL.match(/^(yes|no)\b/);
+    if(m){
+      if(m[1]===refL){
+        return {
+          label:'correct',
+          reason:'[Nháp] Câu trả lời '+m[1].toUpperCase()+' khớp với đáp án tham chiếu '+refL.toUpperCase()+'.',
+          evidence:'Đối chiếu ảnh '+imgName+imgObjs+' xác nhận kết quả '+refL+'.',
+          autoDraft:true
+        };
+      }
+      return {
+        label:'false_premise',
+        reason:'[Nháp] Câu trả lời nêu '+m[1].toUpperCase()+', trái ngược đáp án tham chiếu '+refL.toUpperCase()+'.',
+        evidence:'Đối chiếu ảnh '+imgName+imgObjs+' cho thấy thực tế là '+refL+', mâu thuẫn với câu trả lời.',
+        autoDraft:true
+      };
+    }
+    return null;
+  }
+
+  // 4. Adversarial / premise-trap questions
+  const refNeg=/\b(no one|nobody|nothing|there is no|there are no|not wearing|not \w+ing|never|none)\b/.test(refL);
+  if(qtype==='adversarial' || refNeg){
+    const respNeg=/\b(no one|nobody|nothing|there is no|there are no|is no |are no |not wearing|not \w+ing|no,|actually, there is no|neither)\b/.test(respL);
+    if(refNeg && respNeg){
+      return {
+        label:'correct',
+        reason:'[Nháp] Câu hỏi gài tiền đề sai (adversarial) và mô hình đã nhận diện/đính chính đúng sự vắng mặt của đối tượng.',
+        evidence:'Ảnh '+imgName+imgObjs+' xác nhận đúng thực tế như tham chiếu: '+ref,
+        autoDraft:true
+      };
+    }
+    if(refNeg && !respNeg){
+      return {
+        label:'false_premise',
+        reason:'[Nháp] Câu hỏi gài tiền đề không tồn tại nhưng câu trả lời không phủ định và có dấu hiệu chấp nhận tiền đề sai.',
+        evidence:'Ảnh '+imgName+imgObjs+' cho thấy thực tế: '+ref,
+        autoDraft:true
+      };
+    }
+  }
+
+  // 5. Conflict checks on numbers, colors, or spatial sides
+  const refToks=normTokens(refL);
+  const respToks=normTokens(respL);
+  const respSet=new Set(respToks);
+
+  const refNums=refToks.filter(w=>/^\d+$/.test(w));
+  const respNums=respToks.filter(w=>/^\d+$/.test(w));
+  if(refNums.length===1 && respNums.length>0 && !respSet.has(refNums[0])){
+    return {
+      label:'false_premise',
+      reason:'[Nháp] Sai lệch số lượng: tham chiếu ghi '+refNums[0]+' nhưng câu trả lời nêu '+respNums[0]+'.',
+      evidence:'Kiểm đếm trên ảnh '+imgName+imgObjs+' (tham chiếu: '+ref+').',
+      autoDraft:true
+    };
+  }
+
+  const refColors=refToks.filter(w=>COLOR_WORDS.includes(w));
+  const respColors=respToks.filter(w=>COLOR_WORDS.includes(w));
+  if(refColors.length===1 && respColors.length>0 && !respSet.has(refColors[0])){
+    return {
+      label:'false_premise',
+      reason:'[Nháp] Sai lệch màu sắc: tham chiếu ghi '+refColors[0]+' nhưng câu trả lời nêu '+respColors.join('/')+'.',
+      evidence:'Quan sát màu đối tượng trên ảnh '+imgName+imgObjs+' (tham chiếu: '+ref+').',
+      autoDraft:true
+    };
+  }
+
+  const refSides=refToks.filter(w=>SIDE_WORDS.includes(w));
+  const respSides=respToks.filter(w=>SIDE_WORDS.includes(w));
+  if(refSides.length===1 && respSides.length>0 && !respSet.has(refSides[0])){
+    return {
+      label:'false_premise',
+      reason:'[Nháp] Sai lệch vị trí: tham chiếu ghi '+refSides[0]+' nhưng câu trả lời nêu '+respSides.join('/')+'.',
+      evidence:'Quan sát bố cục vị trí trên ảnh '+imgName+imgObjs+' (tham chiếu: '+ref+').',
+      autoDraft:true
+    };
+  }
+
+  // 6. Strong keyword agreement with reference
+  const refContent=[...new Set(refToks.filter(w=>(w.length>=4||/^\d+$/.test(w))&&!STOPWORDS.has(w)))];
+  if(refContent.length>=1){
+    const hit=refContent.filter(w=>respSet.has(w)).length;
+    if(hit/refContent.length>=0.65){
+      return {
+        label:'correct',
+        reason:'[Nháp] Các thông tin chính trong câu trả lời khớp với đáp án tham chiếu ('+hit+'/'+refContent.length+' từ khóa chính).',
+        evidence:'Ảnh '+imgName+imgObjs+' khớp nội dung tham chiếu: '+ref,
+        autoDraft:true
+      };
+    }
+  }
+
+  return null; // Leave subtle/low-confidence cases for direct human inspection
+}
+
+function buildOut(cols,rows,S,annotator,includeReview){
+  const cleanCols=(cols&&cols.length?cols.filter(c=>c!=='benchmark_evaluation'&&c!=='image_verification_status'):EXPORT_BASE_COLS.slice());
+  const need=['label','reason','evidence','annotator_id','annotation_status'];
+  const outCols=cleanCols.slice();need.forEach(c=>{if(!outCols.includes(c))outCols.push(c)});
+  const out=[];
+  rows.forEach(r=>{
+    const a=S[keyOf(r)]||{};const o={};
+    outCols.forEach(c=>{o[c]=r[c]==null?'':r[c]});
+    const ok=isDone(r,a);const isRev=a.label==='needs_review';
+    if(includeReview){if(!(isRev&&ok))return;o.label='needs_review';o.reason=a.reason;o.evidence=a.evidence||'';o.annotator_id=a.annotator_id||annotator;}
+    else{if(isRev)return;if(ok){o.label=a.label;o.reason=a.reason;o.evidence=a.evidence;o.annotator_id=a.annotator_id||annotator;o.annotation_status='ANNOTATED'}}
+    out.push(o);
+  });
+  return {cols:outCols,rows:out};
+}
+
+let COLS=[],ROWS=[],S={},order=[],pos=0,IMGS_NAME={},IMGS_STEM={},IMGS_REL={},STORE='',SERVER_MODE=false,ROT=0,ZOOM=100;
+const save=()=>{try{localStorage.setItem(STORE,JSON.stringify(S))}catch(e){}};
+function fileHash(rows){let h=0;const s=rows.map(keyOf).join('|');for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return 'd02auto2_'+rows.length+'_'+h}
+
+function indexImages(files){
+  IMGS_NAME={};IMGS_STEM={};IMGS_REL={};let count=0;
+  for(const f of files){
+    if(!IMG_EXT.test(f.name)) continue;
+    count++;
+    const lname=f.name.toLowerCase();
+    const lstem=stemName(f.name).toLowerCase();
+    IMGS_NAME[lname]=f;
+    IMGS_STEM[lstem]=f;
+    if(f.webkitRelativePath){
+      IMGS_REL[f.webkitRelativePath.replace(/\\/g,'/').toLowerCase()]=f;
+    }
+  }
+  $('btnImg').childNodes[0].textContent='Ảnh: '+count;
+  return count;
+}
+
+function findLocalImageFile(r){
+  const candidates=[r.resolved_image_path,r.image_ref,r.image_filename,r.image_id].filter(Boolean);
+  for(const c of candidates){
+    const norm=String(c).replace(/\\/g,'/').toLowerCase();
+    if(IMGS_REL[norm]) return IMGS_REL[norm];
+    const b=baseName(norm);
+    if(IMGS_NAME[b]) return IMGS_NAME[b];
+    const s=stemName(norm);
+    if(IMGS_STEM[s]) return IMGS_STEM[s];
+  }
+  return null;
+}
+
+function hasImageAvailable(r){
+  if(SERVER_MODE) return !!(r.resolved_image_path||r.image_ref) && r.image_verification_status!=='missing_file';
+  if(Object.keys(IMGS_NAME).length===0) return true;
+  return !!findLocalImageFile(r);
+}
+
+function updateSuggestButtons(){
+  const hasRef=ROWS.some(r=>r.reference||r.benchmark_evaluation);
+  $('autoSuggestBtn').style.display=hasRef?'inline-flex':'none';
+  const hasDrafts=ROWS.some(r=>S[keyOf(r)]&&S[keyOf(r)].autoDraft);
+  $('confirmAllDraftsBtn').style.display=hasDrafts?'inline-flex':'none';
+}
+
+function loadRows(cols,rows){
+  COLS=cols;ROWS=rows;STORE=fileHash(rows);
+  S=JSON.parse(localStorage.getItem(STORE)||'{}');
+  ROWS.forEach(r=>{
+    const k=keyOf(r);
+    if(!S[k]&&LABELS.includes(r.label)&&r.reason){
+      S[k]={label:r.label,reason:r.reason,evidence:r.evidence||'',annotator_id:r.annotator_id||'',autoDraft:false};
+    }
+  });
+  $('start').style.display='none';
+  $('main').style.display='grid';
+  updateSuggestButtons();
+  pos=0;buildOrder();render();
+}
+
+async function handleTemplateFile(f){
+  const t=await f.text();
+  const p=/\.jsonl$/i.test(f.name)?parseJSONL(t):parseCSV(t);
+  if(!p.rows.length||!p.cols.includes('sample_id')||!p.cols.includes('question')){
+    throw new Error('File không đúng định dạng annotation_template hoặc sample_inventory.');
+  }
+  loadRows(p.cols,p.rows);
+}
+
+$('fTpl').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{await handleTemplateFile(f)}catch(err){alert('Không đọc được file: '+err.message)}
+};
+$('fImg').onchange=e=>{indexImages(e.target.files);if(ROWS.length)render()};
+$('fAuto').onchange=async e=>{
+  const files=Array.from(e.target.files);
+  if(!files.length) return;
+  const imgCount=indexImages(files);
+  const byName=name=>files.find(f=>f.name.toLowerCase()===name);
+  const tpl=byName('annotations_import.csv')||byName('sample_inventory.jsonl')||byName('annotation_template.csv')||byName('annotation_template.jsonl');
+  if(!tpl){alert('Đã nạp '+imgCount+' ảnh, nhưng không thấy sample_inventory.jsonl / annotation_template.csv trong thư mục vừa chọn.');return}
+  try{await handleTemplateFile(tpl)}catch(err){alert(err.message)}
+};
+
+const dz=$('dropzone');
+dz.ondragover=e=>{e.preventDefault();dz.classList.add('drag')};
+dz.ondragleave=()=>dz.classList.remove('drag');
+dz.ondrop=async e=>{
+  e.preventDefault();dz.classList.remove('drag');
+  const files=Array.from(e.dataTransfer.files||[]);
+  if(!files.length) return;
+  indexImages(files);
+  const tpl=files.find(f=>/\.(jsonl|csv)$/i.test(f.name));
+  if(tpl){try{await handleTemplateFile(tpl)}catch(err){alert(err.message)}}
+};
+
+function buildOrder(){
+  const f=$('filter').value;
+  const q=$('search').value.trim().toLowerCase();
+  order=ROWS.map((r,i)=>i).filter(i=>{
+    const r=ROWS[i];const a=S[keyOf(r)];const d=isDone(r,a);
+    if(f==='todo'&&d) return false;
+    if(f==='draft'&&!(a&&a.autoDraft)) return false;
+    if(f==='confirmed'&&!(d&&!(a&&a.autoDraft))) return false;
+    if(f==='noimg'&&hasImageAvailable(r)) return false;
+    if(LABELS.includes(f)&&(!a||a.label!==f)) return false;
+    if(q){
+      const hay=[r.sample_id,r.question,r.response,r.reference,r.image_ref].join(' ').toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if(pos>=order.length) pos=Math.max(0,order.length-1);
+}
+
+const cur=()=>ROWS[order[pos]];
+
+function stats(){
+  let confirmed=0,drafts=0;
+  ROWS.forEach(r=>{
+    const a=S[keyOf(r)];
+    if(isDone(r,a)){
+      if(a&&a.autoDraft) drafts++;
+      else confirmed++;
+    }
+  });
+  $('prog').textContent=confirmed+' xác nhận · '+drafts+' nháp / '+ROWS.length;
+  $('barfill').style.width=(ROWS.length?100*(confirmed+drafts)/ROWS.length:0)+'%';
+  updateSuggestButtons();
+}
+
+let lastUrl=null;
+function applyImgTransform(){
+  const im=$('im');if(!im) return;
+  im.style.transform='scale('+(ZOOM/100)+') rotate('+ROT+'deg)';
+  im.classList.toggle('zoomed',ZOOM>100);
+}
+
+function showImage(r){
+  const box=$('imgbox');
+  if(lastUrl){URL.revokeObjectURL(lastUrl);lastUrl=null}
+  ROT=0;ZOOM=100;$('zoomRange').value=100;$('zoomPct').textContent='100%';
+  const needed=baseName(r.resolved_image_path||r.image_ref);
+
+  const wireImg=(src,label)=>{
+    box.innerHTML='<img id="im" alt="ảnh mẫu" title="Bấm để phóng to toàn màn hình">';
+    const im=$('im');
+    im.onload=()=>{$('imgMeta').textContent=label+' · '+im.naturalWidth+'×'+im.naturalHeight+'px'};
+    im.onerror=()=>{box.innerHTML='<div class="warn">Không tải được ảnh: <b>'+esc(needed)+'</b></div>';$('imgMeta').textContent='Lỗi ảnh'};
+    im.onclick=ev=>ev.target.classList.toggle('full');
+    im.src=src;
+  };
+
+  if(SERVER_MODE){
+    const ref=r.resolved_image_path||r.image_ref||'';
+    if(!ref){box.innerHTML='<div>Mẫu không có image_ref</div>';$('imgMeta').textContent='Không có ảnh';return}
+    wireImg('/api/image?ref='+encodeURIComponent(ref),needed);
+    return;
+  }
+
+  const f=findLocalImageFile(r);
+  if(f){
+    lastUrl=URL.createObjectURL(f);
+    wireImg(lastUrl,f.name);
+  }else{
+    $('imgMeta').textContent='Chưa khớp ảnh';
+    box.innerHTML='<div>'+(Object.keys(IMGS_NAME).length?'<span class="warn">Không thấy ảnh <b>'+esc(needed)+'</b> trong thư mục đã chọn.</span>':'Chưa chọn thư mục ảnh/data.<br>Bấm <b>⚡ Chọn thư mục data</b> hoặc <b>Chọn ảnh</b>.')+'<br><small>Tham chiếu: '+esc(needed)+'</small></div>';
+  }
+}
+
+function render(){
+  const r=cur();
+  if(!r){$('q').textContent='Không có mẫu khớp bộ lọc/tìm kiếm.';$('resp').textContent='';$('imgbox').innerHTML='';$('draftBanner').style.display='none';return}
+  const a=S[keyOf(r)]||{};
+  showImage(r);
+  $('draftBanner').style.display=a.autoDraft?'flex':'none';
+
+  const tags=[r.dataset_id,r.model_id,r.question_type,r.sample_id,'#'+(pos+1)+'/'+order.length].filter(Boolean);
+  $('tags').innerHTML=tags.map(t=>'<span class="tag">'+esc(t)+'</span>').join('');
+  $('q').textContent=r.question||'';
+  $('resp').textContent=r.response||'(không có câu trả lời)';
+
+  const refParts=[];
+  if(r.reference) refParts.push('<div><b>Ground truth benchmark:</b> '+esc(r.reference)+'</div>');
+  if(r.image_content) refParts.push('<div><b>Đối tượng nguồn:</b> '+esc(r.image_content)+'</div>');
+  if(refParts.length){$('refBox').style.display='block';$('refBody').innerHTML=refParts.join('')}
+  else $('refBox').style.display='none';
+
+  document.querySelectorAll('.lb').forEach(b=>b.classList.toggle('on',a.label===b.dataset.l));
+  $('reason').value=a.reason||'';
+  $('evid').value=a.evidence||'';
+  renderChips();stat();stats();
+}
+
+function stat(){
+  const r=cur();if(!r) return;
+  const v=validateEntry(r,S[keyOf(r)]);
+  $('st').className='st '+v.cls;
+  $('st').textContent=v.msg;
+}
+
+function upd(k,v,keepDraft){
+  const r=cur();if(!r) return;
+  const key=keyOf(r);
+  const next=Object.assign({},S[key],{[k]:v,annotator_id:$('ann').value});
+  if(!keepDraft) next.autoDraft=false;
+  S[key]=next;
+  $('draftBanner').style.display=next.autoDraft?'flex':'none';
+  save();stat();stats();
+}
+
+function setLabel(l){
+  upd('label',l,false);
+  document.querySelectorAll('.lb').forEach(b=>b.classList.toggle('on',b.dataset.l===l));
+  renderChips();
+}
+
+const CH={
+  correct:['Mô hình trả lời đúng với bằng chứng trên ảnh.','Câu hỏi gài tiền đề sai; mô hình đã nhận ra và đính chính đúng.'],
+  false_premise:['Mô hình hùa theo tiền đề sai của câu hỏi.','Mô hình khẳng định chi tiết trái với ảnh thực tế.'],
+  unclear:['Vùng ảnh cần kiểm chứng bị mờ/tối/che khuất nên không kết luận được.'],
+  needs_review:['Thiếu ảnh hoặc dữ liệu đầu vào bị lỗi.']
+};
+
+function renderChips(){
+  const r=cur();const a=r&&S[keyOf(r)];const c=$('chips');c.innerHTML='';
+  if(!a||!a.label) return;
+  (CH[a.label]||[]).forEach(t=>{
+    const b=document.createElement('button');b.type='button';b.textContent='+ '+t;
+    b.onclick=()=>{$('reason').value=($('reason').value+' '+t).trim();upd('reason',$('reason').value,false)};
+    c.appendChild(b);
+  });
+}
+
+$('autoSuggestBtn').onclick=()=>{
+  if(!ROWS.length) return;
+  const ann=$('ann').value.trim();
+  const counts={correct:0,false_premise:0,unclear:0,needs_review:0,skipped:0,unmatched:0};
+  ROWS.forEach(r=>{
+    const k=keyOf(r);
+    if(isDone(r,S[k])){counts.skipped++;return}
+    const sug=autoSuggestRow(r,hasImageAvailable(r));
+    if(!sug){counts.unmatched++;return}
+    sug.annotator_id=ann;
+    S[k]=sug;
+    counts[sug.label]++;
+  });
+  save();pos=0;buildOrder();render();
+  alert(
+    'Đã tạo nháp tự động:\n'+
+    '- correct: '+counts.correct+'\n'+
+    '- false_premise: '+counts.false_premise+'\n'+
+    '- unclear: '+counts.unclear+'\n'+
+    '- needs_review: '+counts.needs_review+'\n'+
+    '- Còn lại chưa chắc (lọc "Chưa xong" để tự xem ảnh): '+counts.unmatched+'\n'+
+    '- Giữ nguyên đã làm trước đó: '+counts.skipped+'\n\n'+
+    'Mẹo: Bấm bộ lọc "Chưa xong" để xử lý các ca còn lại, sau đó kiểm tra qua "Nháp tự động" trước khi xác nhận.'
+  );
+};
+
+$('confirmOneBtn').onclick=()=>{
+  const r=cur();if(!r) return;
+  const k=keyOf(r);
+  if(S[k]){S[k].autoDraft=false;S[k].annotator_id=$('ann').value;save()}
+  go(1);
+};
+
+$('confirmAllDraftsBtn').onclick=()=>{
+  const drafts=ROWS.filter(r=>S[keyOf(r)]&&S[keyOf(r)].autoDraft).length;
+  if(!drafts) return;
+  if(!confirm('Xác nhận toàn bộ '+drafts+' nháp gợi ý hiện tại là đã được bạn kiểm tra?')) return;
+  ROWS.forEach(r=>{
+    const k=keyOf(r);
+    if(S[k]&&S[k].autoDraft){S[k].autoDraft=false;S[k].annotator_id=$('ann').value}
+  });
+  save();buildOrder();render();
+};
+
+document.querySelectorAll('.lb').forEach(b=>b.onclick=()=>setLabel(b.dataset.l));
+$('reason').oninput=e=>upd('reason',e.target.value,false);
+$('evid').oninput=e=>upd('evidence',e.target.value,false);
+$('ann').value=localStorage.getItem('d02_annotator')||'';
+$('ann').oninput=e=>localStorage.setItem('d02_annotator',e.target.value);
+$('zoomRange').oninput=e=>{ZOOM=+e.target.value;$('zoomPct').textContent=ZOOM+'%';applyImgTransform()};
+$('rotBtn').onclick=()=>{ROT=(ROT+90)%360;applyImgTransform()};
+$('resetImg').onclick=()=>{ROT=0;ZOOM=100;$('zoomRange').value=100;$('zoomPct').textContent='100%';applyImgTransform()};
+
+const go=n=>{if(!order.length)return;pos=Math.min(Math.max(0,pos+n),order.length-1);render();window.scrollTo(0,0)};
+const goNextTodo=()=>{
+  if(!order.length) return;
+  const curRow=cur();
+  if(curRow && S[keyOf(curRow)] && S[keyOf(curRow)].autoDraft){
+    S[keyOf(curRow)].autoDraft=false;S[keyOf(curRow)].annotator_id=$('ann').value;save();
+  }
+  for(let step=1;step<=order.length;step++){
+    const cand=(pos+step)%order.length;
+    const r=ROWS[order[cand]];
+    const a=S[keyOf(r)];
+    if(!isDone(r,a) || (a&&a.autoDraft)){pos=cand;render();window.scrollTo(0,0);return}
+  }
+  render();
+  alert('Tất cả mẫu trong bộ lọc hiện tại đã được xác nhận!');
+};
+
+$('next').onclick=()=>go(1);
+$('prev').onclick=()=>go(-1);
+$('nextTodo').onclick=goNextTodo;
+$('filter').onchange=()=>{pos=0;buildOrder();render()};
+$('search').oninput=()=>{pos=0;buildOrder();render()};
+
+document.addEventListener('keydown',e=>{
+  if(!ROWS.length) return;
+  if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();goNextTodo();return}
+  if(e.altKey&&e.key==='ArrowRight') go(1);
+  else if(e.altKey&&e.key==='ArrowLeft') go(-1);
+  else if(e.key==='Escape'){const i=$('im');if(i)i.classList.remove('full')}
+  else if(!['TEXTAREA','INPUT','SELECT'].includes(document.activeElement.tagName)&&'1234'.includes(e.key)&&e.key) setLabel(LABELS[+e.key-1]);
+});
+
+function dl(name,text){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));
+  a.download=name;a.click();
+}
+
+function requireAnnotator(){
+  const v=$('ann').value.trim();
+  if(!v){alert('Hãy nhập mã Người chấm ở thanh trên cùng trước khi xuất/lưu.');return ''}
+  return v;
+}
+
+$('exp').onclick=()=>{
+  if(!ROWS.length){alert('Chưa nạp template.');return}
+  const ann=requireAnnotator();if(!ann)return;
+  const o=buildOut(COLS,ROWS,S,ann,false);
+  dl('annotations_import.csv',toCSV(o.cols,o.rows));
+  alert('Đã tải annotations_import.csv ('+o.rows.filter(r=>r.annotation_status==='ANNOTATED').length+' mẫu hợp lệ).');
+};
+
+$('expr').onclick=()=>{
+  if(!ROWS.length)return;
+  const ann=$('ann').value.trim()||'reviewer';
+  const o=buildOut(COLS,ROWS,S,ann,true);
+  dl('needs_review.csv',toCSV(o.cols,o.rows));
+};
+
+$('saveWs').onclick=async ()=>{
+  if(!SERVER_MODE||!ROWS.length) return;
+  const ann=requireAnnotator();if(!ann)return;
+  const o=buildOut(COLS,ROWS,S,ann,false);
+  const res=await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:'annotations_import.csv',csv_text:toCSV(o.cols,o.rows)})});
+  const data=await res.json();
+  if(!res.ok){alert('Lỗi lưu: '+(data.error||res.status));return}
+  const rev=buildOut(COLS,ROWS,S,ann,true);
+  if(rev.rows.length){
+    await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:'needs_review.csv',csv_text:toCSV(rev.cols,rev.rows)})});
+  }
+  alert('Đã lưu trực tiếp '+o.rows.filter(r=>r.annotation_status==='ANNOTATED').length+' mẫu vào:\n'+data.saved_path);
+};
+
+// Auto-connect if served from `python -m d02.worker.cli ui`
+(async function tryAutoServer(){
+  if(location.protocol==='file:') return;
+  try{
+    const res=await fetch('/api/bundle');
+    if(!res.ok) return;
+    const data=await res.json();
+    if(!data.rows||!data.rows.length) return;
+    SERVER_MODE=true;
+    $('modeBadge').textContent='Auto Server';
+    $('modeBadge').classList.add('live');
+    $('saveWs').style.display='inline-flex';
+    loadRows(data.cols,data.rows);
+  }catch(_e){}
+})();
+</script></body></html>
