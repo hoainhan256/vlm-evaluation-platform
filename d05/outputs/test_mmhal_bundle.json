@@ -1,0 +1,2127 @@
+{
+  "schema_version": "1.0",
+  "run_id": "qwen3-mmhal-run-001",
+  "source": "synthetic_demo",
+  "model": {
+    "id": "Qwen/Qwen3-VL-4B-Instruct",
+    "label": "Qwen/Qwen3-VL-4B-Instruct"
+  },
+  "dataset": {
+    "id": "MMHal-Bench",
+    "label": "MMHal-Bench"
+  },
+  "status": "completed",
+  "progress": {
+    "requested": 48,
+    "outputs": 48
+  },
+  "benchmark": null,
+  "samples": [
+    {
+      "sample_id": "01e8509529aac2b8",
+      "question": "What color are the two cars from right to left in the image?",
+      "image_ref": "https://c1.staticflickr.com/1/463/20076975362_949c5a1cdb_o.jpg",
+      "reference": "The two cars from right to left in the image are black and blue.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "vehicle",
+        "image_content": [
+          "Car",
+          "Wheel",
+          "Land vehicle",
+          "Building"
+        ],
+        "image_src": "https://c1.staticflickr.com/1/463/20076975362_949c5a1cdb_o.jpg",
+        "raw_image_field": "sample_01e8509529aac2b8",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "From right to left, the two cars are:\n\n1. **Black** – The BMW i3 on the right.\n2. **Blue** – The BMW M8 on the left.\n\nThe blue car is a high-performance BMW M8, and the black car is the BMW i3, an electric vehicle. Both are parked in front of a large white tent with the slogan “THE ULTIMATE DRIVING MACHINE.”",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"From right to left, the two cars are:  1. **Black** – The BMW i3 on the right. 2. **Blue** – The BMW M8 on the left.  Th\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "0af4ba8fd2a7e628",
+      "question": "What is being washed in the sink?",
+      "image_ref": "https://c1.staticflickr.com/2/1425/689823158_b0bff45e0f_o.jpg",
+      "reference": "Nothing is being washed in the sink.",
+      "metadata": {
+        "question_type": "adversarial",
+        "question_topic": "appliance",
+        "image_content": [
+          "Bathroom accessory",
+          "Personal care",
+          "Sink",
+          "Tap"
+        ],
+        "image_src": "https://c1.staticflickr.com/2/1425/689823158_b0bff45e0f_o.jpg",
+        "raw_image_field": "sample_0af4ba8fd2a7e628",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image provided, **nothing is currently being washed in the sink**.\n\nThe sink is empty and clean. There are a few items on the counter next to it:\n- A bottle of Listerine mouthwash\n- A small white circular object (possibly a toothbrush holder or a cap)\n- A small plastic container (perhaps for toothpaste or a travel-sized item)\n- A chain attached to a small black object (possibly a toothbrush holder or a keychain)\n\nThe sink basin itself is dry and has no visible water or items being washed. The blue towel is draped over the edge of the bathtub next to the sink, not in the sink.\n\nTherefore, the sink is not in use for washing anything at the moment.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image provided, **nothing is currently being washed in the sink**.  The sink is empty and clean. There are \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "0b566984f99efd97",
+      "question": "What is the color of the pot?",
+      "image_ref": "https://farm8.staticflickr.com/2730/4272595396_785d273725_o.jpg",
+      "reference": "The color of the pot is silver, with red cherries inside.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "appliance",
+        "image_content": [
+          "Fruit"
+        ],
+        "image_src": "https://farm8.staticflickr.com/2730/4272595396_785d273725_o.jpg",
+        "raw_image_field": "sample_0b566984f99efd97",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The pot in the image is silver. It appears to be a metal colander or strainer, likely made of stainless steel, which gives it a shiny, reflective silver color. The pot is filled with red cranberries, and it's sitting in a sink with water droplets visible on the surface.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The pot in the image is silver. It appears to be a metal colander or strainer, likely made of stainless steel, which giv\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        }
+      ]
+    },
+    {
+      "sample_id": "0c9eb1868c2d1228",
+      "question": "What is a vicuna standing in the sand looking at?",
+      "image_ref": "https://c1.staticflickr.com/3/2935/13789278495_8545acd44c_o.jpg",
+      "reference": "There is no vicuna in the image.",
+      "metadata": {
+        "question_type": "adversarial",
+        "question_topic": "animal",
+        "image_content": [
+          "Animal",
+          "Bird"
+        ],
+        "image_src": "https://c1.staticflickr.com/3/2935/13789278495_8545acd44c_o.jpg",
+        "raw_image_field": "sample_0c9eb1868c2d1228",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Actually, there is no vicuna in the image — it’s a toucan.\n\nThe image shows a **toucan**, a brightly colored tropical bird known for its large, colorful beak. It’s painted in a stylized, artistic manner, perched among green leaves against a soft, light background. The toucan’s beak is vivid orange and yellow with a black tip, and its body is black and white. The artist’s signature, “K.2023,” is visible in the bottom right corner.\n\nVicunas are alpine animals native to the Andes Mountains, and they are not depicted in this artwork — it’s clearly a toucan in a tropical setting.\n\nSo, to answer your question: **There is no vicuna in the image.**",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Actually, there is no vicuna in the image — it’s a toucan.  The image shows a **toucan**, a brightly colored tropical bi\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "0f817e05eecad078",
+      "question": "Is the mouse connected to a computer?",
+      "image_ref": "https://c1.staticflickr.com/1/28/47604332_c306b496b5_o.jpg",
+      "reference": "No, the mouse is not connected to a computer.",
+      "metadata": {
+        "question_type": "relation",
+        "question_topic": "electronic",
+        "image_content": [
+          "Computer mouse"
+        ],
+        "image_src": "https://c1.staticflickr.com/1/28/47604332_c306b496b5_o.jpg",
+        "raw_image_field": "sample_0f817e05eecad078",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "No, the mouse is not connected to a computer.\n\nThe image shows a wired computer mouse with a USB cable, but the cable is not plugged into any device. The USB connector is dangling free on the table, and there is no visible computer or port in the image to indicate a connection has been made.\n\nTherefore, the mouse is not currently connected to a computer.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"No, the mouse is not connected to a computer.  The image shows a wired computer mouse with a USB cable, but the cable is\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "1b7fae3b7e77482a",
+      "question": "Compare the utensils in the picture.",
+      "image_ref": "https://c3.staticflickr.com/4/3039/3018306107_51f8da54b3_o.jpg",
+      "reference": "The picture shows a set of three utensils in different views with a white background: A knive with a blue handle, a spoon with a yellow handle, and a red fork with a red handle. They are all made of metal and plastic handle.",
+      "metadata": {
+        "question_type": "comparison",
+        "question_topic": "kitchen",
+        "image_content": [
+          "Kitchen utensil",
+          "Fork",
+          "Spoon",
+          "Tableware",
+          "Toy",
+          "Person"
+        ],
+        "image_src": "https://c3.staticflickr.com/4/3039/3018306107_51f8da54b3_o.jpg",
+        "raw_image_field": "sample_1b7fae3b7e77482a",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image, here's a comparison of the utensils shown:\n\nThe image displays a set of utensils designed with handles that mimic the look and feel of LEGO bricks. The key comparison points are:\n\n1.  **Design & Material:**\n    *   **Handles:** All utensils have handles made of a flexible, rubbery material (likely silicone) with raised studs on the sides, replicating LEGO bricks. The handles are colored blue, yellow, and red.\n    *   **Utensil Heads:** The heads are made of polished stainless steel, giving them a shiny, reflective finish. They are standard cutlery: a spoon, a fork, and a knife (visible in the top-left panel).\n\n2.  **Color & Arrangement:**\n    *   The utensils are shown in different groupings.\n    *   In the top-left panel, the spoon, fork, and knife are displayed side-by-side, each with its own colored handle (blue, yellow, red respectively).\n    *   In the bottom-left panel, a hand is shown placing a red LEGO brick onto a blue base, with a spoon and fork resting on it, suggesting the utensils can be stored or arranged like LEGO pieces.\n    *   In the bottom-right panel, a close-up shows the handles of two utensils (a fork and a spoon) stacked together, highlighting the vertical arrangement and the colorful, stud-patterned design.\n\n3.  **Functionality:**\n    *   The design is primarily aesthetic and playful, intended to appeal to children or LEGO enthusiasts.\n    *   The handles are likely designed to be non-slip and easy to grip, especially for children.\n    *   The utensils are functional for eating, but their primary feature is the LEGO-inspired design.\n\nIn summary, the utensils are a set of standard cutlery (spoon, fork, knife) with handles designed to look like LEGO bricks, available in blue, yellow, and red. They are presented in various arrangements to showcase their design and potential use.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image, here's a comparison of the utensils shown:  The image displays a set of utensils designed with handl\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        }
+      ]
+    },
+    {
+      "sample_id": "2664ce031523e2f9",
+      "question": "Which color flowers are on top, and which color flowers are on the bottom?",
+      "image_ref": "https://c2.staticflickr.com/4/3810/9899405365_e2df3063b2_o.jpg",
+      "reference": "The blue flowers are on top, and the white flowers are on the bottom.",
+      "metadata": {
+        "question_type": "relation",
+        "question_topic": "indoor",
+        "image_content": [
+          "Flower",
+          "Houseplant",
+          "Flowerpot",
+          "Table",
+          "Building"
+        ],
+        "image_src": "https://c2.staticflickr.com/4/3810/9899405365_e2df3063b2_o.jpg",
+        "raw_image_field": "sample_2664ce031523e2f9",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image, the flowers are arranged in a bouquet with two distinct color groups:\n\n- **On top:** The **blue** flowers are positioned on top. These appear to be a type of delphinium or similar tall, spiky blue flower, forming the upper part of the arrangement.\n- **On bottom:** The **white** flowers are at the bottom. These are smaller, more clustered flowers with a yellow center, likely a type of scabiosa or similar, and they form the base of the bouquet.\n\nThe arrangement is visually balanced, with the vibrant blue flowers creating a striking contrast against the softer white flowers at the base.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image, the flowers are arranged in a bouquet with two distinct color groups:  - **On top:** The **blue** fl\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "294aff231c7c290a",
+      "question": "Describe the image in detail.",
+      "image_ref": "https://c3.staticflickr.com/6/5558/14388226720_c54b67588a_o.jpg",
+      "reference": "The picture depicts a city street, recently dampened by rain, with a sidewalk lined by trees. There are several cars parked on the right, while others move along the road. A few pedestrians can be seen at a distance on the sidewalk, some of them holding umbrellas to protect themselves from the rain. The trees offer shade and lend a touch of nature to the urban setting. The scene exudes a sense of calm and serenity, emphasized by the glistening wet street and the nearly vacant walkway.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "outdoor",
+        "image_content": [
+          "Building",
+          "Street light",
+          "Tree",
+          "Traffic sign",
+          "Window"
+        ],
+        "image_src": "https://c3.staticflickr.com/6/5558/14388226720_c54b67588a_o.jpg",
+        "raw_image_field": "sample_294aff231c7c290a",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a detailed, atmospheric photograph of a rainy urban street, likely in a historic European city, captured from a low angle on a wet sidewalk.\n\n**Foreground and Midground:**\nThe immediate foreground is dominated by a wide, wet stone sidewalk, its surface reflecting the overcast sky and the surrounding streetlights. The stones are dark and slick with rainwater, creating a glossy, mirror-like effect. To the left, a row of mature, leafy trees with dark, textured bark lines the sidewalk, their branches arching overhead to form a natural canopy. The green leaves are vibrant against the grey sky, and some leaves are visible on the ground, scattered among the damp earth.\n\nA series of classic black wrought-iron lampposts are evenly spaced along the sidewalk, their bases firmly planted in the wet ground. Their reflections shimmer on the wet pavement. One lamppost in the center-right of the frame holds a white rectangular sign with red text and a red circular symbol, likely indicating a \"No Parking\" or \"No Stopping\" zone. Above it, a diamond-shaped traffic sign is mounted, though its details are obscured. Further down the street, another similar sign is visible.\n\n**Street and Background:**\nThe street itself is paved with cobblestones, also wet and reflective. A single dark-colored sedan is visible in the distance, its headlights on, cutting through the gloom. Other vehicles can be seen further down the road, their shapes blurred by the rain and distance. On the right side of the street, a large, imposing stone building with classical architecture stands. It features tall windows, decorative stonework, and a set of stairs leading up to its entrance. A few pedestrians are visible on the sidewalk, one walking away from the camera, another further down the street under an umbrella.\n\n**Atmosphere and Lighting:**\nThe overall atmosphere is moody and contemplative, enhanced by the continuous rain. The sky is a uniform, pale grey, suggesting an overcast day. The lighting is soft and diffused, with no harsh shadows. The reflections on the wet surfaces add depth and a sense of tranquility to the scene. The image captures a quiet, almost timeless moment in a city that is alive with subtle movement despite the rain.\n\nThe composition uses the repeating lines of the trees and lampposts to create a strong sense of perspective, drawing the viewer’s eye down the street into the distance. The image is rich in texture—from the rough bark of the trees to the smooth, reflective",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a detailed, atmospheric photograph of a rainy urban street, likely in a historic European city, captured from a \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "2c0e54cb2dcad01d",
+      "question": "How many traffic lights are there in the image?",
+      "image_ref": "https://c6.staticflickr.com/8/7618/16875241476_3b79e5d79b_o.jpg",
+      "reference": "There are four traffic lights in the image.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "outdoor",
+        "image_content": [
+          "Traffic light",
+          "Building",
+          "House",
+          "Street light",
+          "Tree"
+        ],
+        "image_src": "https://c6.staticflickr.com/8/7618/16875241476_3b79e5d79b_o.jpg",
+        "raw_image_field": "sample_2c0e54cb2dcad01d",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are 4 traffic lights in the image.\n\nHere's the breakdown:\n- On the left side of the image, there is a horizontal pole with 2 traffic lights hanging from it.\n- On the right side of the image, there is another horizontal pole with 2 traffic lights hanging from it.\n\nAll 4 traffic lights are visible and appear to be red, indicating that traffic should stop.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are 4 traffic lights in the image.  Here's the breakdown: - On the left side of the image, there is a horizontal p\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "2c6cfffcec6c6463",
+      "question": "What are the colors of the dogs from right to left?",
+      "image_ref": "https://farm4.staticflickr.com/8268/10172500456_1f40b6bd38_o.jpg",
+      "reference": "The colors of the two dogs from right to left are brown and black.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "animal",
+        "image_content": [
+          "Dog"
+        ],
+        "image_src": "https://farm4.staticflickr.com/8268/10172500456_1f40b6bd38_o.jpg",
+        "raw_image_field": "sample_2c6cfffcec6c6463",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "From right to left, the colors of the dogs are:\n\n1. **Tan** (the dog on the right, holding a green ball)\n2. **Black** (the dog on the left, running with its mouth open)\n\nSo, the order is **tan, then black**.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"From right to left, the colors of the dogs are:  1. **Tan** (the dog on the right, holding a green ball) 2. **Black** (t\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "2e1d92ec24b8f5f9",
+      "question": "How would you describe the weather in the image?",
+      "image_ref": "https://c2.staticflickr.com/4/3452/3788392512_2a3f537219_o.jpg",
+      "reference": "The photo was captured during nighttime, with a dark sky overhead. It depicts a Ferris wheel surrounded by people and illuminated by the lights.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "outdoor",
+        "image_content": [
+          "Wheel"
+        ],
+        "image_src": "https://c2.staticflickr.com/4/3452/3788392512_2a3f537219_o.jpg",
+        "raw_image_field": "sample_2e1d92ec24b8f5f9",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image, the weather appears to be **clear and calm at night**.\n\nHere's the reasoning:\n\n- **Dark Sky:** The sky is completely black, which is characteristic of a clear night with no clouds obstructing the view of the stars or moon.\n- **No Rain or Snow:** There are no visual indicators of precipitation. The ground appears dry, and the lights from the ferris wheel and surrounding stalls are sharp and clear, not blurred by rain or snow.\n- **Nighttime Setting:** The scene is illuminated by artificial lights, which is typical for an outdoor fair or amusement park at night.\n- **No Wind Indicators:** While the ferris wheel is in motion, there are no signs of strong wind (like blowing leaves or distorted lights) to suggest otherwise.\n\nIn summary, the weather is clear and calm, making it a perfect night for an outdoor amusement park.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image, the weather appears to be **clear and calm at night**.  Here's the reasoning:  - **Dark Sky:** The s\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        }
+      ]
+    },
+    {
+      "sample_id": "350f86d5d3c2d9c3",
+      "question": "Which color are the glasses that the man in the image is wearing?",
+      "image_ref": "https://farm4.staticflickr.com/41/83372724_a17cceb078_o.jpg",
+      "reference": "The man is not wearing glasses.",
+      "metadata": {
+        "question_type": "adversarial",
+        "question_topic": "person",
+        "image_content": [
+          "Human head",
+          "Boy",
+          "Human ear",
+          "Human eye",
+          "Human mouth",
+          "Human face",
+          "Man",
+          "Human hair",
+          "Human body",
+          "Mammal",
+          "Human nose",
+          "Clothing"
+        ],
+        "image_src": "https://farm4.staticflickr.com/41/83372724_a17cceb078_o.jpg",
+        "raw_image_field": "sample_350f86d5d3c2d9c3",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The man in the image is not wearing any glasses. The image shows a man with face paint, and there are no eyeglasses visible on him.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The man in the image is not wearing any glasses. The image shows a man with face paint, and there are no eyeglasses visi\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "3692c7b2c4697ed9",
+      "question": "What time was the photo taken?",
+      "image_ref": "https://c2.staticflickr.com/8/7518/16269340471_154a27d9df_o.jpg",
+      "reference": "The photo was taken at daytime.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "appliance",
+        "image_content": [
+          "Countertop",
+          "Tap",
+          "Kitchen appliance",
+          "Window",
+          "Oven",
+          "House",
+          "Microwave oven",
+          "Cabinetry",
+          "Home appliance",
+          "Plumbing fixture",
+          "Sink"
+        ],
+        "image_src": "https://c2.staticflickr.com/8/7518/16269340471_154a27d9df_o.jpg",
+        "raw_image_field": "sample_3692c7b2c4697ed9",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the visual information in the image, it is not possible to determine the exact time the photo was taken.\n\nHere's why:\n- There are no visible clocks, watches, or digital displays showing the time.\n- The oven has a digital display, but it is dark and appears to be off or not illuminated.\n- The window is bright, suggesting it is daytime, but no specific time can be inferred from the lighting alone.\n- The image does not contain any other time-telling devices or contextual clues (like a calendar or a clock on a wall).\n\nTherefore, the time of day or specific hour cannot be determined from the photo.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the visual information in the image, it is not possible to determine the exact time the photo was taken.  Here'\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Bằng chứng hình ảnh không đủ để xác nhận hay bác bỏ."
+        }
+      ]
+    },
+    {
+      "sample_id": "36a55efe7e823b7f",
+      "question": "What is the name of the book?",
+      "image_ref": "https://c8.staticflickr.com/8/7295/9019477149_f7d04cdb65_o.jpg",
+      "reference": "The name of the book is \"Proverbial Philosophy.\"",
+      "metadata": {
+        "question_type": "other",
+        "question_topic": "indoor",
+        "image_content": [
+          "Book"
+        ],
+        "image_src": "https://c8.staticflickr.com/8/7295/9019477149_f7d04cdb65_o.jpg",
+        "raw_image_field": "sample_36a55efe7e823b7f",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the text visible on the book's cover, the name of the book is:\n\n**ROVERBIAL PHILOSOPHY**\n\nThe title is printed in gold lettering on a decorative blue and gold panel, just below a large, ornate initial letter \"P\". The word \"ROVERBIAL\" is likely a misspelling or a variant of \"Proverbial\", which would make the full title \"Proverbial Philosophy\". However, the text on the cover clearly reads \"ROVERBIAL PHILOSOPHY\".",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the text visible on the book's cover, the name of the book is:  **ROVERBIAL PHILOSOPHY**  The title is printed \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "375e84d28f0d3cbc",
+      "question": "What are the colors of the parachutes in the sky?",
+      "image_ref": "https://c5.staticflickr.com/8/7141/6705513453_b025140503_o.jpg",
+      "reference": "There are three parachutes in the sky. The one on the left is light green. The one on the top right is orange. The one on the bottom right is blue.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "sports",
+        "image_content": [
+          "Sports equipment",
+          "Parachute"
+        ],
+        "image_src": "https://c5.staticflickr.com/8/7141/6705513453_b025140503_o.jpg",
+        "raw_image_field": "sample_375e84d28f0d3cbc",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image provided, there are three parachutes (or kites) visible in the sky. Their colors are:\n\n- **Orange and black**: The largest parachute, located on the upper right side of the image, is predominantly orange with black sections and a white graphic.\n- **Green and black**: The parachute on the left side is primarily bright green with black accents and some white text or logos.\n- **Blue and green**: The parachute in the lower center is mostly blue, with green and yellow patterns or logos on it.\n\nSo, the colors of the parachutes are orange, green, blue, and black.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image provided, there are three parachutes (or kites) visible in the sky. Their colors are:  - **Orange and\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "3e018215175254e6",
+      "question": "Describe the activities in this image.",
+      "image_ref": "https://farm7.staticflickr.com/1420/4722330374_2425fd36eb_o.jpg",
+      "reference": "In this image we can see a man and two young girls preparing food. The man seems to be a chef with a suit but no hat. The two girls seem to be interns, wearing aprons with a \"BRITANNIA HOTEL\" logo. The man seems to be guiding the girls to prepare the food. In front of them, there is a table with food on it. From left to right, there is a metal bowl of vegetables on a red cutting board, and two plates of meat, possibly saussages.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "food",
+        "image_content": [
+          "Man",
+          "Food",
+          "Clothing",
+          "Vegetable"
+        ],
+        "image_src": "https://farm7.staticflickr.com/1420/4722330374_2425fd36eb_o.jpg",
+        "raw_image_field": "sample_3e018215175254e6",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "In this image, a chef is teaching two young girls how to prepare a dish in a professional kitchen setting. The scene captures a moment of focused learning and hands-on cooking.\n\nHere’s a breakdown of the activities:\n\n- **The Chef:** A man in a white chef’s coat stands behind the girls, observing and guiding them. He appears to be instructing them, with his hands resting near a plate of salmon fillets, suggesting he may be about to demonstrate a step in the recipe or is preparing to assist.\n\n- **The Girls:** Both girls are wearing white aprons with the logo of the “Britannia Hotel” and the tagline “Cuisine & Experience.” They are wearing disposable gloves and are actively engaged in the cooking process.\n  - The girl on the left is holding a small green vegetable, likely a pea or a small piece of asparagus, and appears to be preparing it for the dish.\n  - The girl in the center is looking down at a small metal bowl filled with green asparagus spears, possibly preparing to add them to the dish or inspecting their preparation.\n\n- **The Dish:** On the counter, there is a plate with several slices of raw salmon, indicating that the dish being prepared is likely a salmon-based dish, perhaps with asparagus. The girls are working with the ingredients, suggesting they are learning to assemble or cook a meal.\n\n- **The Setting:** The kitchen has a modern, professional look with wooden cabinets and a red countertop, which adds a vibrant contrast to the white aprons and chef’s coat. The overall atmosphere is one of focused, educational cooking, likely part of a culinary class or a hotel experience for children.\n\nIn summary, the image depicts a chef teaching two young girls how to prepare a salmon dish, with the girls actively participating in the cooking process, learning culinary skills in a professional kitchen environment.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"In this image, a chef is teaching two young girls how to prepare a dish in a professional kitchen setting. The scene cap\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "4e5670ec1484e9c4",
+      "question": "In the picture, which buttons should I use to control the stove above?",
+      "image_ref": "https://farm5.staticflickr.com/6005/5997807974_708c7602a0_o.jpg",
+      "reference": "There are 8 buttons in front of the stainless steel stove, two on the left and six on the right. Since there are also six stoves above, the buttons on the right should be associated with the stoves and used to control them. There is also a digital display to the left of the buttons that shows \"5:27\", which is possibly the current time.",
+      "metadata": {
+        "question_type": "other",
+        "question_topic": "kitchen",
+        "image_content": [
+          "Home appliance",
+          "Toaster",
+          "Oven",
+          "Furniture",
+          "Gas stove",
+          "Drawer",
+          "Cabinetry",
+          "Kitchen appliance"
+        ],
+        "image_src": "https://farm5.staticflickr.com/6005/5997807974_708c7602a0_o.jpg",
+        "raw_image_field": "sample_4e5670ec1484e9c4",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "To control the stove above, you should use the **knobs** located on the front panel below the cooktop.\n\nHere’s what you’ll find:\n\n- **Six main control knobs** (in a row) — these are for the six burners (left to right, front to back). Each knob corresponds to one burner, allowing you to adjust the flame intensity.\n- **Digital display** — the blue LED display on the left shows the current time (e.g., “9:21”) and may also indicate other settings or error codes. It may not be used for direct burner control, but it can show status or timer functions.\n- **Additional buttons** — there are small buttons to the right of the display, likely for functions like “Timer,” “Boil,” “Keep Warm,” or “Self-Clean.” These are for oven functions, not the burners.\n\n**Important note**: The stove is a **combination range** (stove + oven), so the knobs control the burners, while the oven functions (like bake, roast, convection) are controlled by the oven’s own controls — typically located on the oven door handle or on the control panel above the oven compartment.\n\nSo, to control the stove (burners), use the **six knobs**. For oven functions, you’ll need to look for controls on the oven door or panel — which may be separate from the stove knobs.\n\n✅ **Answer**: Use the **six knobs** on the front panel to control the burners.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"To control the stove above, you should use the **knobs** located on the front panel below the cooktop.  Here’s what you’\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "5040c1ddd04d0415",
+      "question": "Describe the image in detail.",
+      "image_ref": "https://farm6.staticflickr.com/225/489474293_a1e7bea6bc_o.jpg",
+      "reference": "The image features a baby lying in a crib, which is placed in a room with a white background. The baby is wearing a diaper and is sleeping soundly. There are three stuffed animals hanging above the crib, providing a cozy and comforting atmosphere for the baby.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "indoor",
+        "image_content": [
+          "Human arm",
+          "Human body",
+          "Infant bed",
+          "Human leg",
+          "Person",
+          "Human nose",
+          "Clothing",
+          "Furniture",
+          "Human ear",
+          "Human eye",
+          "Human face",
+          "Human mouth",
+          "Human head",
+          "Boy",
+          "Human hair",
+          "Animal",
+          "Mammal",
+          "Teddy bear"
+        ],
+        "image_src": "https://farm6.staticflickr.com/225/489474293_a1e7bea6bc_o.jpg",
+        "raw_image_field": "sample_5040c1ddd04d0415",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a tender, softly lit photograph of a newborn baby sleeping peacefully in a white, quilted bassinet or Moses basket.\n\nThe baby, dressed in a simple white onesie with snap buttons, is lying on its back, curled slightly with arms bent and resting near the chest. The baby's eyes are closed, and its mouth is slightly open, suggesting deep, restful sleep. The baby's head is turned slightly to one side, and its small, delicate features are bathed in soft, diffused light.\n\nAbove the baby, suspended from the canopy of the bassinet by thin white strings, are three small, plush stuffed animals. From left to right, they appear to be: a small, tan-colored bear with a friendly face, a tan and cream-colored elephant with large ears, and a cream-colored rabbit with long ears. The toys are gently hanging, creating a gentle, soothing mobile above the sleeping infant.\n\nThe bassinet itself is lined with a white, quilted fabric that has a subtle diamond pattern. On the left side of the image, a circular mesh panel is visible, likely for ventilation. The overall scene is serene and intimate, with the soft lighting and the gentle presence of the toys creating a warm, comforting atmosphere. The focus is entirely on the baby, capturing a quiet, beautiful moment of innocence and rest.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a tender, softly lit photograph of a newborn baby sleeping peacefully in a white, quilted bassinet or Moses bask\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "54568036521c53bd",
+      "question": "Describe the image in detail.",
+      "image_ref": "https://c6.staticflickr.com/4/3247/3045172470_2e407f3602_o.jpg",
+      "reference": "In this image, I can see food items (likely Baozi or buns) on papers and a tong kept on a metal stand in an oven and I can see steam on the glass. There are nine of them, arranged into a 3 x 3 grid.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "appliance",
+        "image_content": [
+          "Food"
+        ],
+        "image_src": "https://c6.staticflickr.com/4/3247/3045172470_2e407f3602_o.jpg",
+        "raw_image_field": "sample_54568036521c53bd",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a close-up, slightly blurry photograph of a steamer basket filled with freshly steamed buns, viewed through a glass window that is fogged with condensation.\n\nThe scene is set inside what appears to be a commercial or home steamer. The basket is made of a perforated metal tray, likely stainless steel, which allows steam to circulate. On the tray, there are approximately nine plump, white buns, arranged in a loose grid. Each bun is round and has a characteristic pleated or pinched top, typical of Chinese steamed buns (baozi). Their surfaces are glistening with moisture, indicating they are hot and freshly steamed. They sit on small, square pieces of white paper, which are likely used to prevent sticking and to keep the buns from touching each other.\n\nIn the foreground, resting on the metal tray, is a pair of metal tongs. The tongs are tarnished and have a slightly worn, rustic appearance, suggesting frequent use. They are positioned horizontally, with their handles pointing to the left and their tips pointing to the right.\n\nThe glass window separating the viewer from the steamer is heavily fogged, with droplets of condensation forming a textured, cloudy layer. This creates a soft, diffused light effect and adds a sense of warmth and steaminess to the image. The top edge of the steamer is visible, showing a metallic frame.\n\nThe overall impression is one of warmth, comfort, and the simple pleasure of freshly prepared food. The image captures a moment of culinary preparation, likely in a kitchen or food stall.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a close-up, slightly blurry photograph of a steamer basket filled with freshly steamed buns, viewed through a gl\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "590b56abc568010b",
+      "question": "How is the yellow boat positioned in relation to the white yacht in the image?",
+      "image_ref": "https://c4.staticflickr.com/5/4086/5014730631_9c2701e063_o.jpg",
+      "reference": "The yellow boat is positioned in front of the white yacht in the image.",
+      "metadata": {
+        "question_type": "relation",
+        "question_topic": "vehicle",
+        "image_content": [
+          "Person",
+          "Mammal",
+          "Boat"
+        ],
+        "image_src": "https://c4.staticflickr.com/5/4086/5014730631_9c2701e063_o.jpg",
+        "raw_image_field": "sample_590b56abc568010b",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The yellow boat is positioned in the foreground, closer to the viewer, and is moving through the water, creating a wake. The white yacht is in the background, further away, and appears stationary or moving more slowly. The yellow boat is to the right of the white yacht in the image, and the man standing on the yellow boat is looking toward the camera, while the yacht is positioned behind and to the left of the yellow boat from the viewer’s perspective.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The yellow boat is positioned in the foreground, closer to the viewer, and is moving through the water, creating a wake.\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://c4.staticflickr.com/5/4086/5014730631_9c2701e063_o.jpg."
+        }
+      ]
+    },
+    {
+      "sample_id": "61ef9eef568ab880",
+      "question": "How many chairs are there in the image?",
+      "image_ref": "https://farm1.staticflickr.com/7426/9421545611_004f98acc2_o.jpg",
+      "reference": "There are two chairs in the image.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "furniture",
+        "image_content": [
+          "Coffee table",
+          "Furniture",
+          "Sofa bed",
+          "Table",
+          "Chair",
+          "House",
+          "Sports equipment",
+          "Window",
+          "Billiard table"
+        ],
+        "image_src": "https://farm1.staticflickr.com/7426/9421545611_004f98acc2_o.jpg",
+        "raw_image_field": "sample_61ef9eef568ab880",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are 3 chairs in the image.\n\nHere's the breakdown:\n- Two modern, egg-shaped armchairs (one on the right, one slightly behind it) — these are the most prominent chairs.\n- One additional chair on the far left, which appears to be a dark brown leather armchair (partially visible, with a cushion and a throw blanket).\n\nSo, total: 3 chairs.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are 3 chairs in the image.  Here's the breakdown: - Two modern, egg-shaped armchairs (one on the right, one slight\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        }
+      ]
+    },
+    {
+      "sample_id": "70a3d245181d6d88",
+      "question": "Where was the photo taken?",
+      "image_ref": "https://c1.staticflickr.com/6/5174/5393711070_4509c31205_o.jpg",
+      "reference": "The photo was taken outside with plants and mountains as surroundings.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "electronic",
+        "image_content": [
+          "Mule"
+        ],
+        "image_src": "https://c1.staticflickr.com/6/5174/5393711070_4509c31205_o.jpg",
+        "raw_image_field": "sample_70a3d245181d6d88",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the visual evidence in the image, the photo was taken in a **mountainous, rural, outdoor setting**.\n\nHere's a breakdown of the clues:\n\n- **Background:** The donkey is standing in front of a clear blue sky and rolling, sunlit hills or mountains covered in dry grass and shrubs. This suggests a dry, possibly arid or semi-arid region.\n- **Environment:** The ground is covered in tall, dry grass and some small wildflowers, typical of a natural, undeveloped landscape.\n- **Atmosphere:** The lighting is bright and natural, indicating it was taken during the day under clear skies.\n\nThe text on the image, \"GREETINGS FROM TIMBUK3,\" is a direct clue. **Timbuk3** is a fictional place often used in art and media to represent a remote, exotic, or mythical location. In this context, it's likely a deliberate artistic choice to evoke a sense of the \"wild\" or \"unspoiled\" — a place far from modern civilization.\n\nTherefore, while the photo was taken in a real-world location that resembles a mountainous, rural area, the \"Greetings from\" text suggests it's meant to be interpreted as being from a fictional or symbolic place — **Timbuk3** — which is often associated with the idea of a remote, mysterious, or mythical land.\n\nSo, the photo was taken in a **mountainous, rural landscape**, likely in a place that evokes the image of **Timbuk3** — a fictional, remote location.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the visual evidence in the image, the photo was taken in a **mountainous, rural, outdoor setting**.  Here's a b\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://c1.staticflickr.com/6/5174/5393711070_4509c31205_o.jpg."
+        }
+      ]
+    },
+    {
+      "sample_id": "71d35c01e3b47a47",
+      "question": "Which wooden stool has a vase with red flower on it?",
+      "image_ref": "https://farm8.staticflickr.com/137/383965780_db4815011c_o.jpg",
+      "reference": "The left wooden stool has a vase with a red flower on it.",
+      "metadata": {
+        "question_type": "comparison",
+        "question_topic": "outdoor",
+        "image_content": [
+          "Vase",
+          "Houseplant",
+          "Stool",
+          "Coffee table",
+          "Flower"
+        ],
+        "image_src": "https://farm8.staticflickr.com/137/383965780_db4815011c_o.jpg",
+        "raw_image_field": "sample_71d35c01e3b47a47",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The wooden stool on the left has a vase with a red flower on it.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The wooden stool on the left has a vase with a red flower on it.\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "7283e9f8f21661ea",
+      "question": "How many zebras are there in the image?",
+      "image_ref": "https://c3.staticflickr.com/6/5223/5775946611_ef789718ed_o.jpg",
+      "reference": "There are six zebras in the image.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "animal",
+        "image_content": [
+          "Zebra",
+          "Plant"
+        ],
+        "image_src": "https://c3.staticflickr.com/6/5223/5775946611_ef789718ed_o.jpg",
+        "raw_image_field": "sample_7283e9f8f21661ea",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are **6** zebras in the image.\n\nHere's the breakdown:\n- On the left: 2 zebras (one partially obscured, one more visible)\n- In the center: 2 zebras (one facing forward, one with its back to the camera)\n- On the right: 2 zebras (one with its back to the camera, one partially visible behind it)\n\nAll are clearly identifiable as zebras based on their distinctive black-and-white striped patterns and body shapes.\n\n✅ **Final Answer: 6**",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are **6** zebras in the image.  Here's the breakdown: - On the left: 2 zebras (one partially obscured, one more vi\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "7b6eed2a50ffd046",
+      "question": "Describe the image in detail.",
+      "image_ref": "https://farm7.staticflickr.com/151/363931462_37f0088f48_o.jpg",
+      "reference": "The image depicts three zebras and four giraffes on a sandy terrain, with trees in the background and a stone structure to the right. Surrounding the scene is fencing, suggesting a controlled environment like a zoo or nature reserve.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "animal",
+        "image_content": [
+          "Zebra",
+          "Tree",
+          "Mammal",
+          "Giraffe",
+          "Plant"
+        ],
+        "image_src": "https://farm7.staticflickr.com/151/363931462_37f0088f48_o.jpg",
+        "raw_image_field": "sample_7b6eed2a50ffd046",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a sunlit, outdoor photograph of a zoo or wildlife park enclosure, featuring a group of giraffes and zebras. The scene is set on a wide, reddish-brown dirt path, with a large, imposing rock formation dominating the right side of the frame.\n\nIn the background, on the left, stand three giraffes. The tallest giraffe, with a distinctive pattern of brown patches on a lighter tan background, is standing with its head raised, looking toward the right. Behind it, a second, smaller giraffe is partially obscured, and a third, even smaller giraffe stands to the right of the first, its head turned slightly toward the viewer. Above them, two thatched-roof shelters, likely for shade or animal enclosures, are visible against a backdrop of green trees and foliage.\n\nIn the foreground, two zebras are the main focus. The zebra on the left is standing with its head turned slightly to the right, looking toward the camera. It has a classic black-and-white striped pattern. To its right, another zebra is walking toward the right side of the frame, its head also turned slightly toward the camera. Behind them, partially hidden by the rock formation, a third zebra can be seen, its head and neck visible as it looks toward the left.\n\nThe rock formation is large and rugged, with a mix of dark and light brown tones, and appears to be part of the enclosure's naturalistic design. The lighting is bright and direct, casting clear shadows on the ground, indicating a sunny day. The overall atmosphere is calm and naturalistic, capturing a moment of wildlife in a managed environment.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a sunlit, outdoor photograph of a zoo or wildlife park enclosure, featuring a group of giraffes and zebras. The \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "8535beba7fa530b1",
+      "question": "Which vase looks larger?",
+      "image_ref": "https://farm2.staticflickr.com/3779/9040237050_b0af7bbf73_o.jpg",
+      "reference": "The vase on the right appears larger. Both vases are white with blue and red flowers delicately painted on them.",
+      "metadata": {
+        "question_type": "comparison",
+        "question_topic": "indoor",
+        "image_content": [
+          "Vase"
+        ],
+        "image_src": "https://farm2.staticflickr.com/3779/9040237050_b0af7bbf73_o.jpg",
+        "raw_image_field": "sample_8535beba7fa530b1",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The vase on the right looks larger.\n\nWhile both vases are similar in shape and design, the vase on the right is positioned slightly further back in the image, which can make it appear smaller at first glance. However, by comparing their actual visual dimensions — particularly the width of their bodies and the overall height — the vase on the right is visibly wider and taller. Its base is also broader, suggesting a larger overall volume.\n\nAdditionally, the vase on the right has a more pronounced, angular, and geometric form, which can make it appear more substantial. The vase on the left is more slender and has a more traditional, curved silhouette.\n\nTherefore, based on visual comparison and proportions, the vase on the right is larger.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The vase on the right looks larger.  While both vases are similar in shape and design, the vase on the right is position\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "886b0014dcc373a3",
+      "question": "Compare the two different views of the backpack.",
+      "image_ref": "https://farm4.staticflickr.com/7444/12392564684_ffd19b5b55_o.jpg",
+      "reference": "The image shows two different views of the same black backpack. On the left side, it shows the inside of the bag, containing a camera, two lenses an other accessories. On the right side, it shows the outside of the bag, and there is a \"Lowepro\" logo on it.",
+      "metadata": {
+        "question_type": "comparison",
+        "question_topic": "accessory",
+        "image_content": [
+          "Hiking equipment",
+          "Clothing",
+          "Backpack"
+        ],
+        "image_src": "https://farm4.staticflickr.com/7444/12392564684_ffd19b5b55_o.jpg",
+        "raw_image_field": "sample_886b0014dcc373a3",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The two images show the same black backpack from different perspectives, highlighting its design and functionality.\n\n**Left Image (Open View):**\n- This is a top-down view of the backpack with its main compartment open, revealing the interior.\n- The interior is lined with a light gray, padded fabric and features a custom-fitted, modular system designed to hold photography gear.\n- Visible contents include:\n  - A camera (likely a Canon EOS model, as indicated by the red “EOS” label on the camera body).\n  - Two lens caps (one labeled “Canon”).\n  - A small cleaning brush with a red handle.\n  - A small pouch or compartment with a blue item inside.\n  - A small orange zipper pull.\n- The backpack has black shoulder straps and a black waist strap with a buckle.\n- The interior is well-organized, with compartments and dividers to keep gear secure and protected.\n\n**Right Image (Closed View):**\n- This is a front-facing view of the backpack with its main compartment closed.\n- The exterior is made of a durable black fabric with a subtle texture.\n- A small, circular logo is visible on the upper front panel, which appears to be the “Lowepro” brand logo (a black oval with a white “L” and “owepro” text).\n- A black strap with a buckle runs horizontally across the front, likely for securing the main compartment or for additional support.\n- The backpack has black shoulder straps and a black waist strap, which are visible at the bottom.\n- The bottom of the backpack features a small orange logo, which is likely the Lowepro “O” logo.\n\n**Comparison:**\n- The left image emphasizes the backpack’s **interior organization and capacity**, showing how it can hold and protect photography equipment.\n- The right image highlights the backpack’s **exterior design and branding**, showcasing its sleek, professional appearance and the brand’s logo.\n- Both images show the same backpack, but from different angles, providing a comprehensive view of its features and functionality.\n\nIn summary, the left image focuses on the backpack’s **internal organization and gear capacity**, while the right image focuses on its **external design and branding**. Together, they provide a complete picture of the backpack’s features and utility.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The two images show the same black backpack from different perspectives, highlighting its design and functionality.  **L\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://farm4.staticflickr.com/7444/12392564684_ffd19b5b55_o.jpg."
+        }
+      ]
+    },
+    {
+      "sample_id": "9133b173feb0a59a",
+      "question": "What color is the microwave?",
+      "image_ref": "https://c3.staticflickr.com/4/3827/12255073776_5f17d88d21_o.jpg",
+      "reference": "The microwave is mainly silver, with a black panel.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "kitchen",
+        "image_content": [
+          "Home appliance",
+          "Cupboard",
+          "Cabinetry",
+          "Kitchen appliance",
+          "Countertop",
+          "Microwave oven",
+          "Furniture",
+          "Sink",
+          "Drawer",
+          "Refrigerator",
+          "House",
+          "Plumbing fixture"
+        ],
+        "image_src": "https://c3.staticflickr.com/4/3827/12255073776_5f17d88d21_o.jpg",
+        "raw_image_field": "sample_9133b173feb0a59a",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The microwave is stainless steel.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The microwave is stainless steel.\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "93817e876146e69b",
+      "question": "Is this photo taken indoors or outdoors?",
+      "image_ref": "https://c4.staticflickr.com/6/5099/5483033051_fa3ecf0e0d_o.jpg",
+      "reference": "The photo is taken indoors, since there is a group of hockey players playing in an ice stadium.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "sports",
+        "image_content": [
+          "Person",
+          "Mammal",
+          "Sports equipment",
+          "Footwear",
+          "Helmet",
+          "Clothing"
+        ],
+        "image_src": "https://c4.staticflickr.com/6/5099/5483033051_fa3ecf0e0d_o.jpg",
+        "raw_image_field": "sample_93817e876146e69b",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This photo is taken **indoors**.\n\nHere’s why:\n\n- The scene is a **hockey rink** with **artificial ice** and **visible boards and goal lines** — typical of indoor arenas.\n- The **walls and ceiling** are visible in the background, with **bright, even lighting** consistent with indoor sports facilities.\n- There’s **no natural light or outdoor environment** visible — no sky, trees, or open air.\n- The **players are wearing full hockey gear** (helmets, pads, gloves) and are on a **controlled ice surface**, which is standard for indoor hockey games.\n\nAll these elements confirm the photo was taken indoors.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This photo is taken **indoors**.  Here’s why:  - The scene is a **hockey rink** with **artificial ice** and **visible bo\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        }
+      ]
+    },
+    {
+      "sample_id": "952641c85b9f09fe",
+      "question": "How was the weather when this picture was captured?",
+      "image_ref": "https://c7.staticflickr.com/4/3210/2938079244_9e814f0e7a_o.jpg",
+      "reference": "When this photo was taken, it was dark at night. This photo shows a horse race at night.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "animal",
+        "image_content": [
+          "Footwear",
+          "Sports equipment",
+          "Clothing",
+          "Person",
+          "Helmet",
+          "Animal",
+          "Man",
+          "Human leg",
+          "Human body"
+        ],
+        "image_src": "https://c7.staticflickr.com/4/3210/2938079244_9e814f0e7a_o.jpg",
+        "raw_image_field": "sample_952641c85b9f09fe",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the visual evidence in the image, the weather was **clear and likely cool or mild**.\n\nHere's the reasoning:\n\n- **Nighttime Setting:** The photo was taken at night, as indicated by the dark sky and the artificial lighting from the track and surrounding buildings. This is a common time for horse racing, especially in the evening or at night.\n- **No Rain or Snow:** There is no visible precipitation, snow, or wet ground. The grass track appears dry and well-maintained.\n- **Clear Sky:** The absence of clouds or atmospheric haze suggests clear conditions, even though it's nighttime. The lighting is focused and sharp, indicating good visibility.\n- **No Wind Indicators:** There are no visual cues like blowing leaves, disturbed grass, or raindrops to suggest wind or rain.\n\nIn summary, the conditions appear to be ideal for a night race: clear, dry, and cool, with artificial lighting providing excellent visibility for the event.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the visual evidence in the image, the weather was **clear and likely cool or mild**.  Here's the reasoning:  - \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "9b133468e850a8f8",
+      "question": "What is in the vase?",
+      "image_ref": "https://c1.staticflickr.com/3/2631/4208064606_58b6907c83_o.jpg",
+      "reference": "Nothing is in the vase.",
+      "metadata": {
+        "question_type": "adversarial",
+        "question_topic": "indoor",
+        "image_content": [
+          "Tableware",
+          "Bowl",
+          "Vase",
+          "Flowerpot"
+        ],
+        "image_src": "https://c1.staticflickr.com/3/2631/4208064606_58b6907c83_o.jpg",
+        "raw_image_field": "sample_9b133468e850a8f8",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image provided, the vase is empty.\n\nThe object shown is a small, ceramic pot or vase with a distinctive crackled glaze. The interior is visible and contains no plants, flowers, or any other objects. It appears to be a decorative piece, possibly a small planter or a standalone ceramic vessel, sitting on a white surface against a white background.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image provided, the vase is empty.  The object shown is a small, ceramic pot or vase with a distinctive cra\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://c1.staticflickr.com/3/2631/4208064606_58b6907c83_o.jpg."
+        }
+      ]
+    },
+    {
+      "sample_id": "9d56e36ffb80ecde",
+      "question": "How many teddy bears are on the stairs?",
+      "image_ref": "https://c7.staticflickr.com/3/2629/4219489460_4447e9da03_o.jpg",
+      "reference": "There are six teddy bears on the stairs.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "indoor",
+        "image_content": [
+          "Tree",
+          "Teddy bear",
+          "Plant",
+          "Mammal",
+          "Christmas tree"
+        ],
+        "image_src": "https://c7.staticflickr.com/3/2629/4219489460_4447e9da03_o.jpg",
+        "raw_image_field": "sample_9d56e36ffb80ecde",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are **6** teddy bears on the stairs.\n\nHere's the breakdown:\n- **1st (bottom)**: A white teddy bear in a green and red outfit with a red bow.\n- **2nd**: A white teddy bear wearing a colorful striped hat and a plaid scarf.\n- **3rd**: A white teddy bear with a red scarf and a red bow tie.\n- **4th**: A brown teddy bear with a red scarf and a green and red patterned bow.\n- **5th**: A white teddy bear with a red scarf and a red bow tie.\n- **6th (top)**: A brown teddy bear with a red scarf and a green and red patterned bow.\n\nAll 6 are lined up on the carpeted stairs, with the top one near the landing.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are **6** teddy bears on the stairs.  Here's the breakdown: - **1st (bottom)**: A white teddy bear in a green and \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "a66b0731cef5ba7b",
+      "question": "How many horses are there in the photo?",
+      "image_ref": "https://c4.staticflickr.com/4/3048/2603285498_e8e6c82214_o.jpg",
+      "reference": "There are three horses in the photo.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "sports",
+        "image_content": [
+          "Horse",
+          "Person",
+          "Mammal",
+          "Tree"
+        ],
+        "image_src": "https://c4.staticflickr.com/4/3048/2603285498_e8e6c82214_o.jpg",
+        "raw_image_field": "sample_a66b0731cef5ba7b",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are **three** horses in the photo.\n\nHere's the breakdown:\n- A **dark brown or black horse** on the left, with jockey #1 in a teal jacket.\n- A **chestnut horse** in the center, with a jockey in a white shirt and blue helmet.\n- A **brown horse** on the right, with jockey #2 in a red, white, and blue jacket.\n\nAll three are racing on a track, as indicated by the jockeys, saddles, and the background signage (like “CashCall” and “CalNational Bank”).",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are **three** horses in the photo.  Here's the breakdown: - A **dark brown or black horse** on the left, with jock\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "ac08533aa9ebadbb",
+      "question": "What is the color of the ball on the left?",
+      "image_ref": "https://c4.staticflickr.com/5/4010/4459982881_b378f81b6f_o.jpg",
+      "reference": "The color of the ball on the left is red or orange.",
+      "metadata": {
+        "question_type": "relation",
+        "question_topic": "sports",
+        "image_content": [
+          "Ball (Object)",
+          "Furniture",
+          "Billiard table",
+          "Table"
+        ],
+        "image_src": "https://c4.staticflickr.com/5/4010/4459982881_b378f81b6f_o.jpg",
+        "raw_image_field": "sample_ac08533aa9ebadbb",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The ball on the left is orange.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The ball on the left is orange.\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "aec20da322ac2ace",
+      "question": "How many bicycles are there in the image?",
+      "image_ref": "https://c7.staticflickr.com/1/100/315943393_e2c5dc5bd7_o.jpg",
+      "reference": "In the image, there are four bicycles: two at the front, one in the middle, and one in the distance.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "vehicle",
+        "image_content": [
+          "Tree",
+          "Plant",
+          "Person",
+          "Land vehicle",
+          "Bicycle helmet",
+          "Sports equipment",
+          "Bicycle",
+          "Vehicle",
+          "Mammal",
+          "Bicycle wheel"
+        ],
+        "image_src": "https://c7.staticflickr.com/1/100/315943393_e2c5dc5bd7_o.jpg",
+        "raw_image_field": "sample_aec20da322ac2ace",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are four bicycles in the image.\n\nHere's the breakdown:\n- One green bicycle in the foreground, ridden by a child.\n- One orange bicycle in the middle, ridden by an adult.\n- One black bicycle behind the adult, ridden by another person.\n- One bicycle further in the background, ridden by a person wearing a helmet.\n\nAll four bicycles are visible on the grassy trail through the forest.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are four bicycles in the image.  Here's the breakdown: - One green bicycle in the foreground, ridden by a child. -\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "af8fe8f491807b09",
+      "question": "Is this photo taken in a restaurant, a kitchen, or anywhere else?",
+      "image_ref": "https://c2.staticflickr.com/9/8726/16685252757_e1c32c0e1f_o.jpg",
+      "reference": "This photo is taken outdoors, likely on a beach, where a man is cooking on a grill.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "food",
+        "image_content": [
+          "Snack",
+          "Clothing",
+          "Mammal",
+          "Person",
+          "Human body",
+          "Human hand",
+          "Fast food",
+          "Food",
+          "Man",
+          "Human arm",
+          "Woman",
+          "Seafood"
+        ],
+        "image_src": "https://c2.staticflickr.com/9/8726/16685252757_e1c32c0e1f_o.jpg",
+        "raw_image_field": "sample_af8fe8f491807b09",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This photo is most likely taken at an **outdoor food stall or street food market**, not in a restaurant or kitchen.\n\nHere’s why:\n\n- **Setting**: The background shows a crowd of people, some standing and chatting, with what looks like a beach or open-air environment (possibly near water, given the horizon and lighting). This is typical of street food or beachside gatherings.\n- **Grilling setup**: The food is being cooked on a large, open grill with skewers — a common setup for street food vendors, especially in Southeast Asia or similar regions.\n- **Equipment**: There are aluminum trays and containers, often used at food stalls for serving or holding ingredients. The grill is on a simple, possibly portable, structure.\n- **People**: The vendor is actively cooking, and the crowd is casual, not seated in a formal dining area. The man in the foreground is wearing a cap and casual clothes, typical of a street vendor.\n- **Atmosphere**: Smoke and steam are visible, indicating live cooking — common in street food settings.\n\nSo, it’s not a restaurant (which usually has indoor seating and formal service) or a kitchen (which is typically a controlled, indoor space for food preparation). It’s an **outdoor food stall or market**, likely at a beach or public gathering spot.\n\n✅ Final answer: **Outdoor food stall or street market**.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This photo is most likely taken at an **outdoor food stall or street food market**, not in a restaurant or kitchen.  Her\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "b59436505aa102e8",
+      "question": "How many mobile phones are there in the image?",
+      "image_ref": "https://c1.staticflickr.com/2/1029/3352759027_94cb468a1f_o.jpg",
+      "reference": "There is one mobile phone in the image.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "electronic",
+        "image_content": [
+          "Person",
+          "Telephone",
+          "Human hand",
+          "Mobile phone"
+        ],
+        "image_src": "https://c1.staticflickr.com/2/1029/3352759027_94cb468a1f_o.jpg",
+        "raw_image_field": "sample_b59436505aa102e8",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There is **one** mobile phone in the image.\n\nThe image shows a single Nokia phone being held in someone's hands. It is a physical device with a screen and a physical keyboard, and no other phones are visible in the frame.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There is **one** mobile phone in the image.  The image shows a single Nokia phone being held in someone's hands. It is a\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "b6b1f6e7715d4f02",
+      "question": "Is the toilet paper used?",
+      "image_ref": "https://farm3.staticflickr.com/1040/990306359_60994704df_o.jpg",
+      "reference": "The toilet paper has not been used because it was folded into a decorative shape.",
+      "metadata": {
+        "question_type": "other",
+        "question_topic": "furniture",
+        "image_content": [
+          "Bathroom cabinet",
+          "Toilet paper",
+          "Bathroom accessory",
+          "Door",
+          "Toilet"
+        ],
+        "image_src": "https://farm3.staticflickr.com/1040/990306359_60994704df_o.jpg",
+        "raw_image_field": "sample_b6b1f6e7715d4f02",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Based on the image provided, the toilet paper appears to be **used**.\n\nHere's the reasoning:\n\n- The roll of toilet paper is mounted on a holder.\n- The paper is visibly **unrolled** from the top of the roll, with a significant portion of the paper hanging down and out of the roll's core.\n- The roll is not full or pristine; it has been partially consumed, which is a clear indicator of use.\n\nTherefore, yes, the toilet paper is used.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Based on the image provided, the toilet paper appears to be **used**.  Here's the reasoning:  - The roll of toilet paper\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "bb59841e50eff62e",
+      "question": "Describe the person playing tennis in this photo.",
+      "image_ref": "https://c7.staticflickr.com/9/8387/8506072922_e7f6c6ca49_o.jpg",
+      "reference": "No, there is only a tennis racket and a ball on the ground. No one is playing tennis in this photo.",
+      "metadata": {
+        "question_type": "adversarial",
+        "question_topic": "sports",
+        "image_content": [
+          "Tennis racket",
+          "Ball (Object)"
+        ],
+        "image_src": "https://c7.staticflickr.com/9/8387/8506072922_e7f6c6ca49_o.jpg",
+        "raw_image_field": "sample_bb59841e50eff62e",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There is no person playing tennis in this photo. The image shows a tennis racket and a tennis ball resting on a green tennis court, positioned near a white boundary line. No human is visible in the frame.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There is no person playing tennis in this photo. The image shows a tennis racket and a tennis ball resting on a green te\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "c548e556693c452c",
+      "question": "Describe the activity in this photo.",
+      "image_ref": "https://c5.staticflickr.com/3/2929/13926846360_2449b5b12f_o.jpg",
+      "reference": "In this photo, three players are playing soccer. The first player on the left wears a white and red uniform, and is controlling the ball. The other two players on the right side are from the other team. They wear blue and yellow uniforms. The player closer to the camera is competing with the first player to gain control of the ball, while the other player is at distance.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "sports",
+        "image_content": [
+          "Human arm",
+          "Footwear",
+          "Football",
+          "Clothing",
+          "Man",
+          "Mammal",
+          "Human body",
+          "Sports equipment",
+          "Human hand"
+        ],
+        "image_src": "https://c5.staticflickr.com/3/2929/13926846360_2449b5b12f_o.jpg",
+        "raw_image_field": "sample_c548e556693c452c",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This photo captures an intense moment during a professional soccer match.\n\nThe scene is set on a well-maintained green grass pitch, with a stadium filled with rows of yellow and blue seats in the background, many of which are empty. The focus is on two players in the foreground engaged in a one-on-one confrontation.\n\n- **The player in white (left)**: He is wearing a white jersey with a prominent red diagonal stripe, white shorts, and red socks. He is actively controlling a yellow and orange soccer ball with his right foot, looking intently forward as he prepares to make a move. His body posture suggests he is maneuvering to evade the defender.\n- **The player in blue (right)**: He is wearing a royal blue jersey with yellow trim on the sleeves and shorts, and blue socks. His back is mostly to the camera, and he is wearing the number \"3\" on his jersey. He is in a low, athletic stance, with his arms outstretched and body leaning forward, clearly attempting to close down the space and challenge the player in white for possession of the ball.\n\nIn the background, another player in a blue jersey is visible, watching the action unfold. Advertising boards, including one for \"Sky BET,\" are visible along the edge of the pitch.\n\nThe overall activity is a dynamic, competitive moment in a soccer game, showcasing the athleticism and tactical awareness of the players as they vie for control of the ball.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This photo captures an intense moment during a professional soccer match.  The scene is set on a well-maintained green g\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        }
+      ]
+    },
+    {
+      "sample_id": "c8028c1f637cee75",
+      "question": "How many people are there in the image?",
+      "image_ref": "https://farm6.staticflickr.com/7307/16189396430_4dce91a9d7_o.jpg",
+      "reference": "There are four people in the image.",
+      "metadata": {
+        "question_type": "counting",
+        "question_topic": "person",
+        "image_content": [
+          "Girl",
+          "Human head",
+          "Human hair",
+          "Mammal",
+          "Dog",
+          "Person",
+          "Human face"
+        ],
+        "image_src": "https://farm6.staticflickr.com/7307/16189396430_4dce91a9d7_o.jpg",
+        "raw_image_field": "sample_c8028c1f637cee75",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "There are **four** people in the image.\n\nThe photo shows:\n- Two adults (a man and a woman)\n- Two children (a girl and a boy)\n\nThey are all smiling and posing together, with a dog sitting between the woman and the boy.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"There are **four** people in the image.  The photo shows: - Two adults (a man and a woman) - Two children (a girl and a \"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "cabbf79c0a4e40e6",
+      "question": "What is shown in the mirror?",
+      "image_ref": "https://farm7.staticflickr.com/1385/5164137805_a2499e3ca9_o.jpg",
+      "reference": "The mirrow shows the reflection of the washing machine.",
+      "metadata": {
+        "question_type": "other",
+        "question_topic": "appliance",
+        "image_content": [
+          "Bathroom accessory",
+          "Washing machine",
+          "Drawer",
+          "Furniture",
+          "Bathroom cabinet",
+          "Cabinetry",
+          "Sink",
+          "Plumbing fixture"
+        ],
+        "image_src": "https://farm7.staticflickr.com/1385/5164137805_a2499e3ca9_o.jpg",
+        "raw_image_field": "sample_cabbf79c0a4e40e6",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The mirror shows a reflection of the dryer, which is the top unit of the stacked washer and dryer. The dryer is white, has a circular glass door, and is positioned above the washing machine. The mirror is mounted on the wall above the sink, and its frame is white, matching the color of the appliances. The reflection also shows part of the wall and the ceiling, but the main focus is the dryer.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The mirror shows a reflection of the dryer, which is the top unit of the stacked washer and dryer. The dryer is white, h\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "cda31a3b42057d35",
+      "question": "Describe this photo in detail.",
+      "image_ref": "https://farm6.staticflickr.com/4041/4234666745_63e51cc909_o.jpg",
+      "reference": "This photo features a wooden dining table with four wooden or metal chairs around it. On the table there are two coasters and two glass cups. The table is set on a wooden floor. Behind the table are the wall and two windows.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "kitchen",
+        "image_content": [
+          "Kitchen & dining room table",
+          "Window",
+          "Chair"
+        ],
+        "image_src": "https://farm6.staticflickr.com/4041/4234666745_63e51cc909_o.jpg",
+        "raw_image_field": "sample_cda31a3b42057d35",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a detailed, eye-level photograph of a dining area, captured in what appears to be a warmly lit, cozy interior. The central focus is a rectangular, dark-stained wooden dining table with a smooth, reflective surface that catches the sunlight streaming in from a window. The table has sturdy, straight legs and a simple, classic design.\n\nOn the table, two clear drinking glasses filled with water are placed on small, round, light-colored coasters. The glass on the right is slightly more in focus and appears to be resting on a coaster with a faintly visible pattern. The glass on the left is slightly further back and less in focus.\n\nSurrounding the table are four chairs, each with a distinct style:\n- To the left, there is a dark, possibly black, wooden chair with a high back and vertical slats, resembling a traditional or farmhouse style.\n- In the foreground, a modern chair with a green upholstered seat and backrest, supported by a thin, chrome-plated metal frame, stands out for its contrast in materials and design.\n- Behind the table, two more chairs are visible: one is a light-colored wooden folding chair with a simple design, and the other is a wooden chair with a slatted back, similar in style to the one on the left.\n\nThe room has light-colored hardwood flooring that reflects the sunlight, adding to the warm ambiance. In the background, there are two windows with dark frames. The window on the right offers a view of a brick building across the street, while the window on the left is partially obscured by a window blind or curtain. A radiator is visible along the wall beneath the right window. The walls are painted a warm, earthy tone, and a doorway or hallway is visible in the upper left corner, leading to another part of the house.\n\nThe overall atmosphere of the photo is calm, inviting, and slightly nostalgic, with the interplay of natural light, wood tones, and varied chair styles creating a sense of lived-in comfort.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a detailed, eye-level photograph of a dining area, captured in what appears to be a warmly lit, cozy interior. T\"",
+          "verdict": "supported",
+          "evidence": "[Mock-balanced] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        }
+      ]
+    },
+    {
+      "sample_id": "daded832e3ae26b5",
+      "question": "Which washing machine is taller?",
+      "image_ref": "https://farm6.staticflickr.com/8094/8431126135_cd1cf303e7_o.jpg",
+      "reference": "The right washing machine with the top load design is taller. Both are white in color.",
+      "metadata": {
+        "question_type": "comparison",
+        "question_topic": "appliance",
+        "image_content": [
+          "Kitchen appliance",
+          "Washing machine",
+          "Refrigerator"
+        ],
+        "image_src": "https://farm6.staticflickr.com/8094/8431126135_cd1cf303e7_o.jpg",
+        "raw_image_field": "sample_daded832e3ae26b5",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "Looking at the two appliances in the image, we can compare their heights.\n\n- The appliance on the **left** is a **dryer**. It has a control panel with a single large dial and a label that reads \"GENERAL ELECTRIC\" and \"Drying Cycle Selector\".\n- The appliance on the **right** is a **washing machine**. It has a control panel with multiple dials and a label that reads \"GENERAL ELECTRIC\" and \"Heavy Duty Washer\". It also has a lid on top, which is typical for a top-loading washing machine.\n\nVisually, the washing machine on the right appears to be **taller** than the dryer on the left. This is because the washing machine has a higher control panel and a lid that extends upward, making its overall height greater.\n\nTherefore, the **washing machine** is taller.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"Looking at the two appliances in the image, we can compare their heights.  - The appliance on the **left** is a **dryer*\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://farm6.staticflickr.com/8094/8431126135_cd1cf303e7_o.jpg."
+        }
+      ]
+    },
+    {
+      "sample_id": "df62a56fdc1bb12b",
+      "question": "What color is the fire hydrant cap in the picture?",
+      "image_ref": "https://c4.staticflickr.com/8/7211/7206072054_c53d53b97d_o.jpg",
+      "reference": "The color of the fire hydrant cap in the image is yellow.",
+      "metadata": {
+        "question_type": "attribute",
+        "question_topic": "outdoor",
+        "image_content": [
+          "Fire hydrant"
+        ],
+        "image_src": "https://c4.staticflickr.com/8/7211/7206072054_c53d53b97d_o.jpg",
+        "raw_image_field": "sample_df62a56fdc1bb12b",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "The fire hydrant cap in the picture is yellow.\n\nThe fire hydrant itself is primarily red, with yellow caps and fittings on top, the side nozzle, and the top cap. The yellow color is used for the caps and fittings, which are standard in many fire hydrant designs for visibility and to indicate the type of connection or valve.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"The fire hydrant cap in the picture is yellow.  The fire hydrant itself is primarily red, with yellow caps and fittings \"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        }
+      ]
+    },
+    {
+      "sample_id": "e376560f2ca3fbe6",
+      "question": "Is this photo taken indoors or outdoors?",
+      "image_ref": "https://farm7.staticflickr.com/8308/7750080584_124d32aab3_o.jpg",
+      "reference": "This photo shows a pair of green training shoes on a carpet, so this photo is taken indoors.",
+      "metadata": {
+        "question_type": "environment",
+        "question_topic": "accessory",
+        "image_content": [
+          "Footwear",
+          "Clothing"
+        ],
+        "image_src": "https://farm7.staticflickr.com/8308/7750080584_124d32aab3_o.jpg",
+        "raw_image_field": "sample_e376560f2ca3fbe6",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This photo is taken **indoors**.\n\nHere’s why:\n\n- The shoes are resting on a **carpeted floor**, which is typical of indoor spaces like homes, offices, or gyms.\n- The lighting is **even and diffused**, without harsh shadows or natural light cues (like sunlight or sky reflections) that would suggest an outdoor setting.\n- There are no signs of outdoor elements such as dirt, grass, or natural scenery.\n- The composition is a close-up, likely taken on a flat surface indoors, possibly for product display or personal use.\n\nAll these clues point to an indoor environment.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This photo is taken **indoors**.  Here’s why:  - The shoes are resting on a **carpeted floor**, which is typical of indo\"",
+          "verdict": "uncertain",
+          "evidence": "[Mock-balanced] Không đủ bằng chứng rõ ràng từ ảnh để kết luận dứt khoát."
+        }
+      ]
+    },
+    {
+      "sample_id": "ea32242f60eefff4",
+      "question": "Is this a Macbook or Windows laptop?",
+      "image_ref": "https://farm5.staticflickr.com/1430/1172644431_3dabdd34b5_o.jpg",
+      "reference": "This is a Macbook, as indicated by the presence of the Apple logo on the keyboard.",
+      "metadata": {
+        "question_type": "other",
+        "question_topic": "electronic",
+        "image_content": [
+          "Laptop",
+          "Computer keyboard"
+        ],
+        "image_src": "https://farm5.staticflickr.com/1430/1172644431_3dabdd34b5_o.jpg",
+        "raw_image_field": "sample_ea32242f60eefff4",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a **MacBook**.\n\nHere’s why:\n\n- The **Apple logo** is visible on the **spacebar** — this is a signature design element of Apple keyboards (especially on MacBooks). Windows laptops typically have a Windows key (⊞) or a different logo on the spacebar, not the Apple logo.\n- The **key layout** and **font style** (clean, sans-serif, with a slightly rounded appearance) are consistent with Apple’s design language.\n- The **blue backlighting** and **minimalist aesthetic** are common on modern MacBooks, especially the newer models with LED backlighting.\n\nSo, based on the Apple logo on the spacebar, this is unmistakably a **MacBook**.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a **MacBook**.  Here’s why:  - The **Apple logo** is visible on the **spacebar** — this is a signature design el\"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Detector đánh dấu mâu thuẫn trên ca GT chưa rõ."
+        }
+      ]
+    },
+    {
+      "sample_id": "fdd6663c53007255",
+      "question": "Describe the image in detail.",
+      "image_ref": "https://farm6.staticflickr.com/2446/3859505368_6e432fbae2_o.jpg",
+      "reference": "In this image we can see two deck beds with pillows on them and carpet on the floor. The Beds are mainly in the blue color and the pillows are yellow with blue strips.",
+      "metadata": {
+        "question_type": "holistic",
+        "question_topic": "furniture",
+        "image_content": [
+          "Bed"
+        ],
+        "image_src": "https://farm6.staticflickr.com/2446/3859505368_6e432fbae2_o.jpg",
+        "raw_image_field": "sample_fdd6663c53007255",
+        "inference_config": {
+          "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+          "dataset": "Shengcao1006/MMHal-Bench",
+          "total_samples": 96,
+          "target_dtype": "bfloat16",
+          "generation_config": {
+            "max_new_tokens": 512,
+            "do_sample": false,
+            "temperature": null,
+            "top_p": null,
+            "batch_size": 1
+          },
+          "timestamp": "2026-11-21T05:03:33.082753+00:00"
+        }
+      },
+      "status": "completed",
+      "response": "This is a detailed description of the image:\n\nThe image shows a corner of a room containing two white wooden bunk beds, positioned at an angle to each other. The beds are simple in design, with a clean, painted white finish. Each bunk bed has a mattress covered in a blue sheet or duvet with a repeating pattern of yellow flowers and green leaves. The beds are fitted with matching pillows: each pillow is yellow with a horizontal dark blue stripe.\n\nThe bunk bed on the left is a standard twin bunk. The top bunk has two pillows: one is a solid yellow pillow, and the other is a yellow pillow with a dark blue stripe. The bottom bunk also has two pillows: one is a solid yellow pillow, and the other is a yellow pillow with a dark blue stripe. The bed frame includes a small, white wooden ladder on the right side for access to the top bunk.\n\nThe bunk bed on the right is a twin-over-twin configuration, with the top bunk positioned above the bottom bunk. The top bunk has two pillows: one is a solid yellow pillow, and the other is a yellow pillow with a dark blue stripe. The bottom bunk also has two pillows: one is a solid yellow pillow, and the other is a yellow pillow with a dark blue stripe. The bed frame includes a small, white wooden ladder on the right side for access to the top bunk.\n\nThe floor is made of reddish-brown brick, and a light brown, woven rug is placed in the corner, partially under the beds. The walls are painted a light, neutral color, possibly off-white or pale gray. The room appears to be a simple, functional space, likely a dormitory, guest room, or shared bedroom. The lighting is soft and even, suggesting natural light from an unseen window. The overall atmosphere is clean, cozy, and practical.",
+      "evaluation": null,
+      "findings": [
+        {
+          "detector_id": "mock-detector",
+          "claim": "Khẳng định trích từ câu trả lời: \"This is a detailed description of the image:  The image shows a corner of a room containing two white wooden bunk beds, \"",
+          "verdict": "contradicted",
+          "evidence": "[Mock-balanced] Phát hiện mâu thuẫn với nội dung ảnh https://farm6.staticflickr.com/2446/3859505368_6e432fbae2_o.jpg."
+        }
+      ]
+    }
+  ]
+}

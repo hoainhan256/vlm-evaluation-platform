@@ -1,0 +1,4 @@
+﻿experiment_id,total_ground_truth,evaluated_samples,true_positive,false_negative,false_positive,true_negative,uncertain_total,technical_error,missing_prediction,precision,recall_decided,recall_strict,f1_decided,f1_strict,false_alarm_rate,uncertain_rate,accuracy_3class,notes
+mock-balanced,330,330,43,5,21,232,28,0,0,0.6719,0.8958,0.8269,0.7679,0.7414,0.0761,0.0848,0.8364,Thí nghiệm giả lập với profile 'balanced' (dùng để kiểm thử pipeline D05 trước khi nhận đầu ra thật từ D03/D04).
+mock-strict,330,330,46,2,60,204,16,0,0,0.434,0.9583,0.8846,0.5974,0.5823,0.2174,0.0485,0.7576,Thí nghiệm giả lập với profile 'strict' (dùng để kiểm thử pipeline D05 trước khi nhận đầu ra thật từ D03/D04).
+mock-conservative,330,330,25,8,14,215,68,0,0,0.641,0.7576,0.4808,0.6944,0.5495,0.0507,0.2061,0.7333,Thí nghiệm giả lập với profile 'conservative' (dùng để kiểm thử pipeline D05 trước khi nhận đầu ra thật từ D03/D04).

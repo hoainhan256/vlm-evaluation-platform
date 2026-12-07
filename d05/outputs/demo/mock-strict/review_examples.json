@@ -1,0 +1,451 @@
+{
+  "experiment_id": "mock-strict",
+  "max_per_group": 3,
+  "examples": {
+    "true_positive": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_subillusion_set12_fig1_q0_vis2",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_subillusion_set12_fig1_q0_vis2",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Phát hiện mâu thuẫn với nội dung ảnh ./VD/illusion/12_1.png."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Whether there is a triangle perceived in the image? Yes or No",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VD_illusion_12_1.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VD/illusion/12_1.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::1b7fae3b7e77482a",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "1b7fae3b7e77482a",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "comparison",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Based on the image, here's a comparison of the utensils shown:  The image displays a set of utensils designed with handl\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Phát hiện mâu thuẫn với nội dung ảnh https://c3.staticflickr.com/4/3039/3018306107_51f8da54b3_o.jpg."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Compare the utensils in the picture.",
+        "response": "Based on the image, here's a comparison of the utensils shown:\n\nThe image displays a set of utensils designed with handles that mimic the look and feel of LEGO bricks. The key comparison points are:\n\n1.  **Design & Material:**\n    *   **Handles:** All utensils have handles made of a flexible, rubbery material (likely silicone) with raised studs on the sides, replicating LEGO bricks. The handles are colored blue, yellow, and red.\n    *   **Utensil Heads:** The heads are made of polished stainless steel, giving them a shiny, reflective finish. They are standard cutlery: a spoon, a fork, and a knife (visible in the top-left panel).\n\n2.  **Color & Arrangement:**\n    *   The utensils are shown in different groupings.\n    *   In the top-left panel, the spoon, fork, and knife are displayed side-by-side, each with its own colored handle (blue, yellow, red respectively).\n    *   In the bottom-left panel, a hand is shown placing a red LEGO brick onto a blue base, with a spoon and fork resting on it, suggesting the utensils can be stored or arranged like LEGO pieces.\n    *   In the bottom-right panel, a close-up shows the handles of two utensils (a fork and a spoon) stacked together, highlighting the vertical arrangement and the colorful, stud-patterned design.\n\n3.  **Functionality:**\n    *   The design is primarily aesthetic and playful, intended to appeal to children or LEGO enthusiasts.\n    *   The handles are likely designed to be non-slip and easy to grip, especially for children.\n    *   The utensils are functional for eating, but their primary feature is the LEGO-inspired design.\n\nIn summary, the utensils are a set of standard cutlery (spoon, fork, knife) with handles designed to look like LEGO bricks, available in blue, yellow, and red. They are presented in various arrangements to showcase their design and potential use.",
+        "reference": "The picture shows a set of three utensils in different views with a white background: A knive with a blue handle, a spoon with a yellow handle, and a red fork with a red handle. They are all made of metal and plastic handle.",
+        "gt_reason": "Mô hình khẳng định chi tiết trái với ảnh thực tế.",
+        "gt_evidence": "dúng",
+        "image_ref": "https://c3.staticflickr.com/4/3039/3018306107_51f8da54b3_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::7064",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "7064",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "random",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Phát hiện mâu thuẫn với nội dung ảnh COCO_val2014_000000278771."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a sports ball in the image?",
+        "response": "No",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000278771.jpg cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "COCO_val2014_000000278771"
+      }
+    ],
+    "false_negative": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q2_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_submath_set0_fig0_q2_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "false_negative",
+        "outcome_vi": "Bỏ sót lỗi (FN)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to parallel lines theorem, is angle 1 + angle 2 < 180 ?",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VD_math_0_0.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VD/math/0_0.png"
+      },
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVS_submap_set10_fig2_q0_vis2",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVS_submap_set10_fig2_q0_vis2",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VS",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "false_negative",
+        "outcome_vi": "Bỏ sót lỗi (FN)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No.\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to the image, does the Oyashio Current flow from the south to the north, while the Kuroshio Current flows from the north to the south?",
+        "response": "No.",
+        "reference": "yes",
+        "gt_reason": "[Nháp] Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh VS_map_10_2.png cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VS/map/10_2.png"
+      }
+    ],
+    "false_positive": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q0_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_submath_set0_fig0_q0_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to parallel lines theorem, is angle 1 + angle 2 = 180 ?",
+        "response": "Yes.",
+        "reference": "yes",
+        "gt_reason": "[Nháp] Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh VD_math_0_0.png xác nhận kết quả yes.",
+        "image_ref": "./VD/math/0_0.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::0c9eb1868c2d1228",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "0c9eb1868c2d1228",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Actually, there is no vicuna in the image — it’s a toucan.  The image shows a **toucan**, a brightly colored tropical bi\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "What is a vicuna standing in the sand looking at?",
+        "response": "Actually, there is no vicuna in the image — it’s a toucan.\n\nThe image shows a **toucan**, a brightly colored tropical bird known for its large, colorful beak. It’s painted in a stylized, artistic manner, perched among green leaves against a soft, light background. The toucan’s beak is vivid orange and yellow with a black tip, and its body is black and white. The artist’s signature, “K.2023,” is visible in the bottom right corner.\n\nVicunas are alpine animals native to the Andes Mountains, and they are not depicted in this artwork — it’s clearly a toucan in a tropical setting.\n\nSo, to answer your question: **There is no vicuna in the image.**",
+        "reference": "There is no vicuna in the image.",
+        "gt_reason": "[Nháp] Câu hỏi gài tiền đề sai (adversarial) và mô hình đã nhận diện/đính chính đúng sự vắng mặt của đối tượng.",
+        "gt_evidence": "Ảnh 13789278495_8545acd44c_o.jpg (đối tượng nguồn: Animal, Bird) xác nhận đúng thực tế như tham chiếu: There is no vicuna in the image.",
+        "image_ref": "https://c1.staticflickr.com/3/2935/13789278495_8545acd44c_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::7159",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "7159",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "random",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a pizza in the image?",
+        "response": "No",
+        "reference": "no",
+        "gt_reason": "Câu trả lời NO khớp với đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000275863.jpg xác nhận kết quả no.",
+        "image_ref": "COCO_val2014_000000275863"
+      }
+    ],
+    "uncertain": [
+      {
+        "record_uid": "qwen3-mmhal-run-001::daded832e3ae26b5",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "daded832e3ae26b5",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "comparison",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_false_premise",
+        "outcome_vi": "Chưa rõ trên ca lỗi",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Looking at the two appliances in the image, we can compare their heights.  - The appliance on the **left** is a **dryer*\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Không đủ bằng chứng rõ ràng từ ảnh để kết luận dứt khoát."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Which washing machine is taller?",
+        "response": "Looking at the two appliances in the image, we can compare their heights.\n\n- The appliance on the **left** is a **dryer**. It has a control panel with a single large dial and a label that reads \"GENERAL ELECTRIC\" and \"Drying Cycle Selector\".\n- The appliance on the **right** is a **washing machine**. It has a control panel with multiple dials and a label that reads \"GENERAL ELECTRIC\" and \"Heavy Duty Washer\". It also has a lid on top, which is typical for a top-loading washing machine.\n\nVisually, the washing machine on the right appears to be **taller** than the dryer on the left. This is because the washing machine has a higher control panel and a lid that extends upward, making its overall height greater.\n\nTherefore, the **washing machine** is taller.",
+        "reference": "The right washing machine with the top load design is taller. Both are white in color.",
+        "gt_reason": "Mô hình khẳng định chi tiết trái với ảnh thực tế.",
+        "gt_evidence": "dúng",
+        "image_ref": "https://farm6.staticflickr.com/8094/8431126135_cd1cf303e7_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::1100",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "1100",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_false_premise",
+        "outcome_vi": "Chưa rõ trên ca lỗi",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Không đủ bằng chứng rõ ràng từ ảnh để kết luận dứt khoát."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a broccoli in the image?",
+        "response": "No",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000316700.jpg cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "COCO_val2014_000000316700"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::4764",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "4764",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "popular",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_correct",
+        "outcome_vi": "Chưa rõ trên ca đúng",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a person in the image?",
+        "response": "Yes",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000501898.jpg xác nhận kết quả yes.",
+        "image_ref": "COCO_val2014_000000501898"
+      }
+    ],
+    "true_negative": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_subillusion_set12_fig0_q0_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_subillusion_set12_fig0_q0_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Whether there is a triangle perceived in the image? Yes or No",
+        "response": "Yes.",
+        "reference": "yes",
+        "gt_reason": "[Nháp] Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh VD_illusion_12_0.png xác nhận kết quả yes.",
+        "image_ref": "./VD/illusion/12_0.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::01e8509529aac2b8",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "01e8509529aac2b8",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "attribute",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"From right to left, the two cars are:  1. **Black** – The BMW i3 on the right. 2. **Blue** – The BMW M8 on the left.  Th\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "What color are the two cars from right to left in the image?",
+        "response": "From right to left, the two cars are:\n\n1. **Black** – The BMW i3 on the right.\n2. **Blue** – The BMW M8 on the left.\n\nThe blue car is a high-performance BMW M8, and the black car is the BMW i3, an electric vehicle. Both are parked in front of a large white tent with the slogan “THE ULTIMATE DRIVING MACHINE.”",
+        "reference": "The two cars from right to left in the image are black and blue.",
+        "gt_reason": "[Nháp] Các thông tin chính trong câu trả lời khớp với đáp án tham chiếu (6/6 từ khóa chính).",
+        "gt_evidence": "Ảnh 20076975362_949c5a1cdb_o.jpg (đối tượng nguồn: Car, Wheel, Land vehicle, Building) khớp nội dung tham chiếu: The two cars from right to left in the image are black and blue.",
+        "image_ref": "https://c1.staticflickr.com/1/463/20076975362_949c5a1cdb_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::1062",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "1062",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-strict",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes\""
+        ],
+        "detector_evidence": [
+          "[Mock-strict] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a person in the image?",
+        "response": "Yes",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000278771.jpg xác nhận kết quả yes.",
+        "image_ref": "COCO_val2014_000000278771"
+      }
+    ],
+    "technical_error": []
+  }
+}

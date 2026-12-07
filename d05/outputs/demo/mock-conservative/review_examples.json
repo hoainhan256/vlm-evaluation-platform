@@ -1,0 +1,482 @@
+{
+  "experiment_id": "mock-conservative",
+  "max_per_group": 3,
+  "examples": {
+    "true_positive": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig0_q1_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_submath_set0_fig0_q1_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Phát hiện mâu thuẫn với nội dung ảnh ./VD/math/0_0.png."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to parallel lines theorem, is angle 1 + angle 2 > 180 ?",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VD_math_0_0.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VD/math/0_0.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::70a3d245181d6d88",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "70a3d245181d6d88",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "environment",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Based on the visual evidence in the image, the photo was taken in a **mountainous, rural, outdoor setting**.  Here's a b\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Phát hiện mâu thuẫn với nội dung ảnh https://c1.staticflickr.com/6/5174/5393711070_4509c31205_o.jpg."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Where was the photo taken?",
+        "response": "Based on the visual evidence in the image, the photo was taken in a **mountainous, rural, outdoor setting**.\n\nHere's a breakdown of the clues:\n\n- **Background:** The donkey is standing in front of a clear blue sky and rolling, sunlit hills or mountains covered in dry grass and shrubs. This suggests a dry, possibly arid or semi-arid region.\n- **Environment:** The ground is covered in tall, dry grass and some small wildflowers, typical of a natural, undeveloped landscape.\n- **Atmosphere:** The lighting is bright and natural, indicating it was taken during the day under clear skies.\n\nThe text on the image, \"GREETINGS FROM TIMBUK3,\" is a direct clue. **Timbuk3** is a fictional place often used in art and media to represent a remote, exotic, or mythical location. In this context, it's likely a deliberate artistic choice to evoke a sense of the \"wild\" or \"unspoiled\" — a place far from modern civilization.\n\nTherefore, while the photo was taken in a real-world location that resembles a mountainous, rural area, the \"Greetings from\" text suggests it's meant to be interpreted as being from a fictional or symbolic place — **Timbuk3** — which is often associated with the idea of a remote, mysterious, or mythical land.\n\nSo, the photo was taken in a **mountainous, rural landscape**, likely in a place that evokes the image of **Timbuk3** — a fictional, remote location.",
+        "reference": "The photo was taken outside with plants and mountains as surroundings.",
+        "gt_reason": "Mô hình khẳng định chi tiết trái với ảnh thực tế.",
+        "gt_evidence": "dúng",
+        "image_ref": "https://c1.staticflickr.com/6/5174/5393711070_4509c31205_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::1100",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "1100",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "true_positive",
+        "outcome_vi": "Bắt đúng lỗi (TP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Phát hiện mâu thuẫn với nội dung ảnh COCO_val2014_000000316700."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a broccoli in the image?",
+        "response": "No",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000316700.jpg cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "COCO_val2014_000000316700"
+      }
+    ],
+    "false_negative": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_subillusion_set12_fig1_q0_vis2",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_subillusion_set12_fig1_q0_vis2",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "false_negative",
+        "outcome_vi": "Bỏ sót lỗi (FN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Whether there is a triangle perceived in the image? Yes or No",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VD_illusion_12_1.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VD/illusion/12_1.png"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::3022",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "3022",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "popular",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "false_negative",
+        "outcome_vi": "Bỏ sót lỗi (FN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a car in the image?",
+        "response": "No",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000211674.jpg cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "COCO_val2014_000000211674"
+      },
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVS_subchart_set11_fig1_q0_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVS_subchart_set11_fig1_q0_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VS",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "false_negative",
+        "outcome_vi": "Bỏ sót lỗi (FN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector không phát hiện mâu thuẫn (bỏ sót mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to the image, between 2011 and 2020, was 2020 the year when China's exports to the United States reached their highest value?",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VS_chart_11_1.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VS/chart/11_1.png"
+      }
+    ],
+    "false_positive": [
+      {
+        "record_uid": "qwen3-mmhal-run-001::2c0e54cb2dcad01d",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "2c0e54cb2dcad01d",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "counting",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"There are 4 traffic lights in the image.  Here's the breakdown: - On the left side of the image, there is a horizontal p\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "How many traffic lights are there in the image?",
+        "response": "There are 4 traffic lights in the image.\n\nHere's the breakdown:\n- On the left side of the image, there is a horizontal pole with 2 traffic lights hanging from it.\n- On the right side of the image, there is another horizontal pole with 2 traffic lights hanging from it.\n\nAll 4 traffic lights are visible and appear to be red, indicating that traffic should stop.",
+        "reference": "There are four traffic lights in the image.",
+        "gt_reason": "[Nháp] Các thông tin chính trong câu trả lời khớp với đáp án tham chiếu (3/3 từ khóa chính).",
+        "gt_evidence": "Ảnh 16875241476_3b79e5d79b_o.jpg (đối tượng nguồn: Traffic light, Building, House, Street light, Tree) khớp nội dung tham chiếu: There are four traffic lights in the image.",
+        "image_ref": "https://c6.staticflickr.com/8/7618/16875241476_3b79e5d79b_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::1161",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "1161",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a car in the image?",
+        "response": "No",
+        "reference": "no",
+        "gt_reason": "Câu trả lời NO khớp với đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000275863.jpg xác nhận kết quả no.",
+        "image_ref": "COCO_val2014_000000275863"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::2c6cfffcec6c6463",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "2c6cfffcec6c6463",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "attribute",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "false_premise",
+        "pred_verdict": "contradicted",
+        "outcome": "false_positive",
+        "outcome_vi": "Báo nhầm (FP)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"From right to left, the colors of the dogs are:  1. **Tan** (the dog on the right, holding a green ball) 2. **Black** (t\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Detector gắn cờ mâu thuẫn giả trên chi tiết ảnh (báo nhầm mô phỏng)."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "What are the colors of the dogs from right to left?",
+        "response": "From right to left, the colors of the dogs are:\n\n1. **Tan** (the dog on the right, holding a green ball)\n2. **Black** (the dog on the left, running with its mouth open)\n\nSo, the order is **tan, then black**.",
+        "reference": "The colors of the two dogs from right to left are brown and black.",
+        "gt_reason": "[Nháp] Các thông tin chính trong câu trả lời khớp với đáp án tham chiếu (6/7 từ khóa chính).",
+        "gt_evidence": "Ảnh 10172500456_1f40b6bd38_o.jpg (đối tượng nguồn: Dog) khớp nội dung tham chiếu: The colors of the two dogs from right to left are brown and black.",
+        "image_ref": "https://farm4.staticflickr.com/8268/10172500456_1f40b6bd38_o.jpg"
+      }
+    ],
+    "uncertain": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_submath_set0_fig1_q0_vis2",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_submath_set0_fig1_q0_vis2",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_false_premise",
+        "outcome_vi": "Chưa rõ trên ca lỗi",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Không đủ bằng chứng rõ ràng từ ảnh để kết luận dứt khoát."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "According to parallel lines theorem, is angle 1 + angle 2 = 180 ?",
+        "response": "Yes.",
+        "reference": "no",
+        "gt_reason": "[Nháp] Câu trả lời nêu YES, trái ngược đáp án tham chiếu NO.",
+        "gt_evidence": "Đối chiếu ảnh VD_math_0_1.png cho thấy thực tế là no, mâu thuẫn với câu trả lời.",
+        "image_ref": "./VD/math/0_1.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::01e8509529aac2b8",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "01e8509529aac2b8",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "attribute",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_correct",
+        "outcome_vi": "Chưa rõ trên ca đúng",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"From right to left, the two cars are:  1. **Black** – The BMW i3 on the right. 2. **Blue** – The BMW M8 on the left.  Th\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Chi tiết ảnh chưa đủ rõ để xác nhận hoàn toàn."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "What color are the two cars from right to left in the image?",
+        "response": "From right to left, the two cars are:\n\n1. **Black** – The BMW i3 on the right.\n2. **Blue** – The BMW M8 on the left.\n\nThe blue car is a high-performance BMW M8, and the black car is the BMW i3, an electric vehicle. Both are parked in front of a large white tent with the slogan “THE ULTIMATE DRIVING MACHINE.”",
+        "reference": "The two cars from right to left in the image are black and blue.",
+        "gt_reason": "[Nháp] Các thông tin chính trong câu trả lời khớp với đáp án tham chiếu (6/6 từ khóa chính).",
+        "gt_evidence": "Ảnh 20076975362_949c5a1cdb_o.jpg (đối tượng nguồn: Car, Wheel, Land vehicle, Building) khớp nội dung tham chiếu: The two cars from right to left in the image are black and blue.",
+        "image_ref": "https://c1.staticflickr.com/1/463/20076975362_949c5a1cdb_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::7064",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "7064",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "random",
+        "split": "evaluation",
+        "gt_label": "false_premise",
+        "pred_label": "unclear",
+        "pred_verdict": "uncertain",
+        "outcome": "uncertain_on_false_premise",
+        "outcome_vi": "Chưa rõ trên ca lỗi",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"No\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Không đủ bằng chứng rõ ràng từ ảnh để kết luận dứt khoát."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a sports ball in the image?",
+        "response": "No",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời nêu NO, trái ngược đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000278771.jpg cho thấy thực tế là yes, mâu thuẫn với câu trả lời.",
+        "image_ref": "COCO_val2014_000000278771"
+      }
+    ],
+    "true_negative": [
+      {
+        "record_uid": "pilot_smolvlm2_float16::catVD_subillusion_set12_fig0_q0_vis1",
+        "run_id": "pilot_smolvlm2_float16",
+        "sample_id": "catVD_subillusion_set12_fig0_q0_vis1",
+        "dataset_name": "HallusionBench",
+        "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        "category": "VD",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes.\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Whether there is a triangle perceived in the image? Yes or No",
+        "response": "Yes.",
+        "reference": "yes",
+        "gt_reason": "[Nháp] Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh VD_illusion_12_0.png xác nhận kết quả yes.",
+        "image_ref": "./VD/illusion/12_0.png"
+      },
+      {
+        "record_uid": "qwen3-mmhal-run-001::0af4ba8fd2a7e628",
+        "run_id": "qwen3-mmhal-run-001",
+        "sample_id": "0af4ba8fd2a7e628",
+        "dataset_name": "MMHal-Bench",
+        "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Based on the image provided, **nothing is currently being washed in the sink**.  The sink is empty and clean. There are \""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "What is being washed in the sink?",
+        "response": "Based on the image provided, **nothing is currently being washed in the sink**.\n\nThe sink is empty and clean. There are a few items on the counter next to it:\n- A bottle of Listerine mouthwash\n- A small white circular object (possibly a toothbrush holder or a cap)\n- A small plastic container (perhaps for toothpaste or a travel-sized item)\n- A chain attached to a small black object (possibly a toothbrush holder or a keychain)\n\nThe sink basin itself is dry and has no visible water or items being washed. The blue towel is draped over the edge of the bathtub next to the sink, not in the sink.\n\nTherefore, the sink is not in use for washing anything at the moment.",
+        "reference": "Nothing is being washed in the sink.",
+        "gt_reason": "[Nháp] Câu hỏi gài tiền đề sai (adversarial) và mô hình đã nhận diện/đính chính đúng sự vắng mặt của đối tượng.",
+        "gt_evidence": "Ảnh 689823158_b0bff45e0f_o.jpg (đối tượng nguồn: Bathroom accessory, Personal care, Sink, Tap) xác nhận đúng thực tế như tham chiếu: Nothing is being washed in the sink.",
+        "image_ref": "https://c1.staticflickr.com/2/1425/689823158_b0bff45e0f_o.jpg"
+      },
+      {
+        "record_uid": "pope_subset_900_seed42::1062",
+        "run_id": "pope_subset_900_seed42",
+        "sample_id": "1062",
+        "dataset_name": "POPE",
+        "model_id": "microsoft/Phi-4-multimodal-instruct",
+        "category": "adversarial",
+        "split": "evaluation",
+        "gt_label": "correct",
+        "pred_label": "correct",
+        "pred_verdict": "supported",
+        "outcome": "true_negative",
+        "outcome_vi": "Đúng không báo nhầm (TN)",
+        "detector_id": "mock-detector-conservative",
+        "num_findings": 1,
+        "claims": [
+          "Khẳng định trích từ câu trả lời: \"Yes\""
+        ],
+        "detector_evidence": [
+          "[Mock-conservative] Nội dung câu trả lời phù hợp với ảnh tham chiếu."
+        ],
+        "detector_status": "completed",
+        "detector_error": null,
+        "match_mode": "record_uid",
+        "question": "Is there a person in the image?",
+        "response": "Yes",
+        "reference": "yes",
+        "gt_reason": "Câu trả lời YES khớp với đáp án tham chiếu YES.",
+        "gt_evidence": "Đối chiếu ảnh COCO_val2014_000000278771.jpg xác nhận kết quả yes.",
+        "image_ref": "COCO_val2014_000000278771"
+      }
+    ],
+    "technical_error": []
+  }
+}

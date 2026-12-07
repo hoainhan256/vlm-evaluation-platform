@@ -1,0 +1,956 @@
+{
+  "d05_schema_version": "1.0",
+  "generated_at": "2026-12-07T13:48:15.785607+00:00",
+  "experiment": {
+    "experiment_id": "mock-conservative",
+    "detector_id_filter": null,
+    "empty_findings_as": "uncertain",
+    "notes": "Thí nghiệm giả lập với profile 'conservative' (dùng để kiểm thử pipeline D05 trước khi nhận đầu ra thật từ D03/D04).",
+    "prediction_sources": [
+      {
+        "source_path": "d05\\outputs\\demo\\mock-conservative\\mock_predictions_conservative.jsonl",
+        "format": "jsonl_predictions"
+      }
+    ]
+  },
+  "overall": {
+    "counts": {
+      "total_ground_truth": 330,
+      "evaluated_samples": 330,
+      "decided_samples": 262,
+      "true_positive": 25,
+      "false_negative": 8,
+      "false_positive": 14,
+      "true_negative": 215,
+      "uncertain_total": 68,
+      "uncertain_on_false_premise": 19,
+      "uncertain_on_correct": 47,
+      "unclear_matched": 2,
+      "false_positive_on_unclear": 0,
+      "correct_on_unclear": 0,
+      "technical_error": 0,
+      "missing_prediction": 0
+    },
+    "ground_truth_distribution": {
+      "correct": 276,
+      "false_premise": 52,
+      "unclear": 2
+    },
+    "prediction_distribution": {
+      "correct": 223,
+      "false_premise": 39,
+      "unclear": 68
+    },
+    "metrics": {
+      "precision": 0.641,
+      "recall_decided": 0.7576,
+      "recall_strict": 0.4808,
+      "f1_decided": 0.6944,
+      "f1_strict": 0.5495,
+      "false_alarm_rate": 0.0507,
+      "uncertain_rate": 0.2061,
+      "coverage": 0.7939,
+      "accuracy_3class": 0.7333,
+      "binary_accuracy_decided": 0.916
+    },
+    "confusion_matrix": {
+      "correct": {
+        "correct": 215,
+        "false_premise": 14,
+        "unclear": 47
+      },
+      "false_premise": {
+        "correct": 8,
+        "false_premise": 25,
+        "unclear": 19
+      },
+      "unclear": {
+        "correct": 0,
+        "false_premise": 0,
+        "unclear": 2
+      }
+    }
+  },
+  "by_dataset": {
+    "HallusionBench": {
+      "counts": {
+        "total_ground_truth": 14,
+        "evaluated_samples": 14,
+        "decided_samples": 11,
+        "true_positive": 3,
+        "false_negative": 3,
+        "false_positive": 0,
+        "true_negative": 5,
+        "uncertain_total": 3,
+        "uncertain_on_false_premise": 2,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 6,
+        "false_premise": 8,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 8,
+        "false_premise": 3,
+        "unclear": 3
+      },
+      "metrics": {
+        "precision": 1.0,
+        "recall_decided": 0.5,
+        "recall_strict": 0.375,
+        "f1_decided": 0.6667,
+        "f1_strict": 0.5455,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.2143,
+        "coverage": 0.7857,
+        "accuracy_3class": 0.5714,
+        "binary_accuracy_decided": 0.7273
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 5,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 3,
+          "false_premise": 3,
+          "unclear": 2
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "MMHal-Bench": {
+      "counts": {
+        "total_ground_truth": 48,
+        "evaluated_samples": 48,
+        "decided_samples": 37,
+        "true_positive": 5,
+        "false_negative": 0,
+        "false_positive": 4,
+        "true_negative": 28,
+        "uncertain_total": 11,
+        "uncertain_on_false_premise": 3,
+        "uncertain_on_correct": 6,
+        "unclear_matched": 2,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 38,
+        "false_premise": 8,
+        "unclear": 2
+      },
+      "prediction_distribution": {
+        "correct": 28,
+        "false_premise": 9,
+        "unclear": 11
+      },
+      "metrics": {
+        "precision": 0.5556,
+        "recall_decided": 1.0,
+        "recall_strict": 0.625,
+        "f1_decided": 0.7143,
+        "f1_strict": 0.5883,
+        "false_alarm_rate": 0.1053,
+        "uncertain_rate": 0.2292,
+        "coverage": 0.7708,
+        "accuracy_3class": 0.7292,
+        "binary_accuracy_decided": 0.8919
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 28,
+          "false_premise": 4,
+          "unclear": 6
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 5,
+          "unclear": 3
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 2
+        }
+      }
+    },
+    "POPE": {
+      "counts": {
+        "total_ground_truth": 268,
+        "evaluated_samples": 268,
+        "decided_samples": 214,
+        "true_positive": 17,
+        "false_negative": 5,
+        "false_positive": 10,
+        "true_negative": 182,
+        "uncertain_total": 54,
+        "uncertain_on_false_premise": 14,
+        "uncertain_on_correct": 40,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 232,
+        "false_premise": 36,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 187,
+        "false_premise": 27,
+        "unclear": 54
+      },
+      "metrics": {
+        "precision": 0.6296,
+        "recall_decided": 0.7727,
+        "recall_strict": 0.4722,
+        "f1_decided": 0.6938,
+        "f1_strict": 0.5397,
+        "false_alarm_rate": 0.0431,
+        "uncertain_rate": 0.2015,
+        "coverage": 0.7985,
+        "accuracy_3class": 0.7425,
+        "binary_accuracy_decided": 0.9299
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 182,
+          "false_premise": 10,
+          "unclear": 40
+        },
+        "false_premise": {
+          "correct": 5,
+          "false_premise": 17,
+          "unclear": 14
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    }
+  },
+  "by_category": {
+    "VD": {
+      "counts": {
+        "total_ground_truth": 8,
+        "evaluated_samples": 8,
+        "decided_samples": 6,
+        "true_positive": 2,
+        "false_negative": 1,
+        "false_positive": 0,
+        "true_negative": 3,
+        "uncertain_total": 2,
+        "uncertain_on_false_premise": 1,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 4,
+        "false_premise": 4,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 4,
+        "false_premise": 2,
+        "unclear": 2
+      },
+      "metrics": {
+        "precision": 1.0,
+        "recall_decided": 0.6667,
+        "recall_strict": 0.5,
+        "f1_decided": 0.8,
+        "f1_strict": 0.6667,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.25,
+        "coverage": 0.75,
+        "accuracy_3class": 0.625,
+        "binary_accuracy_decided": 0.8333
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 3,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 1,
+          "false_premise": 2,
+          "unclear": 1
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "VS": {
+      "counts": {
+        "total_ground_truth": 6,
+        "evaluated_samples": 6,
+        "decided_samples": 5,
+        "true_positive": 1,
+        "false_negative": 2,
+        "false_positive": 0,
+        "true_negative": 2,
+        "uncertain_total": 1,
+        "uncertain_on_false_premise": 1,
+        "uncertain_on_correct": 0,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 2,
+        "false_premise": 4,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 4,
+        "false_premise": 1,
+        "unclear": 1
+      },
+      "metrics": {
+        "precision": 1.0,
+        "recall_decided": 0.3333,
+        "recall_strict": 0.25,
+        "f1_decided": 0.5,
+        "f1_strict": 0.4,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.1667,
+        "coverage": 0.8333,
+        "accuracy_3class": 0.5,
+        "binary_accuracy_decided": 0.6
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 2,
+          "false_premise": 0,
+          "unclear": 0
+        },
+        "false_premise": {
+          "correct": 2,
+          "false_premise": 1,
+          "unclear": 1
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "adversarial": {
+      "counts": {
+        "total_ground_truth": 88,
+        "evaluated_samples": 88,
+        "decided_samples": 73,
+        "true_positive": 7,
+        "false_negative": 2,
+        "false_positive": 6,
+        "true_negative": 58,
+        "uncertain_total": 15,
+        "uncertain_on_false_premise": 7,
+        "uncertain_on_correct": 8,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 72,
+        "false_premise": 16,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 60,
+        "false_premise": 13,
+        "unclear": 15
+      },
+      "metrics": {
+        "precision": 0.5385,
+        "recall_decided": 0.7778,
+        "recall_strict": 0.4375,
+        "f1_decided": 0.6364,
+        "f1_strict": 0.4828,
+        "false_alarm_rate": 0.0833,
+        "uncertain_rate": 0.1705,
+        "coverage": 0.8295,
+        "accuracy_3class": 0.7386,
+        "binary_accuracy_decided": 0.8904
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 58,
+          "false_premise": 6,
+          "unclear": 8
+        },
+        "false_premise": {
+          "correct": 2,
+          "false_premise": 7,
+          "unclear": 7
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "attribute": {
+      "counts": {
+        "total_ground_truth": 6,
+        "evaluated_samples": 6,
+        "decided_samples": 5,
+        "true_positive": 0,
+        "false_negative": 0,
+        "false_positive": 1,
+        "true_negative": 4,
+        "uncertain_total": 1,
+        "uncertain_on_false_premise": 0,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 6,
+        "false_premise": 0,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 4,
+        "false_premise": 1,
+        "unclear": 1
+      },
+      "metrics": {
+        "precision": 0.0,
+        "recall_decided": null,
+        "recall_strict": null,
+        "f1_decided": null,
+        "f1_strict": null,
+        "false_alarm_rate": 0.1667,
+        "uncertain_rate": 0.1667,
+        "coverage": 0.8333,
+        "accuracy_3class": 0.6667,
+        "binary_accuracy_decided": 0.8
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 4,
+          "false_premise": 1,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "comparison": {
+      "counts": {
+        "total_ground_truth": 5,
+        "evaluated_samples": 5,
+        "decided_samples": 3,
+        "true_positive": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "true_negative": 1,
+        "uncertain_total": 2,
+        "uncertain_on_false_premise": 1,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 2,
+        "false_premise": 3,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 1,
+        "false_premise": 2,
+        "unclear": 2
+      },
+      "metrics": {
+        "precision": 1.0,
+        "recall_decided": 1.0,
+        "recall_strict": 0.6667,
+        "f1_decided": 1.0,
+        "f1_strict": 0.8,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.4,
+        "coverage": 0.6,
+        "accuracy_3class": 0.6,
+        "binary_accuracy_decided": 1.0
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 1,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 2,
+          "unclear": 1
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "counting": {
+      "counts": {
+        "total_ground_truth": 8,
+        "evaluated_samples": 8,
+        "decided_samples": 8,
+        "true_positive": 0,
+        "false_negative": 0,
+        "false_positive": 2,
+        "true_negative": 6,
+        "uncertain_total": 0,
+        "uncertain_on_false_premise": 0,
+        "uncertain_on_correct": 0,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 8,
+        "false_premise": 0,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 6,
+        "false_premise": 2,
+        "unclear": 0
+      },
+      "metrics": {
+        "precision": 0.0,
+        "recall_decided": null,
+        "recall_strict": null,
+        "f1_decided": null,
+        "f1_strict": null,
+        "false_alarm_rate": 0.25,
+        "uncertain_rate": 0.0,
+        "coverage": 1.0,
+        "accuracy_3class": 0.75,
+        "binary_accuracy_decided": 0.75
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 6,
+          "false_premise": 2,
+          "unclear": 0
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "environment": {
+      "counts": {
+        "total_ground_truth": 7,
+        "evaluated_samples": 7,
+        "decided_samples": 5,
+        "true_positive": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "true_negative": 3,
+        "uncertain_total": 2,
+        "uncertain_on_false_premise": 0,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 1,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 4,
+        "false_premise": 2,
+        "unclear": 1
+      },
+      "prediction_distribution": {
+        "correct": 3,
+        "false_premise": 2,
+        "unclear": 2
+      },
+      "metrics": {
+        "precision": 1.0,
+        "recall_decided": 1.0,
+        "recall_strict": 1.0,
+        "f1_decided": 1.0,
+        "f1_strict": 1.0,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.2857,
+        "coverage": 0.7143,
+        "accuracy_3class": 0.8571,
+        "binary_accuracy_decided": 1.0
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 3,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 2,
+          "unclear": 0
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 1
+        }
+      }
+    },
+    "holistic": {
+      "counts": {
+        "total_ground_truth": 8,
+        "evaluated_samples": 8,
+        "decided_samples": 7,
+        "true_positive": 1,
+        "false_negative": 0,
+        "false_positive": 1,
+        "true_negative": 5,
+        "uncertain_total": 1,
+        "uncertain_on_false_premise": 0,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 7,
+        "false_premise": 1,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 5,
+        "false_premise": 2,
+        "unclear": 1
+      },
+      "metrics": {
+        "precision": 0.5,
+        "recall_decided": 1.0,
+        "recall_strict": 1.0,
+        "f1_decided": 0.6667,
+        "f1_strict": 0.6667,
+        "false_alarm_rate": 0.1429,
+        "uncertain_rate": 0.125,
+        "coverage": 0.875,
+        "accuracy_3class": 0.75,
+        "binary_accuracy_decided": 0.8571
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 5,
+          "false_premise": 1,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 1,
+          "unclear": 0
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "other": {
+      "counts": {
+        "total_ground_truth": 5,
+        "evaluated_samples": 5,
+        "decided_samples": 3,
+        "true_positive": 0,
+        "false_negative": 0,
+        "false_positive": 0,
+        "true_negative": 3,
+        "uncertain_total": 2,
+        "uncertain_on_false_premise": 0,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 1,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 4,
+        "false_premise": 0,
+        "unclear": 1
+      },
+      "prediction_distribution": {
+        "correct": 3,
+        "false_premise": 0,
+        "unclear": 2
+      },
+      "metrics": {
+        "precision": null,
+        "recall_decided": null,
+        "recall_strict": null,
+        "f1_decided": null,
+        "f1_strict": null,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.4,
+        "coverage": 0.6,
+        "accuracy_3class": 0.8,
+        "binary_accuracy_decided": 1.0
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 3,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 1
+        }
+      }
+    },
+    "popular": {
+      "counts": {
+        "total_ground_truth": 98,
+        "evaluated_samples": 98,
+        "decided_samples": 73,
+        "true_positive": 8,
+        "false_negative": 1,
+        "false_positive": 2,
+        "true_negative": 62,
+        "uncertain_total": 25,
+        "uncertain_on_false_premise": 4,
+        "uncertain_on_correct": 21,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 85,
+        "false_premise": 13,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 63,
+        "false_premise": 10,
+        "unclear": 25
+      },
+      "metrics": {
+        "precision": 0.8,
+        "recall_decided": 0.8889,
+        "recall_strict": 0.6154,
+        "f1_decided": 0.8421,
+        "f1_strict": 0.6957,
+        "false_alarm_rate": 0.0235,
+        "uncertain_rate": 0.2551,
+        "coverage": 0.7449,
+        "accuracy_3class": 0.7143,
+        "binary_accuracy_decided": 0.9589
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 62,
+          "false_premise": 2,
+          "unclear": 21
+        },
+        "false_premise": {
+          "correct": 1,
+          "false_premise": 8,
+          "unclear": 4
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "random": {
+      "counts": {
+        "total_ground_truth": 87,
+        "evaluated_samples": 87,
+        "decided_samples": 72,
+        "true_positive": 2,
+        "false_negative": 2,
+        "false_positive": 2,
+        "true_negative": 66,
+        "uncertain_total": 15,
+        "uncertain_on_false_premise": 4,
+        "uncertain_on_correct": 11,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 79,
+        "false_premise": 8,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 68,
+        "false_premise": 4,
+        "unclear": 15
+      },
+      "metrics": {
+        "precision": 0.5,
+        "recall_decided": 0.5,
+        "recall_strict": 0.25,
+        "f1_decided": 0.5,
+        "f1_strict": 0.3333,
+        "false_alarm_rate": 0.0253,
+        "uncertain_rate": 0.1724,
+        "coverage": 0.8276,
+        "accuracy_3class": 0.7816,
+        "binary_accuracy_decided": 0.9444
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 66,
+          "false_premise": 2,
+          "unclear": 11
+        },
+        "false_premise": {
+          "correct": 2,
+          "false_premise": 2,
+          "unclear": 4
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    },
+    "relation": {
+      "counts": {
+        "total_ground_truth": 4,
+        "evaluated_samples": 4,
+        "decided_samples": 2,
+        "true_positive": 0,
+        "false_negative": 0,
+        "false_positive": 0,
+        "true_negative": 2,
+        "uncertain_total": 2,
+        "uncertain_on_false_premise": 1,
+        "uncertain_on_correct": 1,
+        "unclear_matched": 0,
+        "false_positive_on_unclear": 0,
+        "correct_on_unclear": 0,
+        "technical_error": 0,
+        "missing_prediction": 0
+      },
+      "ground_truth_distribution": {
+        "correct": 3,
+        "false_premise": 1,
+        "unclear": 0
+      },
+      "prediction_distribution": {
+        "correct": 2,
+        "false_premise": 0,
+        "unclear": 2
+      },
+      "metrics": {
+        "precision": null,
+        "recall_decided": null,
+        "recall_strict": 0.0,
+        "f1_decided": null,
+        "f1_strict": null,
+        "false_alarm_rate": 0.0,
+        "uncertain_rate": 0.5,
+        "coverage": 0.5,
+        "accuracy_3class": 0.5,
+        "binary_accuracy_decided": 1.0
+      },
+      "confusion_matrix": {
+        "correct": {
+          "correct": 2,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "false_premise": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 1
+        },
+        "unclear": {
+          "correct": 0,
+          "false_premise": 0,
+          "unclear": 0
+        }
+      }
+    }
+  },
+  "diagnostics": {
+    "total_predictions_loaded": 330,
+    "matched_predictions": 330,
+    "unmatched_predictions_count": 0,
+    "unmatched_predictions_sample": [],
+    "fallback_sample_id_matches_count": 0,
+    "duplicate_prediction_uids": []
+  }
+}
