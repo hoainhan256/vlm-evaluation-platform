@@ -1,5 +1,3 @@
-"""Public dataset adapter interface for VLM benchmark runner and evaluator."""
-
 from .base import (
     BaseDatasetAdapter,
     DatasetAdapter,

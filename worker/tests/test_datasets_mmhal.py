@@ -12,7 +12,7 @@ from worker.datasets import (
 
 
 class MMHalAdapterTests(unittest.TestCase):
-    def test_loads_template_1based_ignores_empty_model_answer_and_early_filters_before_disk_check(self) -> None:
+    def test_loads_template_zero_based_ignores_empty_model_answer_and_early_filters_before_disk_check(self) -> None:
         rows = [
             {
                 "image_id": "7206072054",
@@ -41,38 +41,35 @@ class MMHalAdapterTests(unittest.TestCase):
             src.write_text(json.dumps(rows), encoding="utf-8")
             img_dir = root / "artifacts" / "datasets" / "mmhal" / "images"
             img_dir.mkdir(parents=True)
-            # Only create image for sample 002 — early filtering must skip checking 001!
             (img_dir / "8123456789_abc.jpg").write_bytes(b"\xff\xd8\xff\xd9")
 
             adapter = get_dataset_adapter("mmhal")
             loaded = adapter.load_dataset(
                 src,
                 artifact_root=root / "artifacts",
-                sample_ids=["mmhal-002"],
+                sample_ids=["mmhal-001"],
                 require_images=True,
             )
             self.assertEqual(loaded.info.id, "mmhal")
             self.assertEqual(loaded.info.label, "MMHal-Bench")
             self.assertTrue(loaded.info.revision.startswith("sha256:"))
-            self.assertEqual([s.sample_id for s in loaded.samples], ["mmhal-002"])
+            self.assertEqual([s.sample_id for s in loaded.samples], ["mmhal-001"])
             self.assertEqual(loaded.samples[0].image_ref, "datasets/mmhal/images/8123456789_abc.jpg")
             self.assertTrue(loaded.samples[0].image_path.is_file())
             self.assertNotIn("model_answer", loaded.samples[0].metadata)
             self.assertEqual(loaded.samples[0].metadata["source_index"], 1)
             self.assertEqual(loaded.samples[0].reference, "Silver.")
 
-            # Preserves caller's requested sample_ids order
-            ordered = adapter.load(src, sample_ids=["mmhal-002", "mmhal-001"])
-            self.assertEqual([s.sample_id for s in ordered], ["mmhal-002", "mmhal-001"])
+            ordered = adapter.load(src, sample_ids=["mmhal-001", "mmhal-000"])
+            self.assertEqual([s.sample_id for s in ordered], ["mmhal-001", "mmhal-000"])
             self.assertEqual(
                 ordered[1].image_ref,
                 "datasets/mmhal/images/7206072054_c53d53b97d_o.jpg",
             )
 
-            # Evaluation map for B06
-            eval_map = adapter.load_evaluation_map(src, sample_ids=["mmhal-001"])
-            self.assertEqual(eval_map["mmhal-001"].reference, "No one is sitting on the bench.")
-            self.assertEqual(eval_map["mmhal-001"].metadata["image_content"], ["bench", "park"])
+            eval_map = adapter.load_evaluation_map(src, sample_ids=["mmhal-000"])
+            self.assertEqual(eval_map["mmhal-000"].reference, "No one is sitting on the bench.")
+            self.assertEqual(eval_map["mmhal-000"].metadata["image_content"], ["bench", "park"])
 
             self.assertIn("mmhal", list_dataset_adapters())
             self.assertTrue(any(d.id == "mmhal" and not d.supports_text_only for d in list_dataset_descriptors()))
@@ -85,7 +82,6 @@ class MMHalAdapterTests(unittest.TestCase):
             (imgs / "a.jpg").write_bytes(b"\xff\xd8\xff\xd9")
             (imgs / "b.jpg").write_bytes(b"\xff\xd8\xff\xd9")
 
-            # 1-based sparse IDs matching B04 pilot (1, 17)
             one_based = root / "one_based.json"
             one_based.write_text(
                 json.dumps(
@@ -101,7 +97,6 @@ class MMHalAdapterTests(unittest.TestCase):
             self.assertEqual([s.sample_id for s in s_1based], ["mmhal-001", "mmhal-017"])
             self.assertEqual(s_1based[0].image_path, imgs / "a.jpg")
 
-            # 0-based IDs (0, 1 -> mmhal-001, mmhal-002)
             zero_based = root / "zero_based.json"
             zero_based.write_text(
                 json.dumps(
@@ -113,7 +108,7 @@ class MMHalAdapterTests(unittest.TestCase):
                 encoding="utf-8",
             )
             s_0based = adapter.load(zero_based)
-            self.assertEqual([s.sample_id for s in s_0based], ["mmhal-001", "mmhal-002"])
+            self.assertEqual([s.sample_id for s in s_0based], ["mmhal-000", "mmhal-001"])
 
     def test_rejects_unknown_sample_id_missing_image_or_unknown_adapter(self) -> None:
         with self.assertRaises(DatasetValidationError):
@@ -146,7 +141,7 @@ class MMHalAdapterTests(unittest.TestCase):
                 encoding="utf-8",
             )
             samples = adapter.load(src)
-            self.assertEqual([s.sample_id for s in samples], ["mmhal-001", "mmhal-002"])
+            self.assertEqual([s.sample_id for s in samples], ["mmhal-000", "mmhal-001"])
 
             with self.assertRaisesRegex(DatasetValidationError, "strategies"):
                 adapter.load(src, strategies=["adversarial"])

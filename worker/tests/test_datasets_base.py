@@ -5,6 +5,7 @@ import types
 import unittest
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from worker.datasets.base import (
     DatasetInfo,
@@ -86,7 +87,8 @@ class DatasetBaseTests(unittest.TestCase):
         with self.assertRaises(DatasetValidationError):
             mi.to_generation_kwargs(max_new_tokens=0)
         with self.assertRaises(DatasetValidationError):
-            mi.to_generation_kwargs(max_new_tokens=True)  # type: ignore[arg-type]
+            bad_tokens: Any = True
+            mi.to_generation_kwargs(max_new_tokens=bad_tokens)
 
     def test_dataset_info_to_component_matches_schema(self) -> None:
         info = DatasetInfo(id="mmhal", label="MMHal-Bench", revision="sha256:abcdef012345")
@@ -124,7 +126,6 @@ class DatasetBaseTests(unittest.TestCase):
             with self.assertRaises(DatasetValidationError):
                 resolve_image_path("sub/missing.jpg", root_dir=root, require_exists=True)
 
-            # Lexical fast path when require_exists=False does not require file on disk
             fast = resolve_image_path("sub/not_downloaded_yet.jpg", root_dir=root, require_exists=False)
             self.assertEqual(fast, root / "sub" / "not_downloaded_yet.jpg")
 
@@ -132,14 +133,12 @@ class DatasetBaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
 
-            # 1. JSONL inside a .json file with UTF-8 BOM (official POPE quirk)
             pope_like = root / "coco_pope_random.json"
             payload = b"\xef\xbb\xbf" + b'{"question_id": 1, "label": "yes"}\n\n{"question_id": 2, "label": "no"}\n'
             pope_like.write_bytes(payload)
             rows = list(iter_records_utf8(pope_like))
             self.assertEqual([r["question_id"] for r in rows], [1, 2])
 
-            # 2. Pretty-printed wrapped JSON object {"samples": [...]}
             wrapped = root / "wrapped.json"
             wrapped.write_text(
                 json.dumps({"meta": "v1", "samples": [{"id": "a"}, {"id": "b"}]}, indent=2),
@@ -147,7 +146,6 @@ class DatasetBaseTests(unittest.TestCase):
             )
             self.assertEqual([r["id"] for r in read_records_utf8(wrapped)], ["a", "b"])
 
-            # 3. Deterministic SHA-256 content revision
             rev1 = compute_source_revision([pope_like, wrapped])
             rev2 = compute_source_revision([wrapped, pope_like])
             self.assertEqual(rev1, rev2)
@@ -171,31 +169,26 @@ class DatasetBaseTests(unittest.TestCase):
         demo = read_json_utf8(Path("contracts/examples/premise-demo.json"))
         validate_run_bundle(demo)
 
-        # 1. Null error rejected (schema requires string if present)
         null_err = json.loads(json.dumps(demo))
         null_err["samples"][0]["error"] = None
         with self.assertRaisesRegex(DatasetValidationError, "error"):
             validate_run_bundle(null_err)
 
-        # 2. Failed status with non-null response rejected (contracts.js rule)
         mismatch = json.loads(json.dumps(demo))
         mismatch["samples"][0]["status"] = "failed"
         with self.assertRaisesRegex(DatasetValidationError, "response"):
             validate_run_bundle(mismatch)
 
-        # 3. Completed status with null response rejected
         comp_null = json.loads(json.dumps(demo))
         comp_null["samples"][0]["response"] = None
         with self.assertRaisesRegex(DatasetValidationError, "response"):
             validate_run_bundle(comp_null)
 
-        # 4. Extra property rejected (additionalProperties: false)
         extra = json.loads(json.dumps(demo))
         extra["model"]["backend"] = "transformers"
         with self.assertRaisesRegex(DatasetValidationError, "Unexpected"):
             validate_run_bundle(extra)
 
-        # 5. Progress mismatch rejected
         bad_prog = json.loads(json.dumps(demo))
         bad_prog["progress"]["outputs"] = 2
         with self.assertRaisesRegex(DatasetValidationError, "progress"):
@@ -243,7 +236,7 @@ class DatasetBaseTests(unittest.TestCase):
             max_new_tokens: int = 256
 
         fake_mod = types.ModuleType("worker.model_adapters")
-        fake_mod.GenerationRequest = FakeGenerationRequest  # type: ignore[attr-defined]
+        setattr(fake_mod, "GenerationRequest", FakeGenerationRequest)
         previous = sys.modules.get("worker.model_adapters")
         sys.modules["worker.model_adapters"] = fake_mod
         try:

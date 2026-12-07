@@ -1,5 +1,3 @@
-"""HallusionBench dataset adapter."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -92,7 +90,6 @@ def _extract_hb_image_rel(row: dict[str, Any], sample_id: str) -> str:
 
 
 def try_derive_hb_sample_id(row: dict[str, Any]) -> str:
-    """Derive canonical HallusionBench sample_id when identifying fields exist, else ''."""
     raw_sid = row.get("sample_id")
     if raw_sid is not None and str(raw_sid).strip():
         return str(raw_sid).strip()
@@ -123,8 +120,6 @@ def try_derive_hb_sample_id(row: dict[str, Any]) -> str:
 
 
 class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
-    """Dataset adapter for HallusionBench (preserving pair/figure groups and text-only controls)."""
-
     descriptor = HALLUSIONBENCH_DESCRIPTOR
 
     def _stream_raw_entries(
@@ -176,17 +171,14 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
         )
 
         has_visual = any(entry[3] > 0 for entry in selected)
-        if require_images and has_visual and image_dir is None and artifact_root is None:
-            raise DatasetValidationError(
-                "require_images=True requires either artifact_root or image_dir for visual samples"
-            )
         resolved_img_root: Path | None = None
         if require_images and has_visual:
-            resolved_img_root = (
-                Path(image_dir).resolve()
-                if image_dir is not None
-                else Path(artifact_root).resolve()  # type: ignore[union-attr]
-            )
+            img_root = image_dir if image_dir is not None else artifact_root
+            if img_root is None:
+                raise DatasetValidationError(
+                    "require_images=True requires either artifact_root or image_dir for visual samples"
+                )
+            resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []
         for sid, category, subcategory, visual_input, set_id, figure_id, question_id, row in selected:
@@ -238,10 +230,37 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                 else:
                     image_path = None
 
+            raw_pair_key = row.get("pair_key")
+            pair_key = (
+                str(raw_pair_key).strip()
+                if raw_pair_key is not None and not isinstance(raw_pair_key, bool) and str(raw_pair_key).strip()
+                else question_group_id
+            )
+
+            raw_figure_key = row.get("figure_key")
+            if (
+                raw_figure_key is not None
+                and not isinstance(raw_figure_key, bool)
+                and str(raw_figure_key).strip()
+            ):
+                figure_key: str | None = str(raw_figure_key).strip()
+            elif visual_input > 0:
+                figure_key = figure_group_id
+            else:
+                figure_key = None
+
+            raw_difficulty = row.get("difficulty")
+            difficulty = (
+                str(raw_difficulty).strip().lower()
+                if raw_difficulty is not None and not isinstance(raw_difficulty, bool) and str(raw_difficulty).strip()
+                else None
+            )
+
             metadata: dict[str, Any] = {
                 "group_id": group_id,
                 "question_group_id": question_group_id,
                 "figure_group_id": figure_group_id,
+                "pair_key": pair_key,
                 "category": category,
                 "visual_input": visual_input,
                 "set_id": set_id,
@@ -249,8 +268,12 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                 "question_id": question_id,
                 "modality": modality,
             }
+            if figure_key is not None:
+                metadata["figure_key"] = figure_key
             if subcategory:
                 metadata["subcategory"] = subcategory
+            if difficulty is not None:
+                metadata["difficulty"] = difficulty
 
             raw_details = row.get("gt_answer_details")
             reference_details = (

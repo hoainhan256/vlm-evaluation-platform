@@ -1,5 +1,3 @@
-"""Core dataset contracts, anti-leakage views, scope filtering, and safe path utilities."""
-
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -27,11 +25,11 @@ _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 class DatasetAdapterError(RuntimeError):
-    """Base error raised by dataset adapters and historical run importers."""
+    pass
 
 
 class DatasetValidationError(DatasetAdapterError):
-    """Raised when dataset files, records, paths, or run bundles violate contracts."""
+    pass
 
 
 def _require_nonempty_str(value: Any, field_name: str) -> str:
@@ -48,8 +46,6 @@ def _require_strict_int(value: Any, field_name: str, *, minimum: int = 0) -> int
 
 @dataclass(frozen=True, slots=True)
 class DatasetInfo:
-    """Dataset component identity matching contracts/run-bundle.schema.json."""
-
     id: str
     label: str
     revision: str | None = None
@@ -70,8 +66,6 @@ class DatasetInfo:
 
 @dataclass(frozen=True, slots=True)
 class DatasetDescriptor:
-    """Static registry metadata exposed for B01 UI, B02 API, and B03 Runner discovery."""
-
     id: str
     label: str
     supports_text_only: bool
@@ -81,8 +75,6 @@ class DatasetDescriptor:
 
 @dataclass(frozen=True, slots=True)
 class ModelInput:
-    """Reference-free sample view passed to B03 Runner and B04 ModelAdapter."""
-
     sample_id: str
     question: str
     image_ref: str | None = None
@@ -105,15 +97,13 @@ class ModelInput:
 
     def to_generation_request(self, max_new_tokens: int = 256) -> Any:
         kwargs = self.to_generation_kwargs(max_new_tokens=max_new_tokens)
-        from worker.model_adapters import GenerationRequest  # type: ignore[import-not-found]
+        from worker.model_adapters import GenerationRequest
 
         return GenerationRequest(**kwargs)
 
 
 @dataclass(frozen=True, slots=True)
 class EvaluationInput:
-    """Reference-bearing sample view passed exclusively to B06 Evaluator."""
-
     sample_id: str
     question: str
     reference: str | None
@@ -123,8 +113,6 @@ class EvaluationInput:
 
 @dataclass(frozen=True, slots=True)
 class DatasetSample:
-    """Normalized dataset sample with strict separation between model input and evaluation."""
-
     sample_id: str
     question: str
     image_ref: str | None
@@ -181,15 +169,11 @@ class DatasetSample:
 
 @dataclass(frozen=True, slots=True)
 class LoadedDataset:
-    """Dataset samples paired with resolved DatasetInfo (including deterministic revision)."""
-
     info: DatasetInfo
     samples: list[DatasetSample]
 
 
 class DatasetAdapter(Protocol):
-    """Protocol implemented by all benchmark dataset adapters."""
-
     @property
     def descriptor(self) -> DatasetDescriptor: ...
 
@@ -224,8 +208,6 @@ class DatasetAdapter(Protocol):
 
 
 class BaseDatasetAdapter(ABC):
-    """Shared base class providing load_dataset and load_evaluation_map helpers."""
-
     descriptor: DatasetDescriptor
 
     @property
@@ -246,7 +228,7 @@ class BaseDatasetAdapter(ABC):
         revision: str | None = None,
         **kwargs: Any,
     ) -> LoadedDataset:
-        """Load dataset samples alongside resolved DatasetInfo."""
+        ...
 
     def load(
         self,
@@ -285,7 +267,6 @@ class BaseDatasetAdapter(ABC):
 
 
 def validate_relative_ref(relative_ref: str) -> str:
-    """Validate and normalize a relative POSIX path in O(1) memory without filesystem syscalls."""
     if not isinstance(relative_ref, str):
         raise DatasetValidationError("Relative image reference must be a string")
     cleaned = relative_ref.strip()
@@ -323,7 +304,6 @@ def resolve_image_path(
     resolved_root: Path | None = None,
     require_exists: bool = False,
 ) -> Path:
-    """Join a validated relative path under root_dir; check existence & symlink escape on demand."""
     clean_ref = validate_relative_ref(relative_ref)
     base = Path(root_dir)
     candidate = base.joinpath(*clean_ref.split("/"))
@@ -338,7 +318,6 @@ def resolve_image_path(
 
 
 def compute_source_revision(paths: Sequence[Path]) -> str:
-    """Compute a fast order-independent sha256:<12hex> content fingerprint across source files."""
     if not paths:
         raise DatasetValidationError("Cannot compute revision of an empty file list")
     per_file: list[tuple[str, str]] = []
@@ -372,7 +351,6 @@ def apply_scope_filter(
     offset: int = 0,
     limit: int | None = None,
 ) -> list[T]:
-    """Enforce unique sample IDs, filter in O(1) preserving requested sample_ids order, and slice."""
     _require_strict_int(offset, "offset", minimum=0)
     if limit is not None:
         _require_strict_int(limit, "limit", minimum=1)
