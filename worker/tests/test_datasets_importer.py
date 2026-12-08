@@ -58,7 +58,6 @@ class DatasetImporterTests(unittest.TestCase):
             tpath.write_text(json.dumps(template), encoding="utf-8")
             rpath.write_text(json.dumps(separate_responses), encoding="utf-8")
 
-            # Mode 1: Single filled response_template.json
             single = import_historical_run(
                 dataset_id="mmhal",
                 responses_path=tpath,
@@ -75,7 +74,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual(single["samples"][0]["response"], "An orange cat.")
             self.assertEqual(single["samples"][0]["reference"], "A cat.")
 
-            # Mode 2: Separate responses + template join, sanitizing failed sample
             joined = import_historical_run(
                 dataset_id="mmhal",
                 responses_path=rpath,
@@ -225,11 +223,9 @@ class DatasetImporterTests(unittest.TestCase):
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             self.assertEqual(inspect_bundle(out_path)["outputs"], 1)
 
-            # Second run without --overwrite must fail cleanly to protect existing files
             dup = subprocess.run(cmd, capture_output=True, text=True)
             self.assertNotEqual(dup.returncode, 0)
 
-            # With --overwrite it succeeds
             subprocess.run([*cmd, "--overwrite"], check=True, capture_output=True, text=True)
 
     def test_import_rejects_mismatched_sample_ids_instead_of_silent_positional_pairing(self) -> None:
@@ -310,7 +306,6 @@ class DatasetImporterTests(unittest.TestCase):
             tpath.write_text(json.dumps(template), encoding="utf-8")
             rpath.write_text(json.dumps(reordered_responses), encoding="utf-8")
 
-            # Reordered two-file join must pair by composite HallusionBench ID, not row index
             joined = import_historical_run(
                 dataset_id="hallusionbench",
                 responses_path=rpath,
@@ -322,7 +317,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual(joined["samples"][0]["response"], "Yes, equal")
             self.assertEqual(joined["samples"][1]["response"], "Four")
 
-            # Sliced single-file import (limit=1) must also succeed
             sliced_src = root / "hb_single.json"
             sliced_src.write_text(
                 json.dumps([{**template[0], "response": "Yes"}, {**template[1], "response": "Four"}]),
@@ -353,7 +347,6 @@ class DatasetImporterTests(unittest.TestCase):
             )
             (tdir / "coco_pope_random.json").write_text("CORRUPT UNSELECTED SPLIT", encoding="utf-8")
 
-            # Zero-padded string question_id "007" in response + broken unselected split file
             (rdir / "coco_pope_adversarial.json").write_text(
                 '{"question_id": "007", "prediction": "Yes, a red bus."}\n',
                 encoding="utf-8",
@@ -372,7 +365,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual(bundle["samples"][0]["sample_id"], "pope-adversarial-7")
             self.assertEqual(bundle["samples"][0]["response"], "Yes, a red bus.")
 
-            # Duplicate sample_id in POPE response directory must raise DatasetValidationError
             (rdir / "coco_pope_adversarial.json").write_text(
                 '{"question_id": 7, "prediction": "First"}\n{"question_id": "07", "prediction": "Dup"}\n',
                 encoding="utf-8",
@@ -421,7 +413,6 @@ class DatasetImporterTests(unittest.TestCase):
             tpath.write_text(json.dumps(template), encoding="utf-8")
             rpath.write_text(json.dumps(idless_responses_no_q), encoding="utf-8")
 
-            # Single-file ID-less MMHal with limit=1
             limited = import_historical_run(
                 dataset_id="mmhal",
                 responses_path=tpath,
@@ -433,7 +424,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual([s["sample_id"] for s in limited["samples"]], ["mmhal-000"])
             self.assertEqual(limited["samples"][0]["response"], "First ans")
 
-            # Single-file ID-less MMHal with offset=1, limit=1
             offset_one = import_historical_run(
                 dataset_id="mmhal",
                 responses_path=tpath,
@@ -446,7 +436,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual([s["sample_id"] for s in offset_one["samples"]], ["mmhal-001"])
             self.assertEqual(offset_one["samples"][0]["response"], "Second ans")
 
-            # Two-file ID-less MMHal without question field, reordered sample_ids
             reordered = import_historical_run(
                 dataset_id="mmhal",
                 responses_path=rpath,
@@ -460,7 +449,6 @@ class DatasetImporterTests(unittest.TestCase):
             self.assertEqual(reordered["samples"][0]["response"], "Third ans")
             self.assertEqual(reordered["samples"][1]["response"], "First ans")
 
-            # Shorter partial ID-less response file + limit=1 must fail loudly
             partial_rpath = root / "mmhal_resp_partial.json"
             partial_rpath.write_text(json.dumps([{"model_answer": "Only one"}]), encoding="utf-8")
             with self.assertRaisesRegex(DatasetValidationError, "Missing response record"):
@@ -474,7 +462,6 @@ class DatasetImporterTests(unittest.TestCase):
                     limit=1,
                 )
 
-            # Whitespace-only model_answer template must be rejected
             whitespace_tpl = root / "mmhal_ws.json"
             whitespace_tpl.write_text(
                 json.dumps([{"image_filename": "001.jpg", "question": "Q?", "gt_answer": "A", "model_answer": "   \t "}]),
@@ -561,6 +548,49 @@ class DatasetImporterTests(unittest.TestCase):
             bundle = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual([s["sample_id"] for s in bundle["samples"]], ["mmhal-002"])
             self.assertEqual(bundle["samples"][0]["response"], "R3")
+
+    def test_import_smollvlm_historical_ids_and_raw_responses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            template = folder / "response_template.json"
+            responses = folder / "predictions.jsonl"
+            template.write_text(
+                json.dumps(
+                    [
+                        {"image_filename": "a.jpg", "question": "Q0?", "gt_answer": "A0"},
+                        {"image_filename": "b.jpg", "question": "Q1?", "gt_answer": "A1"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            rows = [
+                {"sample_id": "mmhal-001", "question": "Q1?", "raw_prediction": " raw 1 "},
+                {"sample_id": "mmhal-000", "question": "Q0?", "raw_prediction": " raw 0 "},
+            ]
+
+            def write_rows() -> None:
+                responses.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+
+            def import_run() -> dict:
+                return import_historical_run(
+                    dataset_id="mmhal",
+                    responses_path=responses,
+                    template_path=template,
+                    run_id="historical",
+                    model_id="demo/model",
+                    model_label="Demo",
+                )
+
+            write_rows()
+            bundle = import_run()
+            self.assertEqual(
+                [(row["sample_id"], row["response"]) for row in bundle["samples"]],
+                [("mmhal-000", " raw 0 "), ("mmhal-001", " raw 1 ")],
+            )
+            rows[0]["question"] = "Wrong question"
+            write_rows()
+            with self.assertRaisesRegex(DatasetValidationError, "question does not match"):
+                import_run()
 
 
     def test_import_smollvlm_historical_ids_and_raw_responses(self) -> None:
