@@ -15,7 +15,8 @@ $env:VLM_WORKER_CONFIG = ".cache/web-mmhal-worker.json"
 python -m d05.worker.mmhal_review `
   --ground-truth .cache/d05-review-input/evaluation.jsonl `
   --output-dir artifacts/d05-mmhal `
-  --experiment-id mmhal-d03-review `
+  --experiment-id mmhal-d03-v1 `
+  --detector-version v1 `
   --review-visibility previously-public
 ```
 
@@ -24,6 +25,19 @@ Chọn `--review-visibility internal` nếu tập chỉ lưu hành nội bộ. T
 Mở tab [Đánh giá detector](http://127.0.0.1:5173/#/detector-evaluation). API đọc `artifacts/d05-mmhal/web-result.json`, còn `per_sample_results.csv` là bảng theo mã mẫu. Trang web có số ca bắt đúng, bỏ sót, báo nhầm, chưa kết luận, ma trận đối chiếu và bằng chứng theo từng dòng.
 
 Ô **Bỏ sót lỗi** đếm các ca có lỗi theo nhãn D02 nhưng bị detector gắn nhãn Đúng. Ca có lỗi mà detector để chưa kết luận nằm ở nhóm riêng. Recall trên tất cả ca lỗi tính cả các ca thiếu kết luận hoặc lỗi kỹ thuật trong mẫu số. Với tập đã công bố, diễn giải kết quả như một đánh giá hồi cứu.
+
+## So sánh D03 v1 và v2
+
+Chạy lại lệnh trên với cùng tệp nhãn và snapshot, dùng `--detector-version v2 --output-dir artifacts/d05-mmhal-v2 --experiment-id mmhal-d03-v2`. Sau đó ghép kết quả theo từng mẫu:
+
+```powershell
+python -m d05.worker.compare_visual `
+  --before artifacts/d05-mmhal/web-result.json `
+  --after artifacts/d05-mmhal-v2/web-result.json `
+  --output artifacts/d05-mmhal-v2/web-comparison.json
+```
+
+API tự hiển thị bảng trước/sau trong tab **Đánh giá detector** khi tệp so sánh trỏ đúng lần chạy gốc. Tệp so sánh yêu cầu cùng nhãn, checkpoint, ảnh tham chiếu và nội dung từng mẫu. Nếu dùng chính tập đã xem để cải thiện detector, kết quả trước/sau là kiểm tra hồi cứu. Đo khả năng tổng quát cần một tập đã review và chưa dùng khi chỉnh detector.
 
 ---
 
