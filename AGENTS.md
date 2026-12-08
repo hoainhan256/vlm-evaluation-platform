@@ -1,6 +1,6 @@
 # Hướng dẫn cho người phát triển và trợ lý AI
 
-Đây là website thực tập đánh giá mô hình thị giác ngôn ngữ. React và Node.js đọc kết quả từ fixture, MongoDB hoặc run bundle cục bộ của worker. Luồng tạo benchmark trên web có chế độ giả lập và pilot SmolVLM2 trên MMHal qua Python. Chấm benchmark và detect được xử lý riêng.
+Đây là website thực tập đánh giá mô hình thị giác ngôn ngữ. React và Node.js đọc kết quả từ fixture, MongoDB hoặc run bundle cục bộ của worker. Pilot web SmolVLM2 × MMHal hỗ trợ suy luận, nhập điểm B06 và detect D03/D04. Detect có thể dùng lại các câu trả lời đã lưu, kể cả trước khi nhập điểm.
 
 ## Đọc trước khi sửa
 

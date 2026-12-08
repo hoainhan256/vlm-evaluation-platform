@@ -1,19 +1,21 @@
+import { useState } from 'react';
 import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
 import { CaseStateNotice } from './CaseStateNotice';
 import { FindingCard } from './FindingCard';
 
-function SampleImage({ imageRef, question }) {
+function SampleImage({ imageRef, imageUrl, question }) {
+  const [broken, setBroken] = useState(false);
   if (!imageRef) {
     return <div className="image-placeholder">Mẫu chỉ có văn bản, không có ảnh.</div>;
   }
-  if (!imageRef.startsWith('/demo/')) {
+  if (broken || (!imageUrl && !imageRef.startsWith('/demo/'))) {
     return <div className="image-placeholder">Ảnh chưa có bản xem trước.</div>;
   }
-  return <img src={imageRef} alt={`Hình minh họa cho câu hỏi: ${question}`} />;
+  return <img src={imageUrl || imageRef} onError={() => setBroken(true)} alt={`Ảnh cho câu hỏi: ${question}`} />;
 }
 
-export function CaseDetail({ sample }) {
+export function CaseDetail({ sample, imageUrl, detectionError }) {
   if (!sample) {
     return <p>Chưa có ca để hiển thị.</p>;
   }
@@ -30,7 +32,7 @@ export function CaseDetail({ sample }) {
       <h2>{sample.question}</h2>
 
       <div className="sample-body">
-        <SampleImage imageRef={sample.image_ref} question={sample.question} />
+        <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl} question={sample.question} />
         <div>
           <h3>Câu trả lời mô hình</h3>
           <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
@@ -64,7 +66,9 @@ export function CaseDetail({ sample }) {
       </div>
 
       <h3>Phát hiện theo mẫu</h3>
-      <CaseStateNotice state={state} sample={sample} />
+      {detectionError
+        ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
+        : <CaseStateNotice state={state} sample={sample} />}
 
       {sample.verdict === 'uncertain' && (
         <p className="notice">

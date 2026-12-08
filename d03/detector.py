@@ -66,14 +66,14 @@ def detect_false_premise_sample(
             f"Câu hỏi ('{question}') có tiền đề cần kiểm chứng và mô hình trả lời khẳng định ('{response}'), "
             "nhưng thiếu dữ liệu tham chiếu/bằng chứng để kết luận chắc chắn."
         )
-    elif has_premise_cue and resp_pushes_back:
+    elif has_premise_cue and ref_denies and resp_pushes_back:
         verdict = "supported"
         evidence = (
             f"Câu hỏi có giả định tiền đề ('{question}'), và câu trả lời ('{response}') đã nhận diện/từ chối "
             "hoặc phản hồi thận trọng phù hợp với ngữ cảnh."
         )
     else:
-        verdict = "supported" if response else "uncertain"
+        verdict = "uncertain"
         evidence = (
             f"Không ghi nhận mâu thuẫn tiền đề rõ rệt giữa câu hỏi ('{question}'), tham chiếu ('{reference or 'N/A'}') "
             f"và câu trả lời ('{response or 'N/A'}')."

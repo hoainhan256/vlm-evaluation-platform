@@ -1,8 +1,4 @@
-"""D04 integration for running D03 on completed samples in a run bundle.
-
-D03 currently reasons from text fields and does not inspect ``image_ref``.
-This module preserves that limitation and does not claim visual verification.
-"""
+"""D04 integrates an injected detector into completed samples of a run bundle."""
 
 from __future__ import annotations
 

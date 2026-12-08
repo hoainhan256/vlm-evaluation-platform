@@ -253,6 +253,9 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         && canRetry && counts.completed > 0 && !counts.queued && !counts.running
         && <MMHalJudging key={run.run_id} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
+      {run?.source === 'worker' && run.dataset.id === 'mmhal' && (
+        <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>Mở ảnh và kiểm tra từng mẫu</a></p>
+      )}
       {run && runSamples.length > 0 && <SampleTable key={run.run_id} samples={runSamples} />}
     </article>
   );

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getJson } from './api';
 import { CaseDetail } from './components/CaseDetail';
 import { CaseList } from './components/CaseList';
 import { RunPicker } from './components/RunPicker';
+import { MMHalDetect } from './components/MMHalDetect';
 import { CASE_FILTERS, filterCases, pickDefaultCase, toCase } from './lib/cases';
 import { formatMetric } from './lib/format';
 import { readUrlState, writeUrlState } from './lib/url';
@@ -17,6 +18,12 @@ export function App() {
     CASE_FILTERS.some((item) => item.id === initial.filter) ? initial.filter : 'all',
   );
   const [error, setError] = useState('');
+  const [detection, setDetection] = useState(null);
+  const refreshDetectedRun = useCallback((detectedId) => {
+    getJson(`/api/runs/${encodeURIComponent(detectedId)}`)
+      .then((data) => setRun((current) => current?.run_id === detectedId ? data : current))
+      .catch((err) => setError(err.message));
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,6 +77,7 @@ export function App() {
   }, [runId, caseId, filter]);
 
   const selected = cases.find((item) => item.sample_id === caseId) ?? null;
+  const canDetect = run?.source === 'worker' && run.dataset.id === 'mmhal' && run.run_id.startsWith('web-');
 
   function changeRun(nextRunId) {
     setError('');
@@ -125,6 +133,8 @@ export function App() {
                 {run.benchmark.evaluated_samples} mẫu được chấm
               </p>
             )}
+            {canDetect && <MMHalDetect key={run.run_id} run={run} selected={selected}
+              onState={setDetection} onComplete={refreshDetectedRun} />}
 
             <div className="workspace">
               <CaseList
@@ -134,7 +144,12 @@ export function App() {
                 caseId={caseId}
                 onSelect={setCaseId}
               />
-              <CaseDetail sample={selected} />
+              <CaseDetail sample={selected}
+                imageUrl={canDetect && selected?.image_ref
+                  ? `/api/runs/${encodeURIComponent(run.run_id)}/samples/${encodeURIComponent(selected.sample_id)}/image`
+                  : null}
+                detectionError={detection?.runId === run.run_id
+                  ? detection.errors.find((item) => item.sample_id === selected?.sample_id)?.error : null} />
             </div>
           </>
         )}

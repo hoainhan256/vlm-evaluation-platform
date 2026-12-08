@@ -17,6 +17,8 @@ Giao diện có ba tab **Kết quả**, **Tạo benchmark** và **Theo dõi**. M
 
 Để chạy SmolVLM2 thật từ hai tab này, cấu hình API và worker theo [hướng dẫn pilot SmolVLM2 × MMHal](docs/B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Sau khi có đầu ra, dùng mục **Chấm MMHal bằng GPT-6** ở tab **Theo dõi** để tải gói chấm, nhập điểm và xem kết quả từng mẫu. Xem [hướng dẫn B06](docs/B06_EVALUATOR.md#chấm-mmhal-trên-web).
 
+Trong **Theo dõi**, chọn **Mở ảnh và kiểm tra từng mẫu**, sau đó bấm **Kiểm tra các mẫu đã có đầu ra**. Detect đọc ảnh MMHal gốc và kiểm tra chi tiết trong câu trả lời đã lưu. Có thể dùng Detect ngay khi có đáp án, kể cả khi chưa chấm điểm B06. [Hướng dẫn D03 và D04](d03/README.md)
+
 ## Dùng MongoDB đã cài trên máy
 
 1. Kiểm tra dịch vụ MongoDB đã chạy và sửa `MONGODB_URI` nếu khác địa chỉ mặc định. Nếu chưa cài MongoDB và có Docker, chạy `docker compose up -d mongo`.

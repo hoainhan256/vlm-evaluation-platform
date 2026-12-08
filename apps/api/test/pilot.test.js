@@ -19,10 +19,12 @@ test('the web HTTP client creates, reads and retries a Python job by canonical M
     const source = join(dir, 'response_template.json');
     const config = join(dir, 'worker.json');
     const artifacts = join(dir, 'runs');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/j3ioAAAAASUVORK5CYII=', 'base64');
+    await Promise.all([0, 1, 2].map((i) => writeFile(join(dir, `sample-${i}.png`), image)));
     await writeFile(source, JSON.stringify(['First', 'Second', 'Third'].map((question, i) => ({
-      question, gt_answer: 'Reference text', image_filename: `sample-${i}.jpg`, image_content: ['object'],
+      question, gt_answer: 'Reference text', image_filename: `sample-${i}.png`, image_content: ['object'],
     }))));
-    await writeFile(config, JSON.stringify({ datasets: { mmhal: { source } } }));
+    await writeFile(config, JSON.stringify({ datasets: { mmhal: { source, image_dir: dir } } }));
     const store = fixtureStore();
     pilot = await createLocalPilot(store, {
       ...process.env, VLM_WORKER_CONFIG: config, VLM_ARTIFACT_ROOT: artifacts,
@@ -64,22 +66,51 @@ test('the web HTTP client creates, reads and retries a Python job by canonical M
     const partial = await backend.getRun(job.run_id);
     assert.deepEqual(partial.samples.map((sample) => sample.status), ['completed', 'failed', 'completed']);
     assert.ok(!partial.samples[0].response.includes('Reference text'));
+    const imageApi = `${baseUrl}/runs/${job.run_id}/samples/mmhal-000/image`;
+    const preview = await fetch(imageApi);
+    assert.equal(preview.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await preview.arrayBuffer()), image);
+    const rawPathForDetect = join(artifacts, job.run_id, 'run-bundle.json');
+    const rawPartial = await readFile(rawPathForDetect, 'utf8');
+    const detectApi = `${baseUrl}/runs/${job.run_id}/detect`;
+    const submitDetect = (body = {}) => fetch(detectApi, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    async function waitForDetection(id) {
+      const expires = Date.now() + 25000;
+      while (Date.now() < expires) {
+        const state = await fetch(detectApi).then((response) => response.json());
+        if (state.job?.job_id === id && ['completed', 'failed'].includes(state.job.status)) return state;
+        await delay(75);
+      }
+      throw new Error('Timed out waiting for D04');
+    }
+    const reused = await submitDetect().then((response) => response.json());
+    assert.equal(reused.depends_on, null);
+    const firstDetection = await waitForDetection(reused.job_id);
+    assert.deepEqual(firstDetection.job.result.processed_sample_ids, ['mmhal-000', 'mmhal-002']);
+    assert.equal((await backend.listJobs()).jobs.length, 1);
+    assert.equal(await readFile(rawPathForDetect, 'utf8'), rawPartial);
+    assert.equal((await backend.getRun(job.run_id)).samples[0].findings[0].verdict, 'uncertain');
     await assert.rejects(
       backend.createJob(buildRetryPayload({ runId: job.run_id, sampleIds: ['mmhal-000'] })),
       { status: 409 },
     );
-    const [retry, duplicate] = await Promise.allSettled([
-      backend.createJob(buildRetryPayload({ runId: job.run_id, sampleIds: ['mmhal-001'] })),
-      backend.createJob(buildRetryPayload({ runId: job.run_id, sampleIds: ['mmhal-001'] })),
+    const submissions = await Promise.all([
+      submitDetect({ sample_ids: ['mmhal-001'] }),
+      submitDetect({ sample_ids: ['mmhal-001'] }),
     ]);
-    assert.equal(retry.status, 'fulfilled');
-    assert.equal(duplicate.status, 'rejected');
-    assert.equal(duplicate.reason.status, 409);
-    const recovered = await waitForJob(retry.value.job_id);
+    assert.deepEqual(submissions.map((item) => item.status).sort(), [201, 409]);
+    const followup = await submissions.find((item) => item.status === 201).json();
+    const recovered = await waitForJob(followup.depends_on);
     assert.equal(recovered.status, 'completed');
+    assert.deepEqual(recovered.sample_ids, ['mmhal-001']);
     assert.deepEqual(recovered.progress, { requested: 1, outputs: 1, failed: 0, running: 0 });
+    const afterDependency = await waitForDetection(followup.job_id);
+    assert.deepEqual(afterDependency.job.result.processed_sample_ids, ['mmhal-001']);
     const run = await backend.getRun(job.run_id);
     assert.equal(run.progress.outputs, 3);
+    assert.ok(run.samples.every((sample) => sample.findings.length === 1));
     assert.equal(run.samples[0].response, partial.samples[0].response);
     const meta = JSON.parse(await readFile(join(artifacts, job.run_id, 'meta.json'), 'utf8'));
     assert.deepEqual(meta.attempts, { 'mmhal-000': 1, 'mmhal-001': 2, 'mmhal-002': 1 });
@@ -115,10 +146,19 @@ test('the web HTTP client creates, reads and retries a Python job by canonical M
     assert.equal(evaluated.samples[1].evaluation.result.judge_explanation, 'Lý do 1');
     assert.equal(evaluated.samples[2].evaluation.result.below_threshold, false);
     assert.deepEqual(evaluated.samples.map((sample) => sample.response), run.samples.map((sample) => sample.response));
-    assert.deepEqual(await backend.getRun(job.run_id), evaluated);
+    const mergedResults = await backend.getRun(job.run_id);
+    assert.deepEqual(mergedResults.benchmark, evaluated.benchmark);
+    assert.ok(mergedResults.samples.every((sample) => sample.findings.length === 1 && sample.evaluation));
     assert.equal(await readFile(rawPath, 'utf8'), sourceBefore);
     await writeFile(rawPath, sourceBefore + '\n');
     assert.equal((await backend.getRun(job.run_id)).benchmark, null);
+    await writeFile(join(dir, 'sample-0.png'), Buffer.concat([image, Buffer.from('changed')]));
+    assert.equal((await fetch(imageApi)).status, 404);
+    const badImage = await submitDetect({ sample_ids: ['mmhal-000'] }).then((response) => response.json());
+    const technical = await waitForDetection(badImage.job_id);
+    assert.equal(technical.job.status, 'failed');
+    assert.equal(technical.errors[0].sample_id, 'mmhal-000');
+    assert.deepEqual((await backend.getRun(job.run_id)).samples[0].findings, []);
   } finally {
     server?.close();
     await pilot?.close();

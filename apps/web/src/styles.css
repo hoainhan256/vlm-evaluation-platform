@@ -16,6 +16,9 @@ h1 { font-size: clamp(1.8rem, 4vw, 2.9rem); letter-spacing: -.045em; margin: 0; 
 .run-select { display: grid; gap: 6px; font-weight: 650; margin-top: 22px; max-width: 460px; }
 select { max-width: 100%; padding: 9px; font: inherit; background: white; border: 1px solid #b4c8bd; border-radius: 6px; color: inherit; }
 .notice { padding: 12px 15px; background: #e7efe3; border-left: 3px solid #558763; }
+.detect-controls { margin-block: 16px; }
+.detect-controls h2 { margin-top: 0; }
+.detect-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .metrics, .workspace { display: grid; gap: 14px; margin-top: 20px; }
 .metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .metrics > div, nav, .detail { background: #fff; border: 1px solid #d6e0d8; border-radius: 10px; }

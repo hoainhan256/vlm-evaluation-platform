@@ -7,11 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
 import { validateBundle } from './contracts.js';
+import { createPilotDetector } from './pilot-detect.js';
 
 const runPython = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const webRunId = /^web-[0-9a-f-]{36}$/;
 const active = (job) => job.status === 'queued' || job.status === 'running';
+const isInference = (job) => job.runner === 'b03-local';
+const isDetection = (job) => job.runner === 'd04-local';
 
 function progressOf(job, run) {
   const byId = new Map(run?.samples.map((sample) => [sample.sample_id, sample]));
@@ -34,6 +37,10 @@ export async function createLocalPilot(store, env = process.env) {
     timeout: 60 * 60 * 1000,
   };
   const python = env.VLM_PYTHON || 'python';
+  const detector = createPilotDetector({
+    root,
+    invoke: async (args, options) => (await runPython(python, args, { ...childOptions, ...options })).stdout,
+  });
   const { stdout } = await runPython(python, ['-m', 'worker.runner.catalog'], {
     ...childOptions, timeout: 30000,
   });
@@ -62,19 +69,20 @@ export async function createLocalPilot(store, env = process.env) {
   async function getRun(runId) {
     const raw = await readRawRun(runId);
     if (!raw) return null;
+    let run = raw.run;
     try {
       const saved = JSON.parse(await readFile(join(root, runId, 'mmhal-evaluation.json'), 'utf8'));
       if (saved.run_fingerprint === raw.fingerprint && saved.run?.run_id === runId) {
-        return validateBundle(saved.run);
+        run = validateBundle(saved.run);
       }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    return raw.run;
+    return validateBundle(await detector.decorate(run));
   }
 
   async function managedJobs() {
-    return (await store.listJobs()).filter((job) => job.runner === 'b03-local');
+    return (await store.listJobs()).filter((job) => isInference(job) || isDetection(job));
   }
 
   async function publicJob(job) {
@@ -93,7 +101,7 @@ export async function createLocalPilot(store, env = process.env) {
     let exitCode;
     let progress = progressOf(job, null);
     try {
-      const resume = job.retry_of || (job.recovering && await getRun(job.run_id));
+      const resume = job.retry_of || (job.recovering && await readRawRun(job.run_id));
       const explicitRetry = job.retry_of && !job.recovering;
       const spec = {
         job_schema_version: '0.1',
@@ -116,7 +124,7 @@ export async function createLocalPilot(store, env = process.env) {
         exitCode = error.code;
         if (exitCode !== 1) console.error('B03 subprocess failed', job.job_id, exitCode ?? error.signal);
       }
-      progress = progressOf(job, await getRun(job.run_id));
+      progress = progressOf(job, (await readRawRun(job.run_id))?.run);
     } catch (error) {
       console.error('Could not run B03 job', job.job_id, error.name);
     } finally {
@@ -133,16 +141,38 @@ export async function createLocalPilot(store, env = process.env) {
     }, 'running');
   }
 
+  async function executeDetection(job) {
+    let result = null;
+    try {
+      const raw = await readRawRun(job.run_id);
+      if (raw) result = await detector.execute(raw, job.sample_ids);
+    } catch (error) {
+      console.error('D04 subprocess failed', job.job_id, error.code ?? error.name);
+    }
+    const ok = Boolean(result?.processed_sample_ids.length);
+    await store.updateJob(job.job_id, {
+      status: ok ? 'completed' : 'failed',
+      finished_at: new Date().toISOString(),
+      result,
+      error: ok ? null : 'Không kiểm tra được mẫu nào. Xem lỗi kỹ thuật theo mẫu hoặc kiểm tra worker.',
+    }, 'running');
+  }
+
   async function drain() {
     while (!stopping) {
-      const next = (await managedJobs()).filter((job) => job.status === 'queued').at(-1);
+      const jobs = await managedJobs();
+      const activeIds = new Set(jobs.filter(active).map((job) => job.job_id));
+      const next = jobs.filter((job) => job.status === 'queued' && !activeIds.has(job.depends_on)).at(-1);
       if (!next || stopping) return;
       const claimed = await store.updateJob(next.job_id, {
         status: 'running',
         phase: 'loading_model',
         started_at: new Date().toISOString(),
       }, 'queued');
-      if (claimed) await execute(claimed);
+      if (claimed) {
+        if (isDetection(claimed)) await executeDetection(claimed);
+        else await execute(claimed);
+      }
     }
   }
 
@@ -165,15 +195,82 @@ export async function createLocalPilot(store, env = process.env) {
   router.get('/models', (_request, response) => response.json({ models }));
   router.get('/datasets', (_request, response) => response.json({ datasets }));
   router.get('/jobs', async (_request, response) => {
-    response.json({ jobs: await Promise.all((await managedJobs()).map(publicJob)) });
+    response.json({ jobs: await Promise.all((await managedJobs()).filter(isInference).map(publicJob)) });
   });
   router.get('/jobs/:id', async (request, response) => {
     const job = await store.getJob(request.params.id);
-    if (job?.runner !== 'b03-local') return response.status(404).json({ error: 'Job không tồn tại.' });
+    if (!job || !isInference(job)) return response.status(404).json({ error: 'Job không tồn tại.' });
     return response.json(await publicJob(job));
   });
   router.patch('/jobs/:id/status', (_request, response) => {
     response.status(405).json({ error: 'Trạng thái job do worker cập nhật.' });
+  });
+
+  async function queueInferenceRetry(jobs, sampleIds) {
+    const original = jobs.find((job) => !job.retry_of);
+    const { run_id, model, dataset, runner_config, all_sample_ids } = original;
+    return store.createJob({
+      run_id, model, dataset, runner_config, all_sample_ids, retry_of: original.job_id,
+      runner: 'b03-local', kind: 'infer', sample_ids: sampleIds, phase: 'queued',
+    });
+  }
+
+  router.get('/runs/:id/samples/:sampleId/image', async (request, response) => {
+    const raw = await readRawRun(request.params.id);
+    if (!raw?.run.samples.some((sample) => sample.sample_id === request.params.sampleId && sample.image_ref)) {
+      return response.status(404).json({ error: 'Không tìm thấy ảnh của mẫu.' });
+    }
+    const image = await detector.image(raw.run.run_id, request.params.sampleId);
+    if (!image) return response.status(404).json({ error: 'Ảnh gốc không còn hoặc không khớp dữ liệu lượt chạy.' });
+    response.set('X-Content-Type-Options', 'nosniff').set('Cache-Control', 'private, no-store');
+    return response.type(image.content_type).send(image.bytes);
+  });
+
+  router.get('/runs/:id/detect', async (request, response) => {
+    const raw = await readRawRun(request.params.id);
+    if (raw?.run.dataset.id !== 'mmhal') return response.status(404).json({ error: 'Không tìm thấy lượt MMHal.' });
+    const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
+    const state = await detector.read(raw.run);
+    return response.json({
+      job: job ?? null,
+      detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision } : null,
+      errors: (state?.rows ?? []).filter((row) => row.error).map((row) => ({
+        sample_id: row.sample_id, error: row.error,
+      })),
+    });
+  });
+
+  router.post('/runs/:id/detect', async (request, response) => {
+    const submit = submissions.then(async () => {
+      if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
+      const raw = await readRawRun(request.params.id);
+      if (raw?.run.dataset.id !== 'mmhal') return response.status(404).json({ error: 'Không tìm thấy lượt MMHal.' });
+      const run = raw.run;
+      const jobs = (await managedJobs()).filter((job) => job.run_id === run.run_id);
+      const inference = jobs.filter(isInference);
+      if (!inference.length) return response.status(404).json({ error: 'Lượt suy luận không thuộc worker web.' });
+      if (jobs.some(active)) return response.status(409).json({ error: 'Lượt chạy đã có job đang chờ hoặc đang chạy.' });
+      const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
+      const hasResponse = (sample) => sample.status === 'completed' && Boolean(sample.response?.trim());
+      const sampleIds = request.body?.sample_ids ?? run.samples.filter(hasResponse).map((sample) => sample.sample_id);
+      if (!Array.isArray(sampleIds) || !sampleIds.length || sampleIds.length > 100
+        || new Set(sampleIds).size !== sampleIds.length || sampleIds.some((sampleId) => !byId.has(sampleId))) {
+        return response.status(400).json({ error: 'Chọn ít nhất một mã mẫu hợp lệ trong lượt này.' });
+      }
+      const missing = sampleIds.filter((sampleId) => !hasResponse(byId.get(sampleId)));
+      if (missing.some((sampleId) => byId.get(sampleId).status !== 'failed')) {
+        return response.status(409).json({ error: 'Có mẫu chưa suy luận xong.', missing_inference_sample_ids: missing });
+      }
+      const dependency = missing.length ? await queueInferenceRetry(inference, missing) : null;
+      const job = await store.createJob({
+        run_id: run.run_id, kind: 'detect', runner: 'd04-local', sample_ids: sampleIds,
+        depends_on: dependency?.job_id ?? null,
+      });
+      kick();
+      return response.status(201).json(job);
+    });
+    submissions = submit.catch(() => {});
+    return submit;
   });
 
   async function judgingInput(runId, response) {
@@ -182,7 +279,7 @@ export async function createLocalPilot(store, env = process.env) {
       response.status(404).json({ error: 'Không tìm thấy lượt suy luận MMHal.' });
       return null;
     }
-    const jobs = (await managedJobs()).filter((job) => job.run_id === runId);
+    const jobs = (await managedJobs()).filter((job) => isInference(job) && job.run_id === runId);
     const completed = raw.run.samples.filter((sample) => sample.status === 'completed');
     if (!jobs.length || jobs.some(active) || !completed.length || raw.run.samples.some((sample) => active(sample))) {
       response.status(409).json({ error: 'Đợi lượt suy luận kết thúc và có câu trả lời trước khi chấm.' });
@@ -299,7 +396,7 @@ export async function createLocalPilot(store, env = process.env) {
           all_sample_ids: ids,
         };
       } else {
-        const jobs = (await managedJobs()).filter((job) => job.run_id === body.run_id);
+        const jobs = (await managedJobs()).filter((job) => isInference(job) && job.run_id === body.run_id);
         const [latest] = jobs;
         if (!latest) return response.status(404).json({ error: 'Lượt chạy không tồn tại.' });
         if (jobs.some(active)) return response.status(409).json({ error: 'Lượt chạy còn job đang hoạt động.' });
@@ -308,10 +405,9 @@ export async function createLocalPilot(store, env = process.env) {
         if (ids.some((id) => !failed.has(id))) {
           return response.status(409).json({ error: 'Chỉ có thể thử lại các mẫu bị lỗi của lượt chạy này.' });
         }
-        const { run_id, model, dataset, runner_config, all_sample_ids } = latest;
-        // Use the original job, which is present in the runner metadata even after a failed retry.
-        const original = jobs.find((job) => !job.retry_of);
-        data = { run_id, model, dataset, runner_config, all_sample_ids, retry_of: original.job_id };
+        const job = await queueInferenceRetry(jobs, ids);
+        kick();
+        return response.status(201).json(await publicJob(job));
       }
       const job = await store.createJob({
         ...data, runner: 'b03-local', kind: 'infer', sample_ids: ids, phase: 'queued',
