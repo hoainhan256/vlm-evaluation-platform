@@ -1,5 +1,6 @@
 
 import express from 'express';
+import { readFile } from 'node:fs/promises';
 import {
   validateCreateJob,
   isValidJobStatus,
@@ -16,7 +17,9 @@ const ALLOWED_TRANSITIONS = {
   failed: [],
 };
 
-export function createApp(store, pilot = null) {
+export function createApp(store, pilot = null, {
+  detectorReportPath = new URL('../../../artifacts/d05-mmhal/web-result.json', import.meta.url),
+} = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -32,6 +35,24 @@ export function createApp(store, pilot = null) {
       status: 'ok',
       storage: store.mode,
     });
+  });
+
+  app.get('/api/detector-evaluation', async (_request, response) => {
+    let report;
+    try {
+      report = JSON.parse(await readFile(detectorReportPath, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return response.status(404).json({ error: 'Chưa có kết quả D05 cục bộ. Chạy đánh giá trên tập đã review để tạo báo cáo.' });
+      }
+      throw error;
+    }
+    if (report.d05_schema_version !== '1.0' || !Array.isArray(report.per_sample_rows)
+      || report.overall?.counts?.total_ground_truth !== report.per_sample_rows.length || !report.experiment) {
+      throw new Error('Invalid D05 result');
+    }
+    response.set('Cache-Control', 'no-store');
+    return response.json(report);
   });
 
   // ====================================================

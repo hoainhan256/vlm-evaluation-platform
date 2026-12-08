@@ -19,6 +19,8 @@ Giao diện có ba tab **Kết quả**, **Tạo benchmark** và **Theo dõi**. M
 
 Trong **Theo dõi**, chọn **Mở ảnh và kiểm tra từng mẫu**, sau đó bấm **Kiểm tra các mẫu đã có đầu ra**. Detect đọc ảnh MMHal gốc và kiểm tra chi tiết trong câu trả lời đã lưu. Có thể dùng Detect ngay khi có đáp án, kể cả khi chưa chấm điểm B06. [Hướng dẫn D03 và D04](d03/README.md)
 
+Tab **Đánh giá detector** hiển thị số ca bắt đúng, bỏ sót, báo nhầm và chưa kết luận trên tập có nhãn D02. [Hướng dẫn chạy D05](d05/README.md#đánh-giá-mmhal-và-xem-trên-web)
+
 ## Dùng MongoDB đã cài trên máy
 
 1. Kiểm tra dịch vụ MongoDB đã chạy và sửa `MONGODB_URI` nếu khác địa chỉ mặc định. Nếu chưa cài MongoDB và có Docker, chạy `docker compose up -d mongo`.

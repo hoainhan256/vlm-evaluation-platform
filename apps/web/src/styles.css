@@ -59,6 +59,18 @@ pre { overflow: auto; }
 .finding-head code { font-size: .75rem; color: #527366; }
 .muted { color: #49635a; }
 .notice.error { background: #f9e8e0; border-left-color: #b3472b; }
+.evaluation-table-wrap { overflow-x: auto; }
+.evaluation-table-wrap table { border-collapse: collapse; background: #fff; }
+.evaluation-table-wrap caption { font-weight: 650; text-align: left; padding-block: 12px; }
+.evaluation-table-wrap th, .evaluation-table-wrap td { padding: 10px; border-bottom: 1px solid #d6e0d8; text-align: left; }
+.evaluation-matrix .matching { background: #e8f3e9; font-weight: 650; }
+.evaluation-samples { margin-top: 24px; }
+.evaluation-samples label { margin-right: 8px; }
+.evaluation-cases { width: 100%; }
+.evaluation-cases summary { cursor: pointer; }
+.evaluation-evidence { min-width: min(240px, 56vw); }
+.evaluation-evidence dt { font-weight: 650; margin-top: 7px; }
+.evaluation-evidence dd { margin-inline-start: 0; }
 @media (max-width: 670px) {
   main { padding-inline: 15px; }
   .workspace { grid-template-columns: 1fr; }
