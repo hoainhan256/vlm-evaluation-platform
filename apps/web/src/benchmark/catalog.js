@@ -121,15 +121,21 @@ export function findDataset(id, datasets = DATASETS) {
 
 /** Mã mẫu trong fixture: tiền tố + vị trí (bắt đầu từ 1), đệm số 0. */
 export function sampleIdFor(dataset, position) {
+  if (dataset.sample_ids) return dataset.sample_ids[position - 1];
   const width = Math.max(3, String(dataset.total).length);
-  return `${dataset.id_prefix}-${String(position).padStart(width, '0')}`;
+  const offset = dataset.id === 'mmhal' ? 1 : 0;
+  return `${dataset.id_prefix}-${String(position - offset).padStart(width, '0')}`;
 }
 
 /** Ngược của sampleIdFor: trả về vị trí (từ 1) hoặc null nếu mã không thuộc dataset. */
 export function positionOfSampleId(dataset, sampleId) {
+  if (dataset.sample_ids) {
+    const index = dataset.sample_ids.indexOf(sampleId);
+    return index === -1 ? null : index + 1;
+  }
   const match = new RegExp(`^${dataset.id_prefix}-(\\d+)$`).exec(String(sampleId));
   if (!match) return null;
-  const position = Number(match[1]);
+  const position = Number(match[1]) + (dataset.id === 'mmhal' ? 1 : 0);
   if (position < 1 || position > dataset.total) return null;
   return sampleIdFor(dataset, position) === sampleId ? position : null;
 }

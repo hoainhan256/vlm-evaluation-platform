@@ -29,7 +29,7 @@ function createFakeCollection(initialData = []) {
     async findOneAndUpdate(filter, update) {
       const document = documents.find((item) =>
         Object.entries(filter).every(
-          ([key, value]) => item[key] === value,
+          ([key, value]) => value?.$ne !== undefined ? item[key] !== value.$ne : item[key] === value,
         ),
       );
 
@@ -154,6 +154,14 @@ test('Mock Worker marks Job as failed when samples are missing', async () => {
 });
 
 // Test 4: Không có Job đang chờ.
+test('Mock Worker leaves queued Python jobs to B03', async () => {
+  const job = { ...createJob(), runner: 'b03-local' };
+  const jobs = createFakeCollection([job]);
+  const runs = createFakeCollection();
+  assert.equal(await processNextJob({ jobs, runs, delayMs: 0 }), null);
+  assert.equal(jobs.documents[0].status, 'queued');
+});
+
 test('Mock Worker returns null when no queued Job exists', async () => {
   const job = {
     ...createJob(),

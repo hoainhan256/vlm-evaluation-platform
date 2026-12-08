@@ -1,6 +1,6 @@
 // Client HTTP cùng giao diện với mockBackend.js, để nối vào API thật của B02.
 //
-// ĐỀ XUẤT endpoint (chưa tồn tại; B02 và nhóm cần thống nhất, xem docs/B01_FRONTEND_BENCHMARK.md):
+// API pilot chạy khi backend có VLM_WORKER_CONFIG:
 //   GET  /api/models      -> { models: [...] }
 //   GET  /api/datasets    -> { datasets: [...] }
 //   POST /api/jobs        -> job vừa tạo (HTTP 201 hoặc 200)

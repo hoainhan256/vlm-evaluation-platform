@@ -16,7 +16,7 @@
 import { CATALOG_SOURCE, DATASETS, MODELS, findDataset, findModel, positionOfSampleId } from './catalog.js';
 import { ApiError } from './errors.js';
 
-const STORAGE_KEY = 'vlm.benchmark.mock.v1';
+const STORAGE_KEY = 'vlm.benchmark.mock.v2';
 const LOAD_ERROR = 'Lỗi giả lập: không nạp được trọng số model (thiếu tệp checkpoint).';
 const SAMPLE_ERROR = 'Lỗi giả lập: hết bộ nhớ GPU khi xử lý mẫu này.';
 

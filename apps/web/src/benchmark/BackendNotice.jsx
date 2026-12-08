@@ -7,9 +7,9 @@ export function BackendNotice({ backend, catalogSource }) {
       <p className="notice" role="note">
         <strong>Đang ở chế độ giả lập.</strong> Job chạy ngay trong trình duyệt, không dùng GPU hay API.
         Mọi đầu ra đều là văn bản giả lập.
-        {catalogSource === CATALOG_SOURCE && ' Danh mục model và dataset là fixture, chờ B04 và B05 cung cấp danh mục thật.'}
+        {catalogSource === CATALOG_SOURCE && ' Danh mục model và dataset đến từ fixture.'}
         {' '}
-        Khi B02 có API ghi, đặt <code>VITE_BENCHMARK_BACKEND=http</code> trong <code>apps/web/.env.local</code>.
+        Để chạy pilot thật, bật cấu hình worker và đặt <code>VITE_BENCHMARK_BACKEND=http</code>.
       </p>
     );
   }

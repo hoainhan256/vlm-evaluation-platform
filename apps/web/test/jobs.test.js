@@ -6,12 +6,17 @@ import { bucketStatuses, buildJobPayload, buildRetryPayload, isActive, summarize
 
 test('mã mẫu fixture khớp hai chiều và từ chối mã sai', () => {
   const mmhal = findDataset('mmhal');
-  assert.equal(sampleIdFor(mmhal, 7), 'mmhal-007');
-  assert.equal(positionOfSampleId(mmhal, 'mmhal-007'), 7);
-  assert.equal(positionOfSampleId(mmhal, 'mmhal-096'), 96);
-  for (const bad of ['mmhal-097', 'mmhal-000', 'mmhal-7', 'pope-0007', 'mmhal-007 ', '', null]) {
+  assert.equal(sampleIdFor(mmhal, 1), 'mmhal-000');
+  assert.equal(sampleIdFor(mmhal, 7), 'mmhal-006');
+  assert.equal(positionOfSampleId(mmhal, 'mmhal-006'), 7);
+  assert.equal(positionOfSampleId(mmhal, 'mmhal-095'), 96);
+  for (const bad of ['mmhal-096', 'mmhal-097', 'mmhal-7', 'pope-0007', 'mmhal-007 ', '', null]) {
     assert.equal(positionOfSampleId(mmhal, bad), null, String(bad));
   }
+  const configured = { ...mmhal, total: 2, sample_ids: ['mmhal-official-a', 'mmhal-009'] };
+  assert.equal(sampleIdFor(configured, 1), 'mmhal-official-a');
+  assert.equal(positionOfSampleId(configured, 'mmhal-009'), 2);
+  assert.equal(positionOfSampleId(configured, 'mmhal-000'), null);
   assert.equal(sampleIdFor(findDataset('pope'), 12), 'pope-0012');
 });
 
@@ -31,7 +36,7 @@ test('buildJobPayload và buildRetryPayload', () => {
     kind: 'infer',
     config: { model_id: model.id, dataset_id: 'mmhal' },
     selection: { mode: 'first', count: 2 },
-    sample_ids: ['mmhal-001', 'mmhal-002'],
+    sample_ids: ['mmhal-000', 'mmhal-001'],
   });
   assert.deepEqual(buildRetryPayload({ runId: 'run-0001', sampleIds: ['a'] }), { kind: 'infer', run_id: 'run-0001', sample_ids: ['a'] });
 });

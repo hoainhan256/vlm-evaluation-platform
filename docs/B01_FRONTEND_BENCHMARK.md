@@ -15,8 +15,8 @@ Phạm vi mẫu có năm cách chọn: N mẫu đầu tiên, N mẫu ngẫu nhi�
 Đối chiếu tiêu chí nghiệm thu B01 trong `docs/PHAN_CONG.md`:
 
 - Chọn model, dataset, phạm vi: có (tab Tạo benchmark).
-- Hiển thị tiến độ, lỗi và kết quả: có (tab Theo dõi). Điểm benchmark chỉ hiện khi bundle có `benchmark`, hiện chưa có evaluator nên giao diện ghi rõ "Chưa có điểm".
-- Dùng fixture khi API ghi đang phát triển: có (backend giả lập, bên dưới).
+- Hiển thị tiến độ, lỗi và kết quả ở tab Theo dõi. Điểm benchmark hiện khi bundle đã có trường `benchmark`.
+- Thử giao diện với backend giả lập hoặc dùng API để chạy pilot thật.
 
 ## Dùng thử trong vài phút
 
@@ -63,11 +63,11 @@ Mọi màn hình chỉ nói chuyện với một đối tượng backend có cá
 
 ## Nối API thật
 
-Đặt `VITE_BENCHMARK_BACKEND=http` trong `apps/web/.env.local` (mẫu: `apps/web/.env.example`) rồi khởi động lại `npm run dev`. Khi API chưa có endpoint, giao diện hiện thông báo lỗi "API không tồn tại." thay vì sập.
+Đặt `VITE_BENCHMARK_BACKEND=http` và bật worker theo [hướng dẫn B03](B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Web dùng mã mẫu do API trả từ cấu hình dataset của worker.
 
-### Đề xuất hợp đồng cho B02 (CHƯA ĐƯỢC DUYỆT)
+### Hợp đồng API trong pilot B01/B02/B03
 
-`contracts/README.md` mới chỉ đề xuất payload tạo job. Phần dưới là những gì giao diện B01 đang giả định. Theo `CONTRIBUTING.md`, thay đổi hợp đồng cần người của cả hai nhóm xem. B01 **không** sửa `contracts/` hay `apps/api/`.
+Xem [hợp đồng dữ liệu và API](../contracts/README.md) để nối client hoặc worker khác.
 
 | Phương thức | Đường dẫn | Phản hồi |
 |---|---|---|
@@ -137,8 +137,8 @@ Ngoài test tự động, giao diện đã được chạy thử bằng Chromium
 
 ## Giới hạn đã biết và việc cần quyết định
 
-1. **Danh mục là fixture.** Số mẫu của POPE (9000) và HallusionBench (1129) là ước lượng, giao diện gắn nhãn "ước lượng". B05 cần xác nhận theo bản dữ liệu nhóm dùng. MMHal 96 mẫu lấy từ `docs/PHAN_CONG.md`. Tên repo SmolVLM2 và trạng thái "chưa tải về máy" của bản 256M là dữ liệu minh họa, B04 cung cấp danh mục thật.
-2. **Mã mẫu.** Fixture dùng `<tiền tố>-<số thứ tự>` (ví dụ `mmhal-007`) và chỉ chọn theo vị trí. Với dataset lớn, B05 cần cho biết cách liệt kê mã mẫu thật, hoặc API nhận `selection` và tự giải.
+1. **Danh mục.** Chế độ API của pilot liệt kê SmolVLM2 2.2B và MMHal. Các lựa chọn bổ sung trong danh mục giả lập chỉ phục vụ thử giao diện.
+2. **Mã mẫu.** Vị trí hiển thị bắt đầu từ 1. Trong snapshot MMHal hiện dùng, vị trí 1 ánh xạ đến `mmhal-000`. Với chế độ API, ánh xạ dựa trên mảng mã mẫu do adapter cung cấp.
 3. **Chưa có hủy job.** Hợp đồng chưa định nghĩa trạng thái hủy nên giao diện không có nút này.
 4. **Khóa tái sử dụng đầu ra** (`docs/ARCHITECTURE.md`) gồm cấu hình sinh. Giao diện chưa có ô nhập cấu hình sinh. B03 và B04 cần quyết định tham số nào hiển thị.
 5. **Chỉ job `infer`.** Chấm điểm (`evaluate`) và detect (`detect`) do B06 và nhóm Detect nối vào sau. Khi bundle có `benchmark`, tab Theo dõi đã hiển thị các chỉ số.

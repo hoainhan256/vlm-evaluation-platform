@@ -16,7 +16,7 @@ const ALLOWED_TRANSITIONS = {
   failed: [],
 };
 
-export function createApp(store) {
+export function createApp(store, pilot = null) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -40,12 +40,12 @@ export function createApp(store) {
 
   app.get('/api/runs', async (_request, response) => {
     response.json({
-      runs: (await store.list()).map(summary),
+      runs: [...await store.list(), ...await (pilot?.listRuns() ?? [])].map(summary),
     });
   });
 
   app.get('/api/runs/:runId', async (request, response) => {
-    const run = await store.get(request.params.runId);
+    const run = await pilot?.getRun(request.params.runId) ?? await store.get(request.params.runId);
 
     if (!run) {
       return response.status(404).json({
@@ -59,7 +59,7 @@ export function createApp(store) {
   app.get(
     '/api/runs/:runId/samples/:sampleId',
     async (request, response) => {
-      const run = await store.get(request.params.runId);
+      const run = await pilot?.getRun(request.params.runId) ?? await store.get(request.params.runId);
 
       const sample = run?.samples.find(
         (item) => item.sample_id === request.params.sampleId,
@@ -78,6 +78,8 @@ export function createApp(store) {
   // ====================================================
   // JOB API
   // ====================================================
+
+  if (pilot) app.use('/api', pilot.router);
 
   // Tạo Job mới
 app.post('/api/jobs', async (request, response) => {
