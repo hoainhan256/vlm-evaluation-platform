@@ -16,7 +16,7 @@ Hệ thống dùng một luồng sinh đáp án cho hai chức năng. **Benchmar
 3. Detector lưu chi tiết được kiểm tra, kết luận và bằng chứng. Ví dụ ở mẫu demo, câu trả lời khẳng định lọ có nhãn. Khi hình cho thấy thân lọ trống, kết luận là `contradicted`. Dùng `uncertain` nếu hình không đủ rõ.
 4. Giao diện hiển thị ảnh, câu hỏi, đáp án và nhận xét theo cùng mã mẫu. Đánh giá chất lượng detector là một lần thử riêng trên tập đã review gồm ca đúng, ca sai và ca chưa rõ.
 
-Đây là luồng mục tiêu. Bản starter đã có giao diện, API chỉ đọc, MongoDB tùy chọn và fixture **giả lập** để thử luồng dữ liệu. Job ghi, adapter thật, evaluator và detector còn là đầu việc của đội.
+Website có fixture để thử giao diện và [pilot SmolVLM2 × MMHal](B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web) để chạy suy luận từ web. Evaluator B06 đối soát kết quả qua CLI. Các bước chấm và detect tự động trên web tiếp tục triển khai theo luồng mục tiêu.
 
 ## Điểm bàn giao theo mã việc
 

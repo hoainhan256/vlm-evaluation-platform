@@ -83,13 +83,13 @@ test('model lỗi một số mẫu: job thất bại, chỉ chạy lại mẫu l
 
   let run = await backend.getRun('run-0001');
   assert.equal(run.status, 'failed');
-  assert.deepEqual(run.samples.filter((s) => s.status === 'failed').map((s) => s.sample_id), ['mmhal-002', 'mmhal-005']);
+  assert.deepEqual(run.samples.filter((s) => s.status === 'failed').map((s) => s.sample_id), ['mmhal-001', 'mmhal-004']);
   assert.ok(run.samples.filter((s) => s.status === 'failed').every((s) => s.response === null && s.error.includes('giả lập')));
   assert.ok(run.samples.filter((s) => s.status === 'completed').every((s) => s.response.startsWith('[giả lập]')));
   assert.equal(run.progress.outputs, 4);
 
   // Chạy lại đúng các mẫu lỗi.
-  const retry = await backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-002', 'mmhal-005'] }));
+  const retry = await backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-001', 'mmhal-004'] }));
   assert.equal(retry.run_id, 'run-0001');
   assert.equal(retry.retry_of, 'job-0001');
   assert.equal(retry.progress.requested, 2);
@@ -150,19 +150,19 @@ test('kiểm tra payload phía "máy chủ" giả lập', async () => {
   await rejects(backend.createJob({ ...good, config: { model_id: 'fake-ok', dataset_id: 'nope' } }), 400, /Dataset không có/);
   await rejects(backend.createJob({ ...good, config: { model_id: 'smolvlm2-256m-video-instruct', dataset_id: 'mmhal' } }), 409, /chưa được tải về máy/);
   await rejects(backend.createJob({ ...good, sample_ids: [] }), 400, /không rỗng/);
-  await rejects(backend.createJob({ ...good, sample_ids: ['mmhal-001', 'mmhal-001'] }), 400, /trùng/);
+  await rejects(backend.createJob({ ...good, sample_ids: ['mmhal-000', 'mmhal-000'] }), 400, /trùng/);
   await rejects(backend.createJob({ ...good, sample_ids: ['mmhal-097'] }), 400, /không thuộc dataset/);
   await rejects(backend.createJob({ ...good, sample_ids: ['pope-0001'] }), 400, /không thuộc dataset/);
   assert.deepEqual((await backend.listJobs()).jobs, []);
 
   await backend.createJob(good);
   // Job chưa kết thúc thì không cho chạy lại cùng lượt chạy.
-  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-001'] })), 409, /còn job đang hoạt động/);
+  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-000'] })), 409, /còn job đang hoạt động/);
   clock.t = 20_000;
   // Mẫu đã có đầu ra thì không chạy lại.
-  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-001'] })), 409, /đã có đầu ra/);
+  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-000'] })), 409, /đã có đầu ra/);
   await rejects(backend.createJob(buildRetryPayload({ runId: 'run-0001', sampleIds: ['mmhal-050'] })), 400, /không thuộc lượt chạy/);
-  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-9999', sampleIds: ['mmhal-001'] })), 404);
+  await rejects(backend.createJob(buildRetryPayload({ runId: 'run-9999', sampleIds: ['mmhal-000'] })), 404);
   await rejects(backend.getJob('job-9999'), 404);
   await rejects(backend.getRun('run-9999'), 404);
 });

@@ -1,0 +1,92 @@
+# B03 — Runner Python (pilot)
+
+Runner Python nhận job `infer`, gọi `ModelAdapter` của B04 và ghi run-bundle v1 cùng sidecar. Dùng Python 3.11. API B02 lưu job vào MongoDB hoặc bộ nhớ và chuyển từng job cho runner. Web dùng API để lấy danh mục, gửi job và đọc tiến độ.
+
+## Chạy SmolVLM2 × MMHal từ web
+
+Chuẩn bị Python có PyTorch CUDA và [phụ thuộc SmolVLM2](B04_MODEL_ADAPTER.md#chạy-pilot). Dùng snapshot MMHal chứa `response_template.json` và thư mục `images/`. Tạo JSON cấu hình cục bộ, ví dụ `.cache/web-mmhal-worker.json`:
+
+```json
+{
+  "datasets": {
+    "mmhal": {
+      "source": "C:/private/mmhal/response_template.json",
+      "image_dir": "C:/private/mmhal/images",
+      "revision": "f5f49a938f45ed99e235b8519ba28f76832a2add"
+    }
+  }
+}
+```
+
+Điền đúng snapshot và revision đã chuẩn bị. Từ thư mục gốc repo, đặt các biến rồi chạy:
+
+```powershell
+$env:VLM_PYTHON = "C:/path/to/venv/Scripts/python.exe"
+$env:VLM_WORKER_CONFIG = ".cache/web-mmhal-worker.json"
+$env:VLM_HF_CACHE_DIR = "C:/path/to/huggingface/hub"
+$env:VLM_ARTIFACT_ROOT = "artifacts/web-pilot"
+$env:VITE_BENCHMARK_BACKEND = "http"
+$env:STORAGE_MODE = "mongo"
+$env:MONGODB_DB = "vlm_web_pilot"
+npm ci
+npm run dev
+```
+
+Mở [Tạo benchmark](http://127.0.0.1:5173/#/create), chọn **SmolVLM2 2.2B Instruct**, **MMHal-Bench** và **3 mẫu đầu tiên**. Với snapshot chuẩn, web hiển thị `mmhal-000` đến `mmhal-002`. Nhấn nút tạo rồi xem trạng thái và câu trả lời ở tab **Theo dõi**. Chỉ chạy lại được những mẫu đã báo lỗi. Job và run dùng chung mã định danh giữa API và worker.
+
+MongoDB lưu job và trạng thái. Runner ghi bundle thực tế cùng sidecar vào `VLM_ARTIFACT_ROOT`. Giữ nguyên database và thư mục này qua lần mở lại để xem kết quả đã lưu. Đặt `STORAGE_MODE=fixture` nếu muốn lưu job tạm trong bộ nhớ. Pilot chạy một tiến trình API cục bộ với tối đa một job Python cùng lúc. Khởi động lại API khi thay đổi cấu hình dataset. Không cần chạy `worker:mock` cho luồng GPU.
+
+## Chạy job giả lập
+
+Tạo file cấu hình chỉ dành cho worker ở ngoài repo công khai. Đường dẫn tương đối được tính từ thư mục chứa file cấu hình:
+
+```json
+{
+  "artifact_root": "C:/vlm-artifacts/runs",
+  "datasets": {
+    "mmhal": {
+      "source": "datasets/mmhal/response_template.json",
+      "artifact_root": "C:/vlm-artifacts"
+    }
+  }
+}
+```
+
+Thư mục dataset, ảnh, cấu hình worker, run bundle, trọng số model và log phải nằm ngoài Git. Đặt biến `VLM_WORKER_CONFIG` hoặc truyền `--config`:
+
+```powershell
+python -m worker.runner --job worker/tests/fixtures/b03_job_create.json --config C:/private/vlm-worker.json
+python -m worker.runner --job worker/tests/fixtures/b03_job_resume.json --config C:/private/vlm-worker.json
+```
+
+Các model giả có ID `fake-ok`, `fake-flaky` (cứ mỗi mẫu thứ hai sẽ lỗi) và `fake-load-error`. `smolvlm2-2.2b-instruct` nằm trong allowlist và chỉ import adapter B04 khi cần; mặc định model dùng revision B04 đã ghim và cache cục bộ. Có thể cấu hình runtime bằng `VLM_DEVICE`, `VLM_HF_CACHE_DIR` và `VLM_ALLOW_DOWNLOAD=1`. Job không được tự chọn đường dẫn checkpoint.
+
+`--artifact-root` ghi đè thư mục đầu ra. Nếu không có, runner lần lượt dùng `VLM_ARTIFACT_ROOT`, `artifact_root` trong worker config, rồi `artifacts/runs`. Khi resume, chỉ dùng `--run-bundle` nếu đường dẫn có dạng `<artifact-root>/<run_id>/run-bundle.json`.
+
+## Job cục bộ phiên bản 0.1
+
+Định dạng fixture chỉ dành cho pilot B03, chưa phải hợp đồng API đã duyệt của B02. Job chứa sample ID chuẩn, model ID trong allowlist, dataset ID và `max_new_tokens`; job không chứa đường dẫn file. `mode=create` tạo bundle v1 ở trạng thái queued qua B05; `mode=resume` yêu cầu bundle hiện có và fingerprint sidecar phải khớp. Job retry phải chỉ rõ job trước bằng `retry_of` và các ID lỗi bằng `retry_sample_ids`. Mẫu completed không bị chạy lại.
+
+## Lưu trữ và khôi phục
+
+Thư mục của mỗi run gồm:
+
+- `run-bundle.json`: bundle theo schema v1, được thay thế nguyên tử sau mỗi mẫu.
+- `meta.json`: sidecar phiên bản 0.1 gồm identity model/processor, revision dataset, cấu hình sinh, fingerprint đầu vào, số lần thử và các job ID.
+- `events.jsonl`: các sự kiện vòng đời mẫu và telemetry nối tiếp theo từng dòng. File không chứa prompt, reference, raw response, đường dẫn cục bộ hoặc token/key.
+- `.runner.lock`: khóa theo từng run ở cấp hệ điều hành; được nhả khi tiến trình thoát.
+
+Fingerprint run bao gồm revision model và processor, revision dataset, cấu hình sinh, câu hỏi, sample ID chuẩn, image reference và hash nội dung ảnh. Nếu fingerprint khác, runner dừng resume mà không ghi đè bundle. Sau khi khởi động lại, mẫu `running` được đưa về `queued`; đầu ra đã hoàn tất được giữ nguyên. Khi một mẫu lỗi, runner ghi nhận lỗi rồi tiếp tục các mẫu sau. Trạng thái run là `failed` nếu có mẫu lỗi, `completed` nếu toàn bộ mẫu được yêu cầu hoàn tất, còn lại là `queued` hoặc `running`.
+
+Pilot ghi lại toàn bộ bundle sau mỗi mẫu và phù hợp với run nhỏ (tối đa 100 mẫu). Lưu trữ từng mẫu ở quy mô lớn và nhận job qua Mongo/HTTP thuộc phần tích hợp B02.
+
+## Lệnh kiểm tra
+
+```powershell
+python -m unittest discover -s worker/tests -v
+python -m worker contracts/examples/premise-demo.json
+npm test
+npm run build
+```
+
+Python test dùng dataset tạm và model giả; không cần GPU, trọng số hoặc artifact dataset thật.

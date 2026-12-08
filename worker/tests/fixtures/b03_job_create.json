@@ -1,0 +1,17 @@
+{
+  "job_schema_version": "0.1",
+  "job_id": "job-b03-fake-001",
+  "kind": "infer",
+  "mode": "create",
+  "run_id": "run-b03-fake-001",
+  "config": {
+    "model_id": "fake-flaky",
+    "dataset_id": "mmhal",
+    "generation": {
+      "max_new_tokens": 256
+    }
+  },
+  "sample_ids": ["mmhal-000", "mmhal-017", "mmhal-081"],
+  "retry_of": null,
+  "retry_sample_ids": []
+}

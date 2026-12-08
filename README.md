@@ -13,9 +13,9 @@ npm run dev
 
 Mở [website local](http://127.0.0.1:5173), chọn `demo-001`, rồi chuyển sang `demo-002` và `demo-003` để xem ba trạng thái kiểm tra. API chạy tại [127.0.0.1:3001](http://127.0.0.1:3001/api/health). Nhấn Ctrl+C để dừng hai tiến trình.
 
-Giao diện có ba tab: **Kết quả** (xem lượt chạy), **Tạo benchmark** (chọn model local, dataset, phạm vi mẫu) và **Theo dõi** (tiến độ, lỗi, chạy lại mẫu lỗi). Hai tab sau chạy bằng backend giả lập trong trình duyệt cho tới khi API ghi sẵn sàng, xem [tài liệu B01](docs/B01_FRONTEND_BENCHMARK.md).
+Giao diện có ba tab **Kết quả**, **Tạo benchmark** và **Theo dõi**. Mặc định, hai tab tạo và theo dõi dùng backend giả lập trong trình duyệt.
 
-Demo là **dữ liệu giả lập**. Giao diện đọc câu trả lời, điểm và bằng chứng có sẵn. Chạy model, chấm tự động, upload, tạo job và detector tự động là các đầu việc của nhóm.
+Để chạy SmolVLM2 thật từ hai tab này, cấu hình API và worker theo [hướng dẫn pilot SmolVLM2 × MMHal](docs/B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Pilot lưu và hiển thị đầu ra suy luận theo mã mẫu. Điểm benchmark vẫn được xử lý qua evaluator B06.
 
 ## Dùng MongoDB đã cài trên máy
 

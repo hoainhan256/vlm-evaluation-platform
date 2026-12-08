@@ -23,4 +23,6 @@ Dataset adapter giữ thông tin theo từng bộ, ví dụ group ID của Hallu
 | GET | `/api/runs/:runId` | Bundle đầy đủ đã lưu |
 | GET | `/api/runs/:runId/samples/:sampleId` | Một mẫu hoặc HTTP 404 |
 
-API ghi và job là phần tiếp theo. Đề xuất payload tạo job gồm `kind` (`infer`, `evaluate`, `detect`), `run_id` hoặc cấu hình tạo lượt chạy, danh sách `sample_ids` và tùy chọn tương ứng. Hai đầu mối thống nhất schema job trước khi nối UI với worker.
+Khi bật pilot B03, `GET /api/models` trả `{ models }` và `GET /api/datasets` trả `{ datasets }`. Mỗi dataset trả `sample_ids` theo thứ tự nguồn để web ánh xạ vị trí từ 1 sang mã mẫu chính xác.
+
+Gửi `POST /api/jobs` với `kind: "infer"`, `config: { model_id, dataset_id }`, `sample_ids` và tùy chọn `selection` để tạo lượt chạy. Để thử lại mẫu lỗi, gửi `kind: "infer"`, `run_id` và các `sample_ids` cần chạy lại. Phản hồi 201 là đối tượng job. `GET /api/jobs` trả `{ jobs }`, còn `GET /api/jobs/:jobId` trả một job. Job có `job_id`, `run_id`, `status`, `phase`, model, dataset, mã mẫu, tiến độ và lỗi nếu có. API đọc bundle qua các endpoint trong bảng. Các trường nhận đường dẫn, checkpoint và cấu hình Worker không thuộc payload của web.
