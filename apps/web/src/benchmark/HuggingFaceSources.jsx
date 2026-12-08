@@ -96,7 +96,8 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const offset = Number(startRow) - 1;
   const validStart = Number.isInteger(offset) && offset >= 0 && offset <= 1_000_000
     && (result?.total == null || offset < result.total);
-  const limit = Math.min(100, result?.total == null ? 100 : result.total - (validStart ? offset : 0));
+  const configuredLimit = availability?.max_samples ?? 100;
+  const limit = Math.min(configuredLimit, result?.total == null ? configuredLimit : result.total - (validStart ? offset : 0));
   const validCount = Number.isInteger(Number(count)) && Number(count) >= 1 && Number(count) <= limit;
   const phiLocalUnavailable = result?.model.adapter === 'phi4' && execution === 'local' && !availability?.phi4_local;
 
@@ -258,6 +259,12 @@ export function HuggingFaceSources({ backend, onCreated }) {
           {availability?.local === false && <p className="panel-help">Backend chưa sẵn sàng để chạy nguồn Hub.</p>}
           {!validStart && <p className="field-error" role="alert">Vị trí bắt đầu phải nằm trong split.</p>}
           {!validCount && <p className="field-error" role="alert">Chọn từ 1 đến {limit} mẫu.</p>}
+          {result.total != null && result.total <= configuredLimit && (
+            <button type="button" className="secondary" disabled={Boolean(busy)}
+              onClick={() => { setStartRow('1'); setCount(String(result.total)); }}>
+              Chọn toàn bộ split ({result.total} mẫu)
+            </button>
+          )}
           <button type="button" className="primary" disabled={Boolean(busy) || !availability?.[execution] || phiLocalUnavailable || !validStart || !validCount}
             onClick={start}>Bắt đầu chạy</button>
         </div>

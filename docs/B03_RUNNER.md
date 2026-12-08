@@ -69,7 +69,7 @@ npm run dev
 
 Để chạy Kaggle, cài `python -m pip install "kaggle>=2.2.5,<3" six`, rồi đăng nhập bằng `kaggle auth login` hoặc lưu token trong cấu hình cá nhân của CLI. Chạy các lệnh trong cùng môi trường Python hoặc đặt `VLM_KAGGLE_CLI` thành đường dẫn tới `kaggle.exe`. Đặt `VLM_KAGGLE_USERNAME` bằng tên từ URL hồ sơ Kaggle, bật MongoDB và khởi động lại API. Kaggle cần quyền tạo notebook có Internet và GPU. API gửi notebook riêng tư cho một lượt, tải theo phiên bản đã lưu và kiểm tra SHA-256 cấu hình, danh sách mẫu và từng ảnh trước khi nhập. Khi tải lỗi, dùng **Tải lại kết quả Kaggle**. Các thành viên có thể dùng GPU Kaggle và vẫn cần Python cục bộ để tổng hợp điểm POPE/HallusionBench và chạy Detect. [Tài liệu Kaggle CLI](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md)
 
-Mỗi lượt chọn vị trí bắt đầu và tối đa 100 mẫu liên tiếp. Web tự chọn giao thức và cột cho ba nguồn sau.
+Mỗi lượt chọn vị trí bắt đầu và số mẫu liên tiếp. Web cho chọn toàn bộ split khi số mẫu nằm trong giới hạn của backend. Mặc định là 1.000 mẫu mỗi lượt. Với split lớn hơn, chọn nhiều khoảng hoặc đặt `VLM_HUB_MAX_SAMPLES` trong `.env` (tối đa 10.000) và điều chỉnh `VLM_INFERENCE_TIMEOUT_MS` theo tài nguyên. Mỗi job Detect mặc định kiểm tra tối đa 100 mẫu đầu có ảnh và câu trả lời. Có thể chọn từng mẫu khác từ trang chi tiết. Web tự chọn giao thức và cột cho ba nguồn sau.
 
 | Dataset | Split | Cách chấm |
 | --- | --- | --- |

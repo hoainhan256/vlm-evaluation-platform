@@ -23,7 +23,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const job = data?.job;
   const waiting = job?.status === 'queued' || job?.status === 'running';
   const canInspect = (sample) => !sample.metadata.hub_protocol || Boolean(sample.image_ref);
-  const canStart = run.samples.some((sample) => sample.status === 'completed' && canInspect(sample));
+  const availableCount = run.samples.filter((sample) => sample.status === 'completed' && canInspect(sample)).length;
   const canInspectSelected = selected && canInspect(selected) && (selected.status === 'completed'
     || (selected.status === 'failed' && !selected.metadata.hub_protocol));
 
@@ -55,8 +55,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       <h2>Kiểm tra câu trả lời theo ảnh</h2>
       <p>D03 đọc lại ảnh gốc bằng SmolVLM2 và đối chiếu chi tiết quan sát được với câu trả lời đã lưu.</p>
       <div className="detect-actions">
-        <button type="button" className="primary" disabled={submitting || waiting || !canStart} onClick={() => start([])}>
-          Kiểm tra các mẫu đã có đầu ra
+        <button type="button" className="primary" disabled={submitting || waiting || !availableCount} onClick={() => start([])}>
+          {availableCount > 100 ? 'Kiểm tra 100 mẫu đầu có ảnh và đầu ra' : 'Kiểm tra các mẫu đã có đầu ra'}
         </button>
         {canInspectSelected && (
           <button type="button" className="secondary" disabled={submitting || waiting} onClick={() => start([selected.sample_id])}>

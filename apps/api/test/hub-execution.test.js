@@ -97,11 +97,14 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
   const pilot = await createLocalPilot(store, {
     VLM_HF_BENCHMARK: '1', VLM_ARTIFACT_ROOT: root, VLM_PYTHON: 'python-fixture',
     VLM_KAGGLE_USERNAME: 'tester', VLM_KAGGLE_CLI: 'kaggle-fixture', VLM_INFERENCE_TIMEOUT_MS: '10000',
+    VLM_HUB_MAX_SAMPLES: '1',
   }, { invoke, hubFetch, pollMs: 5 });
   const server = createApp(store, pilot).listen(0, '127.0.0.1');
   t.after(async () => { await pilot.close(); await new Promise((done) => server.close(done)); await rm(root, { recursive: true, force: true }); });
   await once(server, 'listening');
   const api = `http://127.0.0.1:${server.address().port}/api`;
+  const available = await fetch(api + '/hugging-face/execution').then((response) => response.json());
+  assert.equal(available.max_samples, 1);
   const submit = (execution, override) => fetch(api + '/hugging-face/jobs', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -111,6 +114,7 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
     }),
   });
   assert.equal((await submit('local', { model_revision: 'stale' })).status, 409);
+  assert.equal((await submit('local', { count: 2 })).status, 400);
   for (const backend of ['local', 'kaggle']) {
     const response = await submit(backend);
     assert.equal(response.status, 201);

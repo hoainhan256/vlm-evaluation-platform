@@ -36,8 +36,12 @@ export async function createLocalPilot(store, env = process.env, {
   if (!env.VLM_WORKER_CONFIG && env.VLM_HF_BENCHMARK === '0') return null;
   const root = resolve(repoRoot, env.VLM_ARTIFACT_ROOT || 'artifacts/runs');
   const inferenceTimeout = Number(env.VLM_INFERENCE_TIMEOUT_MS ?? 60 * 60 * 1000);
+  const hubLimit = Number(env.VLM_HUB_MAX_SAMPLES ?? 1000);
   if (!Number.isSafeInteger(inferenceTimeout) || inferenceTimeout < 1 || inferenceTimeout > 2_147_483_647) {
     throw new Error('VLM_INFERENCE_TIMEOUT_MS must be a positive timeout in milliseconds.');
+  }
+  if (!Number.isSafeInteger(hubLimit) || hubLimit < 1 || hubLimit > 10_000) {
+    throw new Error('VLM_HUB_MAX_SAMPLES must be between 1 and 10000.');
   }
   const childOptions = {
     cwd: repoRoot,
@@ -233,15 +237,15 @@ export async function createLocalPilot(store, env = process.env, {
   router.get('/datasets', (_request, response) => response.json({ datasets }));
   router.get('/hugging-face/execution', (_request, response) => response.json({
     local: env.VLM_HF_BENCHMARK !== '0', kaggle: env.VLM_HF_BENCHMARK !== '0' && store.mode === 'mongo' && hub.kaggleConfigured,
-    phi4_local: Boolean(env.VLM_PHI4_PYTHON),
+    phi4_local: Boolean(env.VLM_PHI4_PYTHON), max_samples: hubLimit,
   }));
   router.post('/hugging-face/jobs', async (request, response) => {
     const body = request.body;
     if (env.VLM_HF_BENCHMARK === '0') return response.status(409).json({ error: 'Benchmark Hub bị tắt trên backend.' });
     const offset = body?.offset ?? 0;
     if (!['local', 'kaggle'].includes(body?.execution) || !Number.isInteger(body.count)
-      || body.count < 1 || body.count > 100 || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
-      return response.status(400).json({ error: 'Chọn Local hoặc Kaggle, từ 1 đến 100 mẫu và vị trí bắt đầu hợp lệ.' });
+      || body.count < 1 || body.count > hubLimit || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
+      return response.status(400).json({ error: `Chọn Local hoặc Kaggle, từ 1 đến ${hubLimit} mẫu và vị trí bắt đầu hợp lệ.` });
     }
     if (body.execution === 'kaggle' && (store.mode !== 'mongo' || !hub.kaggleConfigured)) {
       return response.status(409).json({ error: 'Kaggle cần MongoDB và VLM_KAGGLE_USERNAME trên backend.' });
@@ -356,7 +360,8 @@ export async function createLocalPilot(store, env = process.env, {
       const hubRun = run.samples.some(isHubSample);
       const hasResponse = (sample) => sample.status === 'completed' && Boolean(sample.response?.trim());
       const sampleIds = request.body?.sample_ids ?? run.samples
-        .filter((sample) => hasResponse(sample) && (!hubRun || sample.image_ref)).map((sample) => sample.sample_id);
+        .filter((sample) => hasResponse(sample) && (!hubRun || sample.image_ref))
+        .slice(0, 100).map((sample) => sample.sample_id);
       if (!Array.isArray(sampleIds) || !sampleIds.length || sampleIds.length > 100
         || new Set(sampleIds).size !== sampleIds.length || sampleIds.some((sampleId) => !byId.has(sampleId))) {
         return response.status(400).json({ error: 'Chọn ít nhất một mã mẫu hợp lệ trong lượt này.' });

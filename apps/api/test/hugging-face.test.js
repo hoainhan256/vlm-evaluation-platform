@@ -20,10 +20,12 @@ test('Hub preflight checks real column types, labels and model capabilities befo
     calls.push(url);
     if (url.pathname === '/api/models') return Response.json([{ id: 'org/vlm' }]);
     if (url.pathname === '/api/models/org/vlm') {
-      assert.deepEqual(url.searchParams.getAll('expand[]'), ['sha', 'pipeline_tag', 'library_name']);
-      return Response.json({ sha: revision, pipeline_tag: 'image-text-to-text', library_name: 'transformers' });
+      assert.deepEqual(url.searchParams.getAll('expand[]'), ['sha', 'pipeline_tag', 'library_name', 'gated', 'private', 'siblings']);
+      return Response.json({ sha: revision, pipeline_tag: 'image-text-to-text', library_name: 'transformers',
+        siblings: [{ rfilename: 'model.safetensors' }] });
     }
     if (url.pathname === '/api/models/org/text') return Response.json({ sha: revision, pipeline_tag: 'text-generation', library_name: 'transformers' });
+    if (url.pathname === '/api/models/org/closed') return Response.json({ sha: revision, gated: 'manual' });
     if (url.pathname === '/api/datasets/org/visual') return Response.json({ sha: revision });
     if (url.pathname === '/splits') {
       if (url.searchParams.get('dataset') === 'org/script') return new Response(null, { status: 501 });
@@ -56,6 +58,7 @@ test('Hub preflight checks real column types, labels and model capabilities befo
   assert.equal(valid.compatible, true);
   assert.equal(valid.model.revision, revision);
   assert.equal(valid.dataset.revision, revision);
+  assert.equal((await check({ model: 'org/closed' })).status, 422);
 
   const wrong = await (await check({ model: 'org/text', columns: { ...body.columns, image: 'prompt' } })).json();
   assert.equal(wrong.compatible, false);

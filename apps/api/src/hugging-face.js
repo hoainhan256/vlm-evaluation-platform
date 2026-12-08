@@ -216,9 +216,12 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
       throw new SourceError(422, 'Giao thức này cần nguồn và ánh xạ cột của bộ dữ liệu cấu hình sẵn.');
     }
     const [m, d] = await Promise.all([
-      load(HUB, `/api/models/${encodeRepo(model)}`, { 'expand[]': ['sha', 'pipeline_tag', 'library_name'] }),
-      load(HUB, `/api/datasets/${encodeRepo(dataset)}`, { 'expand[]': 'sha' }),
+      load(HUB, `/api/models/${encodeRepo(model)}`, { 'expand[]': ['sha', 'pipeline_tag', 'library_name', 'gated', 'private', 'siblings'] }),
+      load(HUB, `/api/datasets/${encodeRepo(dataset)}`, { 'expand[]': ['sha', 'gated', 'private'] }),
     ]);
+    if (m.gated || m.private || d.gated || d.private) {
+      throw new SourceError(422, 'Model hoặc dataset cần quyền truy cập riêng. Chọn nguồn Hub công khai.');
+    }
     const preview = await rowsFor(dataset, config, split, d.sha);
     const errors = validateColumns(preview.features, preview.rows, columns, protocol, split);
     const phi = model === PHI4_MODEL && m.sha === PHI4_REVISION;
@@ -227,6 +230,9 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
       errors.unshift('Adapter Phi-4 của dự án cần ảnh. Chọn split image hoặc model khác.');
     }
     if (m.library_name !== 'transformers') errors.unshift('Model chưa khai báo thư viện Transformers tương thích với worker dự kiến.');
+    if (Array.isArray(m.siblings) && !m.siblings.some(({ rfilename }) => rfilename?.endsWith('.safetensors'))) {
+      errors.unshift('Model không có trọng số Safetensors.');
+    }
     if (![m.sha, d.sha].every((value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value))) {
       errors.unshift('Không xác định được phiên bản model hoặc dataset trên Hub.');
     }
