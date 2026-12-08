@@ -15,7 +15,7 @@ Mở [website local](http://127.0.0.1:5173), chọn `demo-001`, rồi chuyển s
 
 Giao diện có ba tab **Kết quả**, **Tạo benchmark** và **Theo dõi**. Mặc định, hai tab tạo và theo dõi dùng backend giả lập trong trình duyệt.
 
-Để chạy SmolVLM2 thật từ hai tab này, cấu hình API và worker theo [hướng dẫn pilot SmolVLM2 × MMHal](docs/B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Pilot lưu và hiển thị đầu ra suy luận theo mã mẫu. Điểm benchmark vẫn được xử lý qua evaluator B06.
+Để chạy SmolVLM2 thật từ hai tab này, cấu hình API và worker theo [hướng dẫn pilot SmolVLM2 × MMHal](docs/B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Sau khi có đầu ra, dùng mục **Chấm MMHal bằng GPT-6** ở tab **Theo dõi** để tải gói chấm, nhập điểm và xem kết quả từng mẫu. Xem [hướng dẫn B06](docs/B06_EVALUATOR.md#chấm-mmhal-trên-web).
 
 ## Dùng MongoDB đã cài trên máy
 

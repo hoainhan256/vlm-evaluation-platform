@@ -14,6 +14,16 @@
 - **HallusionBench:** ports the project's deterministic Yes/No parser and computes aAcc, fAcc and qAcc plus source subgroup metrics. The protocol remains labeled `unverified_draft_rule_based` / `alternative_evaluation_rule_based`; it is not represented as the benchmark's GPT-4-assisted official scoring.
 - **MMHal:** uses persisted integer source scores on a 0–6 scale and the saved `<3` threshold. It does not call another judge or infer scores from response/reference text.
 
+## Chấm MMHal trên web
+
+1. Mở một lượt MMHal đã kết thúc từ tab **Theo dõi**. Chọn **Tải gói chấm JSON**. Tệp gồm hướng dẫn, mã lượt chạy, dấu vân tay đầu ra, nhãn nội dung ảnh, câu hỏi, đáp án tham chiếu và câu trả lời nguyên văn của từng mẫu có đầu ra.
+2. Gửi tệp cho GPT-6 và yêu cầu trả JSON theo hướng dẫn trong gói. Dán toàn bộ JSON vào ô **Kết quả GPT-6 (JSON)** rồi chọn **Lưu điểm và xem kết quả**. Web không kết nối tài khoản ChatGPT hoặc gọi API giám khảo.
+3. B06 kiểm tra các mã mẫu, tính tổng, điểm trung bình và tỷ lệ dưới 3 trên số mẫu có điểm. Từng dòng hiển thị điểm, ngưỡng và lý do trả về. Dùng bộ lọc **Điểm MMHal dưới 3** để xem các mẫu bị gắn cờ. Mẫu lỗi kỹ thuật được giữ riêng.
+
+Giao thức `mmhal-gpt6-chat-import-v1` lưu điểm GPT-6 do người dùng nhập. Gói chấm giữ các trường đầu vào và thang độ đầy đủ/ảo giác của [script MMHal-Bench gốc](https://huggingface.co/datasets/Shengcao1006/MMHal-Bench/blob/main/eval_gpt4.py). Kết quả sử dụng giám khảo và cách chạy của dự án. Đầu vào không hợp lệ được báo lỗi để sửa và nhập lại.
+
+Điểm và lý do nằm trong `mmhal-evaluation.json` dưới thư mục hiện vật của lượt chạy. Bundle suy luận gốc được giữ nguyên. Khi đầu ra gốc đổi sau một lần chạy lại, web cần một gói chấm tương ứng với đầu ra mới.
+
 ## Import cloned pilot artifacts
 
 From the VLM Evaluation Platform root:

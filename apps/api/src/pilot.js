@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,15 +45,32 @@ export async function createLocalPilot(store, env = process.env) {
   let stopping = false;
   let submissions = Promise.resolve();
 
-  async function getRun(runId) {
+  async function readRawRun(runId) {
     if (!webRunId.test(runId)) return null;
     try {
-      const run = validateBundle(JSON.parse(await readFile(join(root, runId, 'run-bundle.json'), 'utf8')));
-      return run.run_id === runId ? run : null;
+      const bytes = await readFile(join(root, runId, 'run-bundle.json'));
+      const run = validateBundle(JSON.parse(bytes.toString('utf8')));
+      return run.run_id === runId
+        ? { run, bytes, fingerprint: createHash('sha256').update(bytes).digest('hex') }
+        : null;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
     }
+  }
+
+  async function getRun(runId) {
+    const raw = await readRawRun(runId);
+    if (!raw) return null;
+    try {
+      const saved = JSON.parse(await readFile(join(root, runId, 'mmhal-evaluation.json'), 'utf8'));
+      if (saved.run_fingerprint === raw.fingerprint && saved.run?.run_id === runId) {
+        return validateBundle(saved.run);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    return raw.run;
   }
 
   async function managedJobs() {
@@ -158,6 +175,91 @@ export async function createLocalPilot(store, env = process.env) {
   router.patch('/jobs/:id/status', (_request, response) => {
     response.status(405).json({ error: 'Trạng thái job do worker cập nhật.' });
   });
+
+  async function judgingInput(runId, response) {
+    const raw = await readRawRun(runId);
+    if (!raw || raw.run.dataset.id !== 'mmhal') {
+      response.status(404).json({ error: 'Không tìm thấy lượt suy luận MMHal.' });
+      return null;
+    }
+    const jobs = (await managedJobs()).filter((job) => job.run_id === runId);
+    const completed = raw.run.samples.filter((sample) => sample.status === 'completed');
+    if (!jobs.length || jobs.some(active) || !completed.length || raw.run.samples.some((sample) => active(sample))) {
+      response.status(409).json({ error: 'Đợi lượt suy luận kết thúc và có câu trả lời trước khi chấm.' });
+      return null;
+    }
+    if (completed.some((sample) => !sample.reference?.trim() || !sample.response?.trim()
+      || !Array.isArray(sample.metadata.image_content))) {
+      response.status(422).json({ error: 'Có mẫu thiếu câu trả lời, tham chiếu hoặc mô tả ảnh để chấm.' });
+      return null;
+    }
+    return { ...raw, completed };
+  }
+
+  router.get('/runs/:id/mmhal-judging', async (request, response) => {
+    const input = await judgingInput(request.params.id, response);
+    if (!input) return;
+    const { run, completed, fingerprint } = input;
+    response.json({
+      run_id: run.run_id,
+      run_fingerprint: fingerprint,
+      judge: 'GPT-6',
+      samples: completed.map((sample) => ({
+        sample_id: sample.sample_id,
+        image_content: sample.metadata.image_content,
+        question: sample.question,
+        reference: sample.reference,
+        response: sample.response,
+      })),
+    });
+  });
+
+  router.post('/runs/:id/mmhal-judging', async (request, response) => {
+    // Serialize against retries and score imports for this local API process.
+    const submit = submissions.then(async () => {
+      if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
+      const input = await judgingInput(request.params.id, response);
+      if (!input) return;
+      const { run, bytes, fingerprint } = input;
+      if (request.body?.run_id !== run.run_id || request.body?.run_fingerprint !== fingerprint) {
+        return response.status(409).json({ error: 'Gói điểm không khớp với lượt suy luận hiện tại. Hãy tải lại gói chấm.' });
+      }
+      const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-'));
+      const temporary = join(root, run.run_id, `.mmhal-evaluation-${randomUUID()}.tmp`);
+      try {
+        const rawFile = join(directory, 'bundle.json');
+        const scoreFile = join(directory, 'scores.json');
+        await writeFile(rawFile, bytes, { mode: 0o600 });
+        await writeFile(scoreFile, JSON.stringify(request.body), { mode: 0o600 });
+        let evaluated;
+        try {
+          const { stdout } = await runPython(
+            python, ['-m', 'worker.evaluators', 'apply-mmhal-chat-scores', rawFile, scoreFile],
+            { ...childOptions, env: { ...childOptions.env, PYTHONIOENCODING: 'utf-8' }, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
+          );
+          evaluated = validateBundle(JSON.parse(stdout));
+        } catch (error) {
+          const detail = error.stderr?.split('\n').find((line) => line.startsWith('Evaluator command failed: '));
+          if (error.code === 2 && detail) {
+            return response.status(422).json({ error: detail.slice('Evaluator command failed: '.length).trim() });
+          }
+          throw error;
+        }
+        if ((await readRawRun(run.run_id))?.fingerprint !== fingerprint) {
+          return response.status(409).json({ error: 'Đầu ra đã thay đổi. Hãy tải lại gói chấm.' });
+        }
+        await writeFile(temporary, JSON.stringify({ run_fingerprint: fingerprint, run: evaluated }), { mode: 0o600 });
+        await rename(temporary, join(root, run.run_id, 'mmhal-evaluation.json'));
+        return response.json(evaluated);
+      } finally {
+        await rm(temporary, { force: true });
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+    submissions = submit.catch(() => {});
+    return submit;
+  });
+
   router.post('/jobs', async (request, response) => {
     const body = request.body;
     const ids = body?.sample_ids;

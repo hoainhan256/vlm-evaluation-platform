@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BackendNotice } from './BackendNotice.jsx';
+import { MMHalJudging } from './MMHalJudging.jsx';
 import { formatDateTime, formatDuration, formatMetric, toMs } from './format.js';
 import { PHASE_LABELS, STATUS_LABELS, bucketStatuses, buildRetryPayload, isActive, summarizeProgress } from './jobs.js';
 import { describeSelection } from './selection.js';
@@ -94,14 +95,17 @@ const FILTERS = [
   ['completed', 'Hoàn tất'],
   ['failed', 'Lỗi'],
   ['pending', 'Đang chạy hoặc chờ'],
+  ['below-threshold', 'Điểm MMHal dưới 3'],
 ];
 
 function SampleTable({ samples }) {
   const [filter, setFilter] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const hasMMHalScores = samples.some((sample) => sample.evaluation?.result?.maximum === 6);
   const rows = samples.filter((sample) => {
     if (filter === 'all') return true;
     if (filter === 'pending') return sample.status === 'running' || sample.status === 'queued';
+    if (filter === 'below-threshold') return sample.evaluation?.result?.below_threshold === true;
     return sample.status === filter;
   });
   return (
@@ -110,14 +114,15 @@ function SampleTable({ samples }) {
         <h3>Mẫu của lượt chạy</h3>
         <label>Lọc theo trạng thái
           <select value={filter} onChange={(event) => { setFilter(event.target.value); setLimit(PAGE_SIZE); }}>
-            {FILTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {FILTERS.filter(([value]) => hasMMHalScores || value !== 'below-threshold')
+              .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
       </div>
       {rows.length === 0 ? <p className="muted">Không có mẫu nào ở trạng thái này.</p> : (
         <div className="table-scroll">
           <table>
-            <thead><tr><th scope="col">Mã mẫu</th><th scope="col">Trạng thái</th><th scope="col">Đầu ra hoặc lỗi</th></tr></thead>
+            <thead><tr><th scope="col">Mã mẫu</th><th scope="col">Trạng thái</th><th scope="col">Đầu ra hoặc lỗi</th>{hasMMHalScores && <th scope="col">Điểm và lý do</th>}</tr></thead>
             <tbody>
               {rows.slice(0, limit).map((sample) => (
                 <tr key={sample.sample_id}>
@@ -126,6 +131,17 @@ function SampleTable({ samples }) {
                   <td className={sample.status === 'failed' ? 'cell-error' : undefined}>
                     {sample.status === 'failed' ? (sample.error ?? 'Không rõ nguyên nhân.') : (sample.response ?? <span className="muted">Chưa có đầu ra.</span>)}
                   </td>
+                  {hasMMHalScores && (
+                    <td>
+                      {sample.evaluation?.result?.maximum === 6 ? (
+                        <>
+                          <strong className={sample.evaluation.result.below_threshold ? 'text-fail' : undefined}>{sample.evaluation.result.score} / 6</strong>
+                          {sample.evaluation.result.below_threshold && ' · Dưới ngưỡng 3'}
+                          <p>{sample.evaluation.result.judge_explanation}</p>
+                        </>
+                      ) : 'Chưa chấm'}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -144,15 +160,27 @@ function SampleTable({ samples }) {
 function Results({ run }) {
   const benchmark = run?.benchmark;
   if (benchmark) {
+    const isMMHalChat = benchmark.protocol === 'mmhal-gpt6-chat-import-v1';
+    const mmhalLabels = {
+      score_total: 'Tổng điểm',
+      average_score: 'Điểm trung bình',
+      below_threshold_count: 'Số mẫu dưới 3',
+      hallucination_rate: 'Tỷ lệ dưới 3',
+    };
     return (
       <div className="results">
         <h3>Điểm benchmark</h3>
         <dl className="tiles">
           {benchmark.metrics.map((metric) => (
-            <div className="tile" key={metric.key}><dt>{metric.label}</dt><dd>{formatMetric(metric)}</dd></div>
+              <div className="tile" key={metric.key}>
+                <dt>{(isMMHalChat && mmhalLabels[metric.key]) || metric.label}</dt><dd>{formatMetric(metric)}</dd>
+              </div>
           ))}
         </dl>
-        <p className="muted">Giao thức: <code>{benchmark.protocol}</code>, {benchmark.evaluated_samples} mẫu được chấm.</p>
+        <p className="muted">
+          {isMMHalChat ? 'Điểm nhập từ GPT-6 theo rubric MMHal. ' : <>Giao thức <code>{benchmark.protocol}</code>. </>}
+          {benchmark.evaluated_samples} mẫu được chấm.
+        </p>
       </div>
     );
   }
@@ -164,7 +192,7 @@ function Results({ run }) {
   );
 }
 
-function JobDetail({ job, run, runMissing, canRetry, onRetry, retrying, retryError }) {
+function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored }) {
   const progress = summarizeProgress(job.progress);
   const runSamples = run?.samples ?? [];
   const counts = {
@@ -221,8 +249,11 @@ function JobDetail({ job, run, runMissing, canRetry, onRetry, retrying, retryErr
         {duration != null && <div><dt>Thời lượng</dt><dd>{formatDuration(duration)}</dd></div>}
       </dl>
 
+      {backend.importMMHalScores && run?.source === 'worker' && run.dataset.id === 'mmhal'
+        && canRetry && counts.completed > 0 && !counts.queued && !counts.running
+        && <MMHalJudging key={run.run_id} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
-      {run && runSamples.length > 0 && <SampleTable samples={runSamples} />}
+      {run && runSamples.length > 0 && <SampleTable key={run.run_id} samples={runSamples} />}
     </article>
   );
 }
@@ -307,7 +338,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
         <div className="monitor-layout">
           <JobList jobs={jobs} selectedId={selected?.job_id} onSelect={onSelect} />
           {selected
-            ? <JobDetail job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} />
+            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} />
             : <p className="notice notice-error" role="alert">Không tìm thấy job <code>{jobId}</code>. Chọn một job trong danh sách.</p>}
         </div>
       )}

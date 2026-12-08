@@ -20,6 +20,7 @@ export function createApp(store, pilot = null) {
   const app = express();
 
   app.disable('x-powered-by');
+  if (pilot) app.use('/api/runs/:runId/mmhal-judging', express.json({ limit: '1mb' }));
   app.use(express.json());
 
   // ====================================================
@@ -236,6 +237,9 @@ app.post('/api/jobs', async (request, response) => {
   });
 
   app.use((error, _request, response, _next) => {
+    if (error.type === 'entity.too.large') {
+      return response.status(413).json({ error: 'Tệp JSON vượt quá dung lượng cho phép.' });
+    }
     // JSON gửi lên không hợp lệ.
     if (error instanceof SyntaxError && error.status === 400) {
       return response.status(400).json({
