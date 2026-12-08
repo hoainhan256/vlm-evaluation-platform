@@ -77,7 +77,9 @@ export function App() {
   }, [runId, caseId, filter]);
 
   const selected = cases.find((item) => item.sample_id === caseId) ?? null;
-  const canDetect = run?.source === 'worker' && run.dataset.id === 'mmhal' && run.run_id.startsWith('web-');
+  const canDetect = run?.source === 'worker' && run.run_id.startsWith('web-') && (
+    run.dataset.id === 'mmhal' || run.samples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)
+  );
 
   function changeRun(nextRunId) {
     setError('');

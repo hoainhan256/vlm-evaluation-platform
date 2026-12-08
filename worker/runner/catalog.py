@@ -4,6 +4,7 @@ import json
 import os
 
 from worker.model_adapters.smolvlm2 import MODEL_ID, MODEL_REVISION
+from worker.model_adapters.mmhal_models import MMHAL_MODELS
 
 from .config import DatasetResolver
 from .models import display_model_label
@@ -21,6 +22,16 @@ def build_catalog(resolver: DatasetResolver, *, enable_fake: bool = False) -> di
         "availability": "ready",
         "requires_gpu": True,
     }]
+    models.extend({
+        "id": model_id,
+        "label": profile.label,
+        "repo": profile.repo,
+        "revision": profile.revision,
+        "params": profile.params,
+        "kind": "local",
+        "availability": "ready" if profile.is_ready() else "not_installed",
+        "requires_gpu": True,
+    } for model_id, profile in MMHAL_MODELS.items())
     if enable_fake:
         for model_id in ("fake-ok", "fake-flaky"):
             models.append({

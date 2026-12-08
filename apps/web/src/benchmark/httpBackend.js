@@ -50,6 +50,13 @@ export function createHttpBackend({ baseUrl = '/api', fetchImpl = (...args) => f
     listJobs: () => request('/jobs'),
     getJob: (jobId) => request(`/jobs/${encode(jobId)}`),
     getRun: (runId) => request(`/runs/${encode(runId)}`),
+    searchHub: (kind, q) => request(`/hugging-face/search?${new URLSearchParams({ kind, q })}`),
+    getHubSplits: (dataset) => request(`/hugging-face/splits?${new URLSearchParams({ dataset })}`),
+    previewHub: (dataset, config, split) => request(`/hugging-face/preview?${new URLSearchParams({ dataset, config, split })}`),
+    checkHub: (body) => request('/hugging-face/check', { method: 'POST', body }),
+    getHubExecution: () => request('/hugging-face/execution'),
+    createHubJob: (body) => request('/hugging-face/jobs', { method: 'POST', body }),
+    collectHubJob: (jobId) => request(`/hugging-face/jobs/${encode(jobId)}/collect`, { method: 'POST' }),
     getMMHalJudgingInput: (runId) => request(`/runs/${encode(runId)}/mmhal-judging`),
     importMMHalScores: (runId, body) => request(`/runs/${encode(runId)}/mmhal-judging`, { method: 'POST', body }),
   };

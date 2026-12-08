@@ -36,6 +36,49 @@ Mở [Tạo benchmark](http://127.0.0.1:5173/#/create), chọn **SmolVLM2 2.2B I
 
 MongoDB lưu job và trạng thái. Runner ghi bundle thực tế cùng sidecar vào `VLM_ARTIFACT_ROOT`. Giữ nguyên database và thư mục này qua lần mở lại để xem kết quả đã lưu. Đặt `STORAGE_MODE=fixture` nếu muốn lưu job tạm trong bộ nhớ. Pilot chạy một tiến trình API cục bộ với tối đa một job Python cùng lúc. Khởi động lại API khi thay đổi cấu hình dataset. Không cần chạy `worker:mock` cho luồng GPU.
 
+### Chạy Qwen3-VL và Phi-4 trên MMHal
+
+Hai model xuất hiện trong danh mục HTTP. Qwen3-VL dùng Python CUDA của worker với Transformers có `Qwen3VLForConditionalGeneration`. Phi-4 dùng môi trường Python riêng vì notebook dùng Transformers 4.48.2 và mã model do Microsoft cung cấp. Cài PyTorch CUDA và torchvision tương thích với GPU trong môi trường Phi-4 trước, sau đó cài các thư viện sau:
+
+```powershell
+$env:VLM_PHI4_PYTHON = "C:/path/to/phi4-venv/Scripts/python.exe"
+& $env:VLM_PHI4_PYTHON -m pip install "transformers==4.48.2" "accelerate==1.3.0" "peft==0.13.2" "pillow>=11,<12" backoff soundfile scipy
+```
+
+Dùng chung `VLM_HF_CACHE_DIR` cho checkpoint. Đặt `VLM_ALLOW_DOWNLOAD=1` để cho phép worker tải checkpoint lần đầu, hoặc tải trước đúng revision rồi khởi động lại API. Revision được báo trong danh mục và trong sidecar của lần chạy. Chọn model, MMHal-Bench và **Toàn bộ dataset** để chạy 96 mẫu.
+
+| Model | Kiểu số | Ảnh | Giải mã |
+| --- | --- | --- | --- |
+| Qwen3-VL 4B Instruct | BF16 | Cạnh dài tối đa 1024 px, LANCZOS, làm tròn số pixel như notebook Kaggle | Greedy, tối đa 512 token mới |
+| Phi-4 Multimodal Instruct | FP16 | Thumbnail tối đa 720 × 720 px, LANCZOS | Greedy, tối đa 256 token mới, attention eager |
+
+Worker tự giới hạn trọng số trên GPU theo VRAM còn trống và offload phần còn lại. Với lượt có thể vượt một giờ, đặt `VLM_INFERENCE_TIMEOUT_MS` theo thời lượng dự kiến rồi khởi động lại API trước khi gửi job. Hai bộ kết quả lịch sử không ghi mã commit của checkpoint, nên mã đã ghim cho lượt chạy web được ghi riêng.
+
+## Chạy nguồn Hugging Face qua Local hoặc Kaggle
+
+Luồng Hub mặc định bật khi chạy `npm run dev`. Làm theo [README](../README.md#chạy-trên-máy-thành-viên) để cài Python. API tự tìm Python trong `.venv` của repo hoặc dùng `VLM_PYTHON` đã cấu hình. Bật MongoDB để giữ trạng thái job qua các lần khởi động và dùng Kaggle.
+
+```powershell
+$env:STORAGE_MODE = "mongo"
+$env:MONGODB_DB = "vlm_hub_benchmark"
+$env:VLM_KAGGLE_USERNAME = "ten-tai-khoan-kaggle"
+npm run dev
+```
+
+Để chạy Local, cài PyTorch và `worker/requirements-hub.txt` theo README. Worker chọn CUDA nếu có hoặc CPU khi thiếu GPU. Model Hugging Face thông thường cần tương thích với `AutoModelForImageTextToText`, có trọng số Safetensors và nạp được với `trust_remote_code=False`. Phi-4 có adapter riêng dùng revision Microsoft được ghim. Nếu chạy Phi-4 Local, cài môi trường riêng như phần trên rồi đặt `VLM_PHI4_PYTHON`. Khi chọn Kaggle, notebook cài đúng bộ phụ thuộc của model. Kiểm tra Hub xác minh metadata và tối đa 5 dòng đầu. Worker kiểm tra tải model và dữ liệu của phạm vi đã chọn khi chạy.
+
+Để chạy Kaggle, cài `python -m pip install "kaggle>=2.2.5,<3" six`, rồi đăng nhập bằng `kaggle auth login` hoặc lưu token trong cấu hình cá nhân của CLI. Chạy các lệnh trong cùng môi trường Python hoặc đặt `VLM_KAGGLE_CLI` thành đường dẫn tới `kaggle.exe`. Đặt `VLM_KAGGLE_USERNAME` bằng tên từ URL hồ sơ Kaggle, bật MongoDB và khởi động lại API. Kaggle cần quyền tạo notebook có Internet và GPU. API gửi notebook riêng tư cho một lượt, tải theo phiên bản đã lưu và kiểm tra SHA-256 cấu hình, danh sách mẫu và từng ảnh trước khi nhập. Khi tải lỗi, dùng **Tải lại kết quả Kaggle**. Các thành viên có thể dùng GPU Kaggle và vẫn cần Python cục bộ để tổng hợp điểm POPE/HallusionBench và chạy Detect. [Tài liệu Kaggle CLI](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md)
+
+Mỗi lượt chọn vị trí bắt đầu và tối đa 100 mẫu liên tiếp. Web tự chọn giao thức và cột cho ba nguồn sau.
+
+| Dataset | Split | Cách chấm |
+| --- | --- | --- |
+| `Shengcao1006/MMHal-Bench` | `default/test` | Nhập điểm GPT-6 theo rubric MMHal |
+| `lmms-lab-encoder/POPE` | `default/test` hoặc một nhóm trong `Full` | Binary B06 theo nhóm có mẫu hợp lệ. Đầu ra không hợp lệ có bộ đếm riêng và bị loại khỏi các chỉ số binary. |
+| `lmms-lab-encoder/HallusionBench` | `default/image` hoặc `default/non_image` | Cách chấm dựa trên quy tắc của dự án. aAcc, fAcc và qAcc tính trên phạm vi pilot; cặp thiếu số hàng tối thiểu bị bỏ qua. |
+
+Với repo Hub công khai khác, chọn cấu hình, split và ánh xạ cột trên web. Worker đọc cột Image có byte ảnh nhúng từ phiên bản đã ghim. Chọn **Có / Không** nếu có nhãn chuẩn hoặc chọn **Chỉ suy luận** để giữ đầu ra thô. Chạy bằng Hub ghi lại cấu hình, ảnh và đầu ra của lượt chạy. Từ **Theo dõi**, mở chi tiết để đọc ảnh đã lưu và dùng D03. Trên máy CPU, detector dùng SmolVLM2 500M, và ghi rõ phiên bản detector trong kết quả. Các cấu hình chạy lại notebook MMHal cũ vẫn có hướng dẫn ở phần trên.
+
 ## Chạy job giả lập
 
 Tạo file cấu hình chỉ dành cho worker ở ngoài repo công khai. Đường dẫn tương đối được tính từ thư mục chứa file cấu hình:

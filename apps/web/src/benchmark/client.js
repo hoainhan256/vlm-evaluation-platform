@@ -1,6 +1,6 @@
 // Chọn backend cho giao diện benchmark.
-//   VITE_BENCHMARK_BACKEND=mock (mặc định)  -> backend giả lập trong trình duyệt
-//   VITE_BENCHMARK_BACKEND=http             -> gọi API thật (cần B02 có endpoint ghi)
+//   VITE_BENCHMARK_BACKEND=http (mặc định) -> gọi API thật
+//   VITE_BENCHMARK_BACKEND=mock           -> backend giả lập trong trình duyệt
 // Đặt biến trong apps/web/.env.local (xem apps/web/.env.example).
 
 import { createHttpBackend } from './httpBackend.js';
@@ -18,7 +18,7 @@ function browserStorage() {
   }
 }
 
-export function createBackend(kind = import.meta.env?.VITE_BENCHMARK_BACKEND ?? 'mock') {
+export function createBackend(kind = import.meta.env?.VITE_BENCHMARK_BACKEND ?? 'http') {
   if (kind === 'http') return createHttpBackend();
   return createMockBackend({ storage: browserStorage() });
 }

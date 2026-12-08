@@ -1,0 +1,2 @@
+-r requirements-smolvlm2.txt
+datasets>=4,<5

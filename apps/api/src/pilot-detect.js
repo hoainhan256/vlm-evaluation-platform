@@ -5,23 +5,28 @@ import { join } from 'node:path';
 
 const digest = (data) => createHash('sha256').update(data).digest('hex');
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+export const isHubSample = (sample) => Boolean(sample.metadata?.hub_protocol);
+export const canDetect = (run) => run?.source === 'worker' && (
+  run.dataset.id === 'mmhal' || run.samples.some((sample) => isHubSample(sample) && sample.image_ref)
+);
 
 function sampleSignature(run, sample) {
   return digest(JSON.stringify([
     run.model, run.dataset, sample.sample_id, sample.status,
     sample.question, sample.response, sample.reference, sample.image_ref,
+    ...(isHubSample(sample) ? [sample.metadata.image_sha256] : []),
   ]));
 }
 
 export function createPilotDetector({ root, invoke }) {
   const sidecar = (runId) => join(root, runId, 'd04-detection.json');
-  function argsFor(runId, bundle = join(root, runId, 'run-bundle.json')) {
-    return ['-m', 'worker.detect_mmhal',
-      '--bundle', bundle, '--meta', join(root, runId, 'meta.json')];
+  function argsFor(runId, bundle = join(root, runId, 'run-bundle.json'), hub = false) {
+    return ['-m', 'worker.detect_mmhal', '--bundle', bundle,
+      ...(hub ? ['--hub-images', join(root, runId, 'hub-images')] : ['--meta', join(root, runId, 'meta.json')])];
   }
 
   async function read(run) {
-    if (!run || run.source !== 'worker' || run.dataset.id !== 'mmhal') return null;
+    if (!canDetect(run)) return null;
     try {
       const saved = JSON.parse(await readFile(sidecar(run.run_id), 'utf8'));
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
@@ -61,7 +66,8 @@ export function createPilotDetector({ root, invoke }) {
       await writeFile(selection, JSON.stringify(sampleIds));
       await writeFile(bundle, raw.bytes);
       const result = JSON.parse(await invoke(
-        [...argsFor(run.run_id, bundle), '--selection', selection], { maxBuffer: 4 * 1024 * 1024 },
+        [...argsFor(run.run_id, bundle, run.samples.some(isHubSample)), '--selection', selection],
+        { maxBuffer: 4 * 1024 * 1024 },
       ));
       const current = await readFile(join(root, run.run_id, 'run-bundle.json'));
       if (digest(current) !== raw.fingerprint) throw new Error('Inference output changed during detection');

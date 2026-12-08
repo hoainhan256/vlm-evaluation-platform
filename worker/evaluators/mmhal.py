@@ -245,7 +245,9 @@ def apply_mmhal_chat_scores(
     bundle: Mapping[str, Any], submission: Mapping[str, Any], *, source_bytes: bytes,
 ) -> dict[str, Any]:
     """Apply externally judged scores to a copy of the exact worker output."""
-    if bundle.get("dataset", {}).get("id") != "mmhal" or bundle.get("source") != "worker":
+    samples = bundle.get("samples", [])
+    hub_mmhal = bool(samples) and all(sample.get("metadata", {}).get("hub_protocol") == "mmhal" for sample in samples)
+    if (bundle.get("dataset", {}).get("id") != "mmhal" and not hub_mmhal) or bundle.get("source") != "worker":
         raise EvaluationError("Yêu cầu một lượt suy luận MMHal từ worker.")
     if not isinstance(submission, Mapping) or set(submission) != {"run_id", "run_fingerprint", "judge", "scores"}:
         raise EvaluationError("JSON phải có run_id, run_fingerprint, judge và scores.")

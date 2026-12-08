@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BackendNotice } from './BackendNotice.jsx';
+import { HuggingFaceSources } from './HuggingFaceSources.jsx';
 import { sampleIdFor } from './catalog.js';
 import { buildJobPayload } from './jobs.js';
 import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validateScope } from './selection.js';
@@ -227,6 +228,8 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const [scope, setScope] = useState(DEFAULT_SCOPE);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [source, setSource] = useState(backend.mode === 'http' ? 'hub' : 'preset');
+  const showHub = source === 'hub' && backend.mode === 'http';
 
   useEffect(() => {
     let cancelled = false;
@@ -272,10 +275,17 @@ export function CreateBenchmarkView({ backend, onCreated }) {
         <h1>Tạo benchmark</h1>
         <p>Chọn model chạy trên máy, dataset và số mẫu. Tiến độ, lỗi và kết quả hiện ở tab Theo dõi.</p>
       </section>
-      <BackendNotice backend={backend} catalogSource={catalog?.source} />
-      {loadError && <p className="notice notice-error" role="alert">{loadError}</p>}
-      {!catalog && !loadError && <p role="status">Đang tải danh mục model và dataset…</p>}
-      {catalog && (
+      {backend.mode === 'http' && (
+        <div className="segmented" aria-label="Nguồn benchmark">
+          <button type="button" className="secondary" aria-pressed={!showHub} onClick={() => setSource('preset')}>Cấu hình có sẵn</button>
+          <button type="button" className="secondary" aria-pressed={showHub} onClick={() => setSource('hub')}>Tìm trên Hugging Face</button>
+        </div>
+      )}
+      {showHub && <HuggingFaceSources backend={backend} onCreated={onCreated} />}
+      {!showHub && <BackendNotice backend={backend} catalogSource={catalog?.source} />}
+      {!showHub && loadError && <p className="notice notice-error" role="alert">{loadError}</p>}
+      {!showHub && !catalog && !loadError && <p role="status">Đang tải danh mục model và dataset…</p>}
+      {!showHub && catalog && (
         <form className="create-layout" onSubmit={submit} noValidate>
           <div className="create-form">
             <ModelFieldset models={catalog.models} value={modelId} onChange={setModelId} />

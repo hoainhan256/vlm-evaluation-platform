@@ -1,6 +1,7 @@
 
 import express from 'express';
 import { readFile } from 'node:fs/promises';
+import { createHuggingFaceRouter } from './hugging-face.js';
 import {
   validateCreateJob,
   isValidJobStatus,
@@ -20,12 +21,14 @@ const ALLOWED_TRANSITIONS = {
 export function createApp(store, pilot = null, {
   detectorReportPath = new URL('../../../artifacts/d05-mmhal/web-result.json', import.meta.url),
   detectorComparisonPath = new URL('../../../artifacts/d05-mmhal-v2/web-comparison.json', import.meta.url),
+  hubFetch,
 } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
   if (pilot) app.use('/api/runs/:runId/mmhal-judging', express.json({ limit: '1mb' }));
   app.use(express.json());
+  app.use('/api/hugging-face', createHuggingFaceRouter(hubFetch));
 
   // ====================================================
   // HEALTH CHECK
