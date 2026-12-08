@@ -9,7 +9,7 @@ from pathlib import Path
 from worker.datasets.io import read_json_utf8
 from .artifact_import import import_benchmark_artifacts
 from .historical import evaluate_historical_bundle
-from .mmhal import audit_mmhal_bundle
+from .mmhal import apply_mmhal_chat_scores, audit_mmhal_bundle
 
 
 def main() -> None:
@@ -20,6 +20,9 @@ def main() -> None:
     mmhal.add_argument("--expected-count", type=int)
     mmhal.add_argument("--expected-total", type=float)
     mmhal.add_argument("--expected-below", type=int)
+    chat = subparsers.add_parser("apply-mmhal-chat-scores", help="Apply GPT-6 scores to a worker bundle and print the evaluated copy")
+    chat.add_argument("bundle", type=Path)
+    chat.add_argument("scores", type=Path)
     imported = subparsers.add_parser("import-artifacts", help="Re-score the cloned project's POPE/HallusionBench pilot results and audit saved MMHal scores")
     imported.add_argument("--benchmark-root", type=Path, required=True)
     imported.add_argument("--output-dir", type=Path, default=Path("artifacts/b06"))
@@ -39,6 +42,11 @@ def main() -> None:
                 expected_score_total=args.expected_total,
                 expected_below_threshold=args.expected_below,
             ).to_dict()
+        elif args.command == "apply-mmhal-chat-scores":
+            source_bytes = args.bundle.read_bytes()
+            report = apply_mmhal_chat_scores(
+                json.loads(source_bytes), read_json_utf8(args.scores), source_bytes=source_bytes,
+            )
         elif args.command == "import-artifacts":
             report = import_benchmark_artifacts(
                 args.benchmark_root,
@@ -67,7 +75,7 @@ def main() -> None:
             }
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.exit(2, f"Evaluator command failed: {exc}\n")
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps(report, ensure_ascii=args.command == "apply-mmhal-chat-scores", indent=2))
     if isinstance(report, dict) and report.get("all_metrics_match_source") is False:
         raise SystemExit(1)
     if isinstance(report, dict) and report.get("ok") is False:

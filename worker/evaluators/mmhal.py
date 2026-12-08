@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from hashlib import sha256
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any, Mapping
 
-from .bundles import build_evaluated_bundle, count_metric, make_sample, ratio_metric
+from .bundles import build_evaluated_bundle, count_metric, make_sample, ratio_metric, update_run_bundle_evaluations
 from .core import EvaluationError
 
 MMHAL_SCORE_PROTOCOL = "mmhal-saved-source-gpt6-score-v1"
+MMHAL_WEB_PROTOCOL = "mmhal-gpt6-chat-import-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +239,61 @@ def mmhal_bundle_metrics(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         count_metric("below_threshold_count", "Scores below 3", summary["below_threshold_count"]),
         ratio_metric("hallucination_rate", "Share of scores below 3", summary["hallucination_rate"]),
     ]
+
+
+def apply_mmhal_chat_scores(
+    bundle: Mapping[str, Any], submission: Mapping[str, Any], *, source_bytes: bytes,
+) -> dict[str, Any]:
+    """Apply externally judged scores to a copy of the exact worker output."""
+    if bundle.get("dataset", {}).get("id") != "mmhal" or bundle.get("source") != "worker":
+        raise EvaluationError("Yêu cầu một lượt suy luận MMHal từ worker.")
+    if not isinstance(submission, Mapping) or set(submission) != {"run_id", "run_fingerprint", "judge", "scores"}:
+        raise EvaluationError("JSON phải có run_id, run_fingerprint, judge và scores.")
+    if submission["run_id"] != bundle["run_id"] or submission["run_fingerprint"] != sha256(source_bytes).hexdigest():
+        raise EvaluationError("Kết quả chấm thuộc một lượt hoặc phiên bản suy luận khác.")
+    if submission["judge"] != "GPT-6":
+        raise EvaluationError("Gói chấm này dùng judge GPT-6.")
+    source_samples = bundle["samples"]
+    if any(sample["status"] in {"queued", "running"} for sample in source_samples):
+        raise EvaluationError("Đợi suy luận hoàn tất trước khi nhập điểm.")
+    completed = {sample["sample_id"]: sample for sample in source_samples if sample["status"] == "completed"}
+    scores = submission["scores"]
+    if not completed or not isinstance(scores, list) or len(scores) != len(completed):
+        raise EvaluationError(f"Cần một điểm cho mỗi mẫu đã có câu trả lời ({len(completed)} mẫu).")
+    rows = []
+    seen = set()
+    for entry in scores:
+        if not isinstance(entry, Mapping) or set(entry) != {"sample_id", "score", "explanation"}:
+            raise EvaluationError("Mỗi điểm phải có sample_id, score và explanation.")
+        sid = entry["sample_id"]
+        if not isinstance(sid, str) or sid not in completed or sid in seen:
+            raise EvaluationError("Tệp có mã mẫu trùng hoặc mã mẫu không thuộc tập đã suy luận.")
+        score = entry["score"]
+        explanation = entry["explanation"]
+        if type(score) is not int or not 0 <= score <= 6:
+            raise EvaluationError(f"Điểm của {sid} phải là số nguyên từ 0 đến 6.")
+        if not isinstance(explanation, str) or not explanation.strip() or len(explanation) > 2000:
+            raise EvaluationError(f"Điền lý do chấm cho {sid}, tối đa 2.000 ký tự.")
+        seen.add(sid)
+        sample = completed[sid]
+        rows.append({
+            "sample_id": sid,
+            "question": sample["question"],
+            "reference": sample["reference"],
+            "response": sample["response"],
+            "question_type": sample["metadata"].get("question_type"),
+            "score": score,
+            "judge": submission["judge"],
+            "evaluator_method": MMHAL_WEB_PROTOCOL,
+            "source_judge_explanation": explanation.strip(),
+        })
+    judged, summary = score_mmhal_saved_rows(rows)
+    for sample in judged:
+        sample["evaluation"]["result"]["score_source"] = "imported_chat_judge"
+    return update_run_bundle_evaluations(
+        bundle, judged, protocol=MMHAL_WEB_PROTOCOL,
+        metrics=mmhal_bundle_metrics(summary), evaluated_samples=summary["count"],
+    )
 
 
 def build_mmhal_score_bundle(

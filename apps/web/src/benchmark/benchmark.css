@@ -161,3 +161,25 @@
   .cell-running { animation: none; outline: 2px solid var(--run-solid); outline-offset: -2px; }
   .meter-ok, .meter-fail { transition: none; }
 }
+.mmhal-judging {
+  display: grid;
+  gap: 0.6rem;
+  margin-block: 1rem;
+  align-items: start;
+}
+
+.mmhal-judging h3,
+.mmhal-judging p {
+  margin: 0;
+}
+
+.mmhal-judging button {
+  justify-self: start;
+}
+
+.mmhal-judging textarea {
+  width: 100%;
+  min-height: 7rem;
+  resize: vertical;
+  font: inherit;
+}

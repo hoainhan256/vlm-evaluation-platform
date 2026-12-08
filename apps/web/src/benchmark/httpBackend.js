@@ -50,5 +50,7 @@ export function createHttpBackend({ baseUrl = '/api', fetchImpl = (...args) => f
     listJobs: () => request('/jobs'),
     getJob: (jobId) => request(`/jobs/${encode(jobId)}`),
     getRun: (runId) => request(`/runs/${encode(runId)}`),
+    getMMHalJudgingInput: (runId) => request(`/runs/${encode(runId)}/mmhal-judging`),
+    importMMHalScores: (runId, body) => request(`/runs/${encode(runId)}/mmhal-judging`, { method: 'POST', body }),
   };
 }
