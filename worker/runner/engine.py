@@ -40,7 +40,7 @@ def _file_digest(path: Path | None) -> str | None:
         return "missing"
 
 
-def _sample_input_fingerprint(sample: Any) -> str:
+def sample_input_fingerprint(sample: Any) -> str:
     model_input = sample.to_model_input()
     return _canonical_hash(
         {
@@ -133,7 +133,7 @@ class Runner:
                         samples=loaded.samples,
                     )
                     sample_fingerprints = {
-                        sample.sample_id: _sample_input_fingerprint(sample) for sample in loaded.samples
+                        sample.sample_id: sample_input_fingerprint(sample) for sample in loaded.samples
                     }
                     meta = self._new_meta(job, identity, loaded, sample_fingerprints)
                     self.store.create(bundle, meta)
@@ -142,7 +142,7 @@ class Runner:
                     self._validate_resume_inputs(job, bundle, loaded)
                     meta = self.store.read_meta(job.run_id)
                     sample_fingerprints = {
-                        sample.sample_id: _sample_input_fingerprint(sample) for sample in loaded.samples
+                        sample.sample_id: sample_input_fingerprint(sample) for sample in loaded.samples
                     }
                     self._validate_resume_fingerprint(job, identity, loaded, sample_fingerprints, meta)
                     self._validate_bundle_identity(job, bundle, identity, loaded)

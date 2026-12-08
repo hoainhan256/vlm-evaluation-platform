@@ -25,7 +25,7 @@ export async function processNextJob({
 }) {
   // Nhận Job và chuyển queued -> running nguyên tử.
   const job = await jobs.findOneAndUpdate(
-    { status: 'queued', runner: { $ne: 'b03-local' } },
+    { status: 'queued', runner: { $nin: ['b03-local', 'd04-local'] } },
     {
       $set: {
         status: 'running',
