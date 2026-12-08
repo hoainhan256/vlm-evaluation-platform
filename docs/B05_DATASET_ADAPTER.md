@@ -14,7 +14,6 @@ Gói `worker.datasets` chuẩn hóa đầu vào dữ liệu cho **MMHal-Bench**,
 from worker.datasets import list_dataset_descriptors
 
 descriptors = list_dataset_descriptors()
-# Mỗi phần tử gồm: id ("mmhal" | "pope" | "hallusionbench"), label, supports_text_only, strategies, default_subpath
 ```
 
 ### 2. B03, B04 & D04 — Đọc mẫu suy luận (không rò rỉ `reference`)
@@ -26,50 +25,51 @@ adapter = get_dataset_adapter("mmhal")
 loaded = adapter.load_dataset(
     Path("artifacts/datasets/mmhal/response_template.json"),
     artifact_root=Path("artifacts"),
-    sample_ids=["mmhal-001", "mmhal-017", "mmhal-081"],  # Lọc sớm trước khi kiểm tra file ảnh
+    sample_ids=["mmhal-000", "mmhal-017", "mmhal-081"],
     require_images=True,
 )
 
-# Khởi tạo run-bundle trạng thái queued
 bundle = build_queued_bundle(
     run_id="run-001",
     model_id="HuggingFaceTB/SmolVLM2-2.2B-Instruct",
     model_label="SmolVLM2 2.2B Instruct",
-    dataset_info=loaded.info,  # Tự gán revision sha256:<12hex> nếu không truyền tay (phục vụ khóa tái sử dụng D04)
+    dataset_info=loaded.info,
     samples=loaded.samples,
 )
 
-# Chuyển sang GenerationRequest của B04 mà tuyệt đối không kèm reference
 for sample in loaded.samples:
     model_input = sample.to_model_input()
     gen_kwargs = model_input.to_generation_kwargs(max_new_tokens=256)
-    # Hoặc gọi model_input.to_generation_request(max_new_tokens=256) khi đã ghép nhánh B04
+    request = model_input.to_generation_request(max_new_tokens=256)
 ```
 
 ### 3. B06 & D02 — Quy ước định danh và lấy đáp án tham chiếu
 ```python
 eval_map = adapter.load_evaluation_map(Path("artifacts/datasets/mmhal/response_template.json"))
-item = eval_map["mmhal-001"]  # EvaluationInput(sample_id, question, reference, metadata, reference_details)
+item = eval_map["mmhal-000"]
 ```
 
 | Dataset (`dataset.id`) | Quy ước `sample_id` | Quy ước `image_ref` | Khóa chính trong `samples[].metadata` |
 |---|---|---|---|
-| `mmhal` | `mmhal-000` .. `mmhal-095` khi template thiếu ID, khớp hồ sơ baseline. Giữ ID tường minh của nguồn. | `datasets/mmhal/images/<filename>` | `source_index` (`0..95`), `question_type`, `question_topic`, `image_id`, `image_content`, `image_src` |
+| `mmhal` | `mmhal-000` .. `mmhal-095` (giữ ID 0-based hoặc 1-based gốc từ nguồn) | `datasets/mmhal/images/<filename>` | `source_index` (`0..95`), `question_type`, `question_topic`, `image_id`, `image_content`, `image_src` |
 | `pope` | `pope-{strategy}-{question_id}` | `datasets/pope/images/<image_name>` | `strategy` (`random` \| `popular` \| `adversarial`), `question_id`, `image_name` |
-| `hallusionbench` | `hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}` | `datasets/hallusionbench/images/<relpath>` hoặc `null` khi `visual_input == 0` | `group_id` (cấp set / chia tập D02), `question_group_id` (`qAcc`), `figure_group_id` (`fAcc`), `category`, `subcategory`, `visual_input`, `set_id`, `figure_id`, `question_id`, `modality` (`image_text` \| `text_only`) |
+| `hallusionbench` | `hb-{category}-{subcategory}-{set_id}-{figure_id}-{question_id}-v{visual_input}` | `datasets/hallusionbench/images/<relpath>` hoặc `null` khi `visual_input == 0` | `group_id`, `question_group_id` (`qAcc`), `figure_group_id` (`fAcc`), `pair_key`, `figure_key` (khi `visual_input > 0`), `difficulty` (tùy chọn), `category`, `subcategory`, `visual_input`, `set_id`, `figure_id`, `question_id`, `modality` (`image_text` \| `text_only`) |
 
 Các khóa đáp án gốc (`reference`, `gt_answer`, `gt_answer_details`, `ground_truth`, `label`, `answer`) bị chặn hoàn toàn khỏi `metadata`. Với HallusionBench, `gt_answer_details` được cấp riêng qua `EvaluationInput.reference_details`.
+
+### 4. Giao diện cho runner, model adapter và evaluator
+
+- **B03 (Runner):** `adapter.load_dataset(...)` trả về `LoadedDataset(info, samples)` kèm revision để kiểm tra fingerprint khi resume. `build_queued_bundle(...)` khởi tạo bundle ở trạng thái `queued`. Với `require_images=False`, runner có thể xử lý lỗi thiếu ảnh theo từng mẫu. Pilot B03 cần cập nhật fixture MMHal dùng ID từ `mmhal-000` cho nguồn thiếu ID trước khi ghép.
+- **B04 (Model Adapter):** `ModelInput.to_generation_request(max_new_tokens=...)` trả về trực tiếp `worker.model_adapters.GenerationRequest` không kèm trường tham chiếu.
+- **B06 (Evaluator):** `import_historical_run(...)` hỗ trợ `raw_prediction`, `raw_output`, `raw_response` ngoài các khóa `response`/`model_answer`/`prediction`/`output`/`model_output` và kiểm tra khớp `question` giữa file kết quả với mẫu chuẩn; đầu ra tương thích với `evaluate_historical_bundle(...)`, `join_worker_outputs(...)`, `score_pope_records(...)` và `score_hallusionbench_records(...)`.
 
 ## Sử dụng CLI
 
 ```powershell
-# Liệt kê các dataset đã đăng ký
 python -m worker.datasets list
 
-# Kiểm tra nhanh cấu trúc nguồn dữ liệu ngoài Git (hỗ trợ --strategy, --sample-id, --offset, --limit, --require-images)
 python -m worker.datasets inspect --dataset pope --source artifacts/datasets/pope --strategy adversarial --limit 5
 
-# Nhập kết quả chạy lịch sử (1 file đã điền hoặc ghép responses + template; hỗ trợ --sample-id, --offset, --limit, --require-images) sang run-bundle v1.0
 python -m worker.datasets import-run `
   --dataset mmhal `
   --responses data/raw/smolvlm2_mmhal_responses.json `
@@ -80,7 +80,6 @@ python -m worker.datasets import-run `
   --model-revision be92141c8d0ceb98596a923c308ac2bbb4a7c466 `
   --output data/bundles/smolvlm2-mmhal.bundle.json
 
-# Kiểm tra lại bằng starter CLI và bộ unit test
 python -m worker data/bundles/smolvlm2-mmhal.bundle.json
 python -m unittest discover -s worker/tests -v
 ```
