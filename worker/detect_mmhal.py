@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from d03.visual import VISUAL_DETECTOR_ID, check_visual_answer
+from d03.visual_v2 import VISUAL_DETECTOR_ID, check_visual_answer
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
 from worker.model_adapters import ModelAdapter, ModelAdapterError

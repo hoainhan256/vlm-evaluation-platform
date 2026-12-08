@@ -52,10 +52,11 @@ function SampleEvidence({ sample }) {
   );
 }
 
-function EvaluationReport({ report }) {
+function EvaluationReport({ report, baseline }) {
   const [filter, setFilter] = useState('all');
   const { experiment, overall, per_sample_rows: samples } = report;
   const counts = overall.counts;
+  const oldRows = new Map((baseline?.per_sample_rows ?? []).map((sample) => [sample.record_uid, sample]));
   const filtered = samples.filter((sample) => filter === 'all'
     || (filter === 'uncertain_total' ? sample.pred_label === 'unclear' : sample.outcome === filter));
   const percent = (value) => value == null ? '—' : PERCENT.format(value);
@@ -98,13 +99,41 @@ function EvaluationReport({ report }) {
                 <th scope="row"><code>{sample.sample_id}</code></th>
                 <td>{LABELS[sample.gt_label]}</td>
                 <td>{sample.pred_verdict ? <VerdictBadge verdict={sample.pred_verdict} /> : '—'}</td>
-                <td>{sample.outcome_vi}</td>
+                <td>{sample.outcome_vi}{oldRows.has(sample.record_uid) && (
+                  <p className="muted">Trước: {oldRows.get(sample.record_uid).outcome_vi}</p>
+                )}</td>
                 <td><SampleEvidence sample={sample} /></td>
               </tr>
             ))}</tbody>
           </table>
         </div> : <p>Không có mẫu thuộc nhóm này.</p>}
       </section>
+    </>
+  );
+}
+
+function PairedEvaluation({ baseline }) {
+  const [version, setVersion] = useState('after');
+  const after = baseline.after;
+  const report = version === 'after' ? after : baseline;
+  return (
+    <>
+      <div className="evaluation-table-wrap">
+        <table className="evaluation-matrix">
+          <caption>So sánh D03 trên cùng các mẫu đã review</caption>
+          <thead><tr><th scope="col">Kết quả</th><th scope="col">Trước</th><th scope="col">Sau</th></tr></thead>
+          <tbody>{OUTCOMES.map(([id, label]) => <tr key={id}>
+            <th scope="row">{label}</th><td>{baseline.overall.counts[id]}</td><td>{after.overall.counts[id]}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <p className="muted">So sánh hồi cứu trên cùng tập mẫu đã dùng để phân tích lỗi.</p>
+      <label htmlFor="d05-version">Chi tiết phiên bản </label>
+      <select id="d05-version" value={version} onChange={(event) => setVersion(event.target.value)}>
+        <option value="after">Sau cải thiện</option>
+        <option value="before">Trước cải thiện</option>
+      </select>
+      <EvaluationReport key={version} report={report} baseline={version === 'after' ? baseline : null} />
     </>
   );
 }
@@ -131,7 +160,7 @@ export function DetectorEvaluation() {
         <h1>Đánh giá detector</h1>
         <p>Đối chiếu kết luận của detector với nhãn đã review.</p>
       </section>
-      {report ? <EvaluationReport report={report} /> : error
+      {report ? (report.after ? <PairedEvaluation baseline={report} /> : <EvaluationReport report={report} />) : error
         ? <p className="notice" role="alert">{error}</p> : <p role="status">Đang đọc kết quả D05…</p>}
     </main>
   );

@@ -19,6 +19,7 @@ const ALLOWED_TRANSITIONS = {
 
 export function createApp(store, pilot = null, {
   detectorReportPath = new URL('../../../artifacts/d05-mmhal/web-result.json', import.meta.url),
+  detectorComparisonPath = new URL('../../../artifacts/d05-mmhal-v2/web-comparison.json', import.meta.url),
 } = {}) {
   const app = express();
 
@@ -50,6 +51,15 @@ export function createApp(store, pilot = null, {
     if (report.d05_schema_version !== '1.0' || !Array.isArray(report.per_sample_rows)
       || report.overall?.counts?.total_ground_truth !== report.per_sample_rows.length || !report.experiment) {
       throw new Error('Invalid D05 result');
+    }
+    try {
+      const comparison = JSON.parse(await readFile(detectorComparisonPath, 'utf8'));
+      if (report.experiment.ground_truth_sha256 && comparison.ground_truth_sha256 === report.experiment.ground_truth_sha256
+        && comparison.baseline_experiment_id === report.experiment.experiment_id) {
+        report.after = comparison.after;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
     }
     response.set('Cache-Control', 'no-store');
     return response.json(report);

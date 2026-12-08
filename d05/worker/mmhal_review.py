@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from d03.visual import VISUAL_DETECTOR_ID, check_visual_answer
+from d03 import visual, visual_v2
 from worker.model_adapters import ModelAdapter, ModelAdapterError
 from worker.runner.config import DatasetResolver
 from worker.runner.models import ModelRegistry
@@ -20,6 +20,8 @@ from .loader import load_ground_truth
 from .reporter import write_evaluation_artifacts
 from .schema import DetectorPrediction, Finding
 
+DETECTORS = {"v1": visual, "v2": visual_v2}
+
 
 def evaluate_reviewed_mmhal(
     ground_truth_path: Path,
@@ -28,8 +30,10 @@ def evaluate_reviewed_mmhal(
     *,
     experiment_id: str,
     review_visibility: str,
+    detector_version: str = "v2",
     progress=lambda *_: None,
 ) -> dict:
+    detector = DETECTORS[detector_version]
     raw = ground_truth_path.read_bytes()
     reviewed = load_ground_truth(ground_truth_path, split_filter="evaluation")
     if not reviewed:
@@ -78,7 +82,7 @@ def evaluate_reviewed_mmhal(
                     error = "Mẫu đã review thiếu câu trả lời suy luận."
                 else:
                     try:
-                        findings = tuple(Finding(**item) for item in check_visual_answer(
+                        findings = tuple(Finding(**item) for item in detector.check_visual_answer(
                             {
                                 "sample_id": gt.sample_id, "question": gt.question,
                                 "response": gt.response, "reference": gt.reference,
@@ -91,7 +95,7 @@ def evaluate_reviewed_mmhal(
             predictions.append(DetectorPrediction(
                 record_uid=gt.record_uid, run_id=gt.run_id, sample_id=gt.sample_id,
                 status="failed" if error else "completed", findings=findings,
-                error=error, detector_id=VISUAL_DETECTOR_ID,
+                error=error, detector_id=detector.VISUAL_DETECTOR_ID,
             ))
             progress(index, len(reviewed))
     finally:
@@ -99,7 +103,7 @@ def evaluate_reviewed_mmhal(
 
     result = evaluate_detector(
         reviewed, predictions,
-        config=EvaluationConfig(experiment_id=experiment_id, detector_id_filter=VISUAL_DETECTOR_ID),
+        config=EvaluationConfig(experiment_id=experiment_id, detector_id_filter=detector.VISUAL_DETECTOR_ID),
     )
     result["experiment"].update({
         "ground_truth_source": "D02",
@@ -127,6 +131,7 @@ def main() -> None:
     parser.add_argument("--ground-truth", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--experiment-id", default="d05-mmhal-visual")
+    parser.add_argument("--detector-version", choices=DETECTORS, default="v2")
     parser.add_argument("--review-visibility", choices=["previously-public", "internal", "unspecified"], default="unspecified")
     args = parser.parse_args()
     adapter = ModelRegistry().create("smolvlm2-2.2b-instruct")
@@ -137,7 +142,8 @@ def main() -> None:
 
     result = evaluate_reviewed_mmhal(
         args.ground_truth, DatasetResolver.from_environment(), adapter,
-        experiment_id=args.experiment_id, review_visibility=args.review_visibility, progress=progress,
+        experiment_id=args.experiment_id, review_visibility=args.review_visibility,
+        detector_version=args.detector_version, progress=progress,
     )
     if not result["overall"]["counts"]["evaluated_samples"]:
         raise SystemExit("Không có mẫu nào chạy detector thành công.")

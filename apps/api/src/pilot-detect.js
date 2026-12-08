@@ -44,7 +44,7 @@ export function createPilotDetector({ root, invoke }) {
       ...run,
       samples: run.samples.map((sample) => byId.has(sample.sample_id) ? {
         ...sample, findings: [
-          ...sample.findings.filter((item) => item.detector_id !== saved.detector_id),
+          ...sample.findings.filter((item) => !byId.get(sample.sample_id).some((finding) => finding.detector_id === item.detector_id)),
           ...byId.get(sample.sample_id),
         ],
       } : sample),
@@ -67,8 +67,7 @@ export function createPilotDetector({ root, invoke }) {
       if (digest(current) !== raw.fingerprint) throw new Error('Inference output changed during detection');
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const previous = await read(run);
-      const rows = new Map(previous?.detector_id === result.detector_id
-        ? previous.rows.map((row) => [row.sample_id, row]) : []);
+      const rows = new Map((previous?.rows ?? []).map((row) => [row.sample_id, row]));
       for (const row of result.rows) {
         rows.set(row.sample_id, { ...row, input_signature: sampleSignature(run, byId.get(row.sample_id)) });
       }
