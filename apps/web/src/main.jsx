@@ -6,12 +6,14 @@ import './benchmark/benchmark.css';
 import { CreateBenchmarkView } from './benchmark/CreateBenchmarkView.jsx';
 import { MonitorView } from './benchmark/MonitorView.jsx';
 import { createBackend } from './benchmark/client.js';
+import { DetectorEvaluation } from './components/DetectorEvaluation.jsx';
 
 const backend = createBackend();
 const VIEWS = [
   { id: 'results', label: 'Kết quả' },
   { id: 'create', label: 'Tạo benchmark' },
   { id: 'monitor', label: 'Theo dõi' },
+  { id: 'detector-evaluation', label: 'Đánh giá detector' },
 ];
 
 function readRoute() {
@@ -47,6 +49,7 @@ function App() {
       {route.view === 'results' && <ResultsView />}
       {route.view === 'create' && <CreateBenchmarkView backend={backend} onCreated={(job) => go('monitor', job.job_id)} />}
       {route.view === 'monitor' && <MonitorView backend={backend} jobId={route.param} onSelect={(id) => go('monitor', id)} />}
+      {route.view === 'detector-evaluation' && <DetectorEvaluation />}
     </>
   );
 }

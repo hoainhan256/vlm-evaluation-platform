@@ -18,6 +18,8 @@ Hệ thống dùng một luồng sinh đáp án cho hai chức năng. **Benchmar
 
 Website có fixture để thử giao diện và [pilot SmolVLM2 × MMHal](B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web) để chạy suy luận từ web. B06 hỗ trợ [nhập điểm GPT-6](B06_EVALUATOR.md#chấm-mmhal-trên-web). D03/D04 chạy độc lập từ lượt MMHal đã có đáp án và hiển thị [ảnh gốc, lỗi và bằng chứng](../d03/README.md).
 
+D05 dùng [tập đã review của D02](../d05/README.md#đánh-giá-mmhal-và-xem-trên-web), ghép dự đoán theo `record_uid` và hiển thị kết quả đánh giá detector ở một tab riêng.
+
 ## Điểm bàn giao theo mã việc
 
 | Mã | Đầu vào có thể dùng ngay | Bàn giao chủ yếu |
