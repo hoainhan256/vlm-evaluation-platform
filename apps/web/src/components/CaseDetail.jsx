@@ -21,6 +21,8 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
   }
 
   const state = caseState(sample);
+  const mmmu = sample.metadata?.hub_protocol === 'mmmu-pro';
+  const score = sample.evaluation?.result;
 
   return (
     <article className="detail">
@@ -32,9 +34,15 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
       <h2>{sample.question}</h2>
 
       <div className="sample-body">
-        <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl}
-          question={sample.question} unavailable={sample.metadata?.image_unavailable} />
         <div>
+          <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl}
+            question={sample.question} unavailable={sample.metadata?.image_unavailable} />
+          {mmmu && sample.metadata.image_count > 1 && <p>Ảnh xem trước ghép từ {sample.metadata.image_count} ảnh của câu hỏi.</p>}
+        </div>
+        <div>
+          {mmmu && <><h3>Các lựa chọn</h3><ol type="A">
+            {sample.metadata.options.map((option, index) => <li key={index}>{option}</li>)}
+          </ol></>}
           <h3>Câu trả lời mô hình</h3>
           <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
 
@@ -44,20 +52,20 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
           {sample.evaluation && (
             <>
               <h3>Kết quả chấm</h3>
-              {typeof sample.evaluation.result?.score === 'number' ? (
+              {mmmu ? (
+                <p>{score.prediction ? (score.is_correct ? 'Đúng' : 'Sai') : 'Đầu ra không đúng định dạng lựa chọn.'}</p>
+              ) : typeof score?.score === 'number' ? (
                 <p>
-                  {sample.evaluation.result.score}
-                  {sample.evaluation.result.maximum
-                    ? ` / ${sample.evaluation.result.maximum}`
-                    : ''}
+                  {score.score}
+                  {score.maximum ? ` / ${score.maximum}` : ''}
                 </p>
               ) : (
-                <pre>{JSON.stringify(sample.evaluation.result, null, 2)}</pre>
+                <pre>{JSON.stringify(score, null, 2)}</pre>
               )}
             </>
           )}
 
-          {sample.metadata && Object.keys(sample.metadata).length > 0 && (
+          {!mmmu && sample.metadata && Object.keys(sample.metadata).length > 0 && (
             <>
               <h3>Metadata</h3>
               <pre>{JSON.stringify(sample.metadata, null, 2)}</pre>
@@ -66,10 +74,11 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
         </div>
       </div>
 
-      <h3>Phát hiện theo mẫu</h3>
-      {detectionError
-        ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
-        : <CaseStateNotice state={state} sample={sample} />}
+      {!mmmu && <><h3>Phát hiện theo mẫu</h3>
+        {detectionError
+          ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
+          : <CaseStateNotice state={state} sample={sample} />}
+      </>}
 
       {sample.verdict === 'uncertain' && (
         <p className="notice">

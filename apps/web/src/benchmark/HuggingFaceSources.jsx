@@ -1,73 +1,106 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const PROTOCOLS = [
   ['yes-no', 'Có / Không (Yes/No)'],
   ['mmhal', 'Câu hỏi mở theo rubric MMHal'],
   ['inference', 'Chỉ suy luận'],
 ];
-const PRESETS = {
-  model: [
-    ['HuggingFaceTB/SmolVLM2-500M-Video-Instruct', 'SmolVLM2 500M'],
-    ['HuggingFaceTB/SmolVLM2-2.2B-Instruct', 'SmolVLM2 2.2B'],
-    ['Qwen/Qwen3-VL-4B-Instruct', 'Qwen3-VL 4B'],
-    ['microsoft/Phi-4-multimodal-instruct', 'Phi-4 Multimodal'],
-  ],
-  dataset: [
-    ['Shengcao1006/MMHal-Bench', 'MMHal-Bench'],
-    ['lmms-lab-encoder/POPE', 'POPE'],
-    ['lmms-lab-encoder/HallusionBench', 'HallusionBench'],
-  ],
-};
 const PRESET_PROTOCOLS = { mmhal: 'Rubric MMHal (nhập điểm GPT-6)',
   pope: 'POPE · Accuracy, F1 và các nhóm câu hỏi',
+  'mmmu-pro': 'MMMU-Pro · Tính Accuracy theo ký tự đáp án',
   hallusionbench: 'HallusionBench · chấm theo quy tắc của dự án' };
 
-function RepositoryField({ kind, label, value, onChange, backend, disabled }) {
+function RepositoryField({ kind, label, value, onChange, backend, disabled, children }) {
+  const [query, setQuery] = useState('');
   const [matches, setMatches] = useState([]);
   const [searching, setSearching] = useState(false);
-  const [message, setMessage] = useState('');
+  const [feedback, setFeedback] = useState(null);
+  const focusInput = useRef(false);
+  const input = useRef(null);
   const id = `hf-${kind}`;
+  const term = query.trim();
 
-  async function search() {
+  useEffect(() => {
+    if (!value && focusInput.current && !disabled) {
+      input.current?.focus();
+      focusInput.current = false;
+    }
+  }, [value, disabled]);
+
+  function select(repo) {
+    setQuery(repo);
+    setMatches([]);
+    setFeedback(null);
+    onChange(repo);
+  }
+
+  async function search(text = term) {
+    if (!text || searching || disabled) return;
     setSearching(true);
     setMatches([]);
-    setMessage('');
+    setFeedback(null);
     try {
-      const { repos } = await backend.searchHub(kind, value.trim());
-      setMatches(repos);
-      if (!repos.length) setMessage('Không tìm thấy repo phù hợp.');
+      const { results, exact } = await backend.searchHub(kind, text);
+      if (exact && !results[0].issue) select(results[0].id);
+      else {
+        setMatches(results);
+        if (!results.length) setFeedback({ text: 'Không có kết quả. Thử tên ngắn hơn hoặc dán ID đầy đủ.' });
+        else if (kind === 'model' && exact && results[0].issue) {
+          setFeedback({ replacement: true });
+        }
+      }
     } catch (error) {
-      setMessage(error.message);
+      setFeedback({ text: error.message, error: true });
     } finally {
       setSearching(false);
     }
   }
 
   return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <div className="hub-search">
-        {PRESETS[kind].map(([repo, name]) => (
-          <button type="button" className="secondary" key={repo} aria-pressed={value === repo}
-            disabled={disabled || searching} onClick={() => { setMatches([]); setMessage(''); onChange(repo); }}>{name}</button>
-        ))}
-      </div>
-      <div className="hub-search">
-        <input id={id} value={value} disabled={disabled || searching} placeholder="Tên, repo ID hoặc link"
-          onChange={(event) => { setMatches([]); setMessage(''); onChange(event.target.value); }} />
-        <button type="button" className="secondary" disabled={disabled || searching || !value.trim()} onClick={search}>
-          {searching ? 'Đang tìm…' : 'Tìm trên Hub'}
-        </button>
-      </div>
-      {message && <span role="status" className="field-hint">{message}</span>}
-      {matches.length > 0 && (
-        <select aria-label={`Kết quả tìm ${label}`} value="" disabled={disabled}
-          onChange={(event) => { onChange(event.target.value); setMatches([]); }}>
-          <option value="">Chọn kết quả tìm kiếm</option>
-          {matches.map((repo) => <option key={repo} value={repo}>{repo}</option>)}
-        </select>
+    <fieldset className="panel hub-source">
+      <legend>{label}</legend>
+      {value ? (
+        <div className="hub-selected">
+          <div><span>Đã chọn</span><strong>{value}</strong></div>
+          <button type="button" className="secondary" disabled={disabled}
+            onClick={() => { focusInput.current = true; onChange(''); }}>Đổi {label.toLowerCase()}</button>
+        </div>
+      ) : (
+        <div className="field hub-search-field">
+          <label className="visually-hidden" htmlFor={id}>Tìm {label.toLowerCase()} trên Hugging Face</label>
+          <div className="hub-search">
+            <input id={id} ref={input} type="search" value={query} maxLength={240}
+              disabled={disabled || searching} placeholder="Nhập tên, ID hoặc dán link Hugging Face"
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); search(); } }}
+              onChange={(event) => { setMatches([]); setFeedback(null); setQuery(event.target.value); }} />
+            <button type="button" className="secondary" disabled={disabled || searching || !term} onClick={() => search()}>
+              {searching ? 'Đang tìm…' : 'Tìm'}
+            </button>
+          </div>
+          {feedback?.text && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'field-error' : 'field-hint'}>
+            {feedback.text}
+          </p>}
+          {matches.length > 0 && (
+            <ul className="hub-results" aria-label={`Kết quả tìm ${label.toLowerCase()}`}>
+              {matches.map(({ id: repo, issue }) => (
+                <li className="hub-result" key={repo}>
+                  <div><strong>{repo}</strong>{issue && <small className="field-error">{issue}</small>}</div>
+                  {!issue && <button type="button" className="secondary" disabled={disabled}
+                    aria-label={`Chọn ${repo}`} onClick={() => select(repo)}>Chọn</button>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {feedback?.replacement && (
+            <button type="button" className="secondary hub-retry"
+              disabled={disabled || searching} onClick={() => { setQuery('SmolVLM2'); search('SmolVLM2'); }}>
+              Tìm SmolVLM2 để trả lời từ ảnh
+            </button>
+          )}
+        </div>
       )}
-    </div>
+      {children}
+    </fieldset>
   );
 }
 
@@ -83,7 +116,7 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [execution, setExecution] = useState('local');
-  const [count, setCount] = useState('5');
+  const [count, setCount] = useState('1');
   const [startRow, setStartRow] = useState('1');
   const [availability, setAvailability] = useState(null);
   useEffect(() => {
@@ -96,9 +129,14 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const offset = Number(startRow) - 1;
   const validStart = Number.isInteger(offset) && offset >= 0 && offset <= 1_000_000
     && (result?.total == null || offset < result.total);
-  const configuredLimit = availability?.max_samples ?? 100;
-  const limit = Math.min(configuredLimit, result?.total == null ? configuredLimit : result.total - (validStart ? offset : 0));
-  const validCount = Number.isInteger(Number(count)) && Number(count) >= 1 && Number(count) <= limit;
+  const configuredLimit = availability?.max_samples;
+  const remaining = result?.total == null || !validStart ? null : result.total - offset;
+  const limit = Math.min(configuredLimit ?? Infinity, remaining ?? Infinity);
+  const sampleCount = Number(count);
+  const validCount = Number.isInteger(sampleCount) && sampleCount >= 1 && sampleCount <= limit;
+  const countError = !Number.isInteger(sampleCount) || sampleCount < 1 ? 'Nhập số mẫu nguyên dương.'
+    : remaining === limit ? `Split chỉ còn ${remaining.toLocaleString('vi-VN')} mẫu từ vị trí đã chọn.`
+      : `Giới hạn hệ thống là ${configuredLimit?.toLocaleString('vi-VN')} mẫu mỗi lượt.`;
   const phiLocalUnavailable = result?.model.adapter === 'phi4' && execution === 'local' && !availability?.phi4_local;
 
   function resetResult() {
@@ -115,6 +153,7 @@ export function HuggingFaceSources({ backend, onCreated }) {
     setProtocol('yes-no');
     setStartRow('1');
     resetResult();
+    if (value) loadSplits(value);
   }
 
   async function runStep(name, action) {
@@ -129,38 +168,43 @@ export function HuggingFaceSources({ backend, onCreated }) {
     }
   }
 
-  function loadSplits() {
+  function loadSplits(source) {
     setSplits([]);
     setSelected('');
     setPreview(null);
     setMapping({});
     runStep('Đang lấy split…', async () => {
-      setSplits((await backend.getHubSplits(dataset)).splits);
+      const { splits: available } = await backend.getHubSplits(source);
+      setSplits(available);
+      if (available.length === 1) {
+        setSelected('0');
+        await loadPreview(source, available[0]);
+      }
     });
   }
 
-  async function chooseSplit(value) {
+  async function loadPreview(source, { config, split }) {
+    const data = await backend.previewHub(source, config, split);
+    setPreview(data);
+    setProtocol(data.preset?.protocol ?? 'yes-no');
+    setMapping(data.preset?.columns ?? Object.fromEntries(
+      [['image', ['image']], ['question', ['question', 'query']], ['reference', ['answer', 'label']]]
+        .map(([key, candidates]) => [key, candidates.find((name) => data.columns.some((column) => column.name === name))])
+        .filter(([, name]) => name),
+    ));
+  }
+
+  function chooseSplit(value) {
     setSelected(value);
     setPreview(null);
     setMapping({});
     resetResult();
-    if (!value) return;
-    const { config, split } = splits[Number(value)];
-    await runStep('Đang đọc các cột…', async () => {
-      const data = await backend.previewHub(dataset, config, split);
-      setPreview(data);
-      setProtocol(data.preset?.protocol ?? 'yes-no');
-      setMapping(data.preset?.columns ?? Object.fromEntries(
-        [['image', ['image']], ['question', ['question', 'query']], ['reference', ['answer', 'label']]]
-          .map(([key, candidates]) => [key, candidates.find((name) => data.columns.some((column) => column.name === name))])
-          .filter(([, name]) => name),
-      ));
-    });
+    if (value) runStep('Đang đọc các cột…', () => loadPreview(dataset, splits[Number(value)]));
   }
 
   function check(event) {
     event.preventDefault();
-    if (!split || !preview || busy) return;
+    if (!model || !split || !preview || busy) return;
     runStep('Đang kiểm tra tương thích…', async () => {
       setResult(await backend.checkHub({ model, dataset, ...split, protocol, columns: mapping }));
     });
@@ -187,29 +231,32 @@ export function HuggingFaceSources({ backend, onCreated }) {
     ['imageContent', 'Cột nhãn nội dung ảnh', ['text-list']]);
 
   return (
-    <form className="panel hub-sources" onSubmit={check}>
-      <h2>Nguồn Hugging Face</h2>
-      <p className="panel-help">Kiểm tra repo, split và các cột trước khi chuyển sang bước chạy.</p>
+    <form className="hub-sources" onSubmit={check}>
       <RepositoryField kind="model" label="Model" value={model} backend={backend} disabled={Boolean(busy)}
         onChange={(value) => { setModel(value); resetResult(); }} />
       <RepositoryField kind="dataset" label="Dataset" value={dataset} backend={backend} disabled={Boolean(busy)}
-        onChange={chooseDataset} />
-      <button type="button" className="secondary" disabled={Boolean(busy) || !dataset.trim()} onClick={loadSplits}>Lấy danh sách split</button>
-      {splits.length > 0 && (
-        <label className="field">Cấu hình / split
-          <select value={selected} disabled={Boolean(busy)} onChange={(event) => chooseSplit(event.target.value)}>
-            <option value="">Chọn split</option>
-            {splits.map(({ config, split }, index) => <option key={JSON.stringify([config, split])} value={index}>{config} / {split}</option>)}
-          </select>
-        </label>
-      )}
+        onChange={chooseDataset}>
+        {splits.length > 0 && (
+          <label className="field">Cấu hình / split
+            <select value={selected} disabled={Boolean(busy)} onChange={(event) => chooseSplit(event.target.value)}>
+              <option value="">Chọn split</option>
+              {splits.map(({ config, split }, index) => <option key={JSON.stringify([config, split])} value={index}>{config} / {split}</option>)}
+            </select>
+          </label>
+        )}
+        {dataset && !preview && !busy && (split || !splits.length) && (
+          <button type="button" className="secondary hub-retry"
+            onClick={() => split ? chooseSplit(selected) : loadSplits(dataset)}>Thử đọc lại dataset</button>
+        )}
+      </RepositoryField>
       {preview && (
-        <>
-          <p className="panel-help">Đã đọc {preview.rowsChecked} mẫu xem trước và {preview.columns.length} cột.</p>
+        <fieldset className="panel hub-source">
+          <legend>Cách chấm</legend>
           {preview.preset ? <p className="panel-help">Giao thức đã chọn · {PRESET_PROTOCOLS[protocol]}</p> : <label className="field">Giao thức
             <select value={protocol} disabled={Boolean(busy)}
               onChange={(event) => { setProtocol(event.target.value); setMapping(({ image, question }) => ({ image, question })); resetResult(); }}>
-              {PROTOCOLS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              {PROTOCOLS.filter(([id]) => id !== 'mmhal' || preview.columns.some(({ kind }) => kind === 'text-list'))
+                .map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>}
           {!preview.preset && <div className="field-row">
@@ -228,16 +275,16 @@ export function HuggingFaceSources({ backend, onCreated }) {
               );
             })}
           </div>}
-          <button type="submit" className="primary" disabled={Boolean(busy) || !model.trim()}>Kiểm tra tương thích</button>
-        </>
+          {!model && <p className="panel-help">Chọn model để kiểm tra tương thích.</p>}
+          <button type="submit" className="primary" disabled={Boolean(busy) || !model}>Kiểm tra tương thích</button>
+        </fieldset>
       )}
       {busy && <p role="status">{busy}</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {result?.compatible && (
-        <div className="hub-sources">
-          <strong>Tương thích sơ bộ trên {result.rowsChecked} mẫu xem trước</strong>
-          <p className="panel-help">Model <code>{result.model.revision}</code></p>
-          <p className="panel-help">Dataset <code>{result.dataset.revision}</code></p>
+        <fieldset className="panel hub-source">
+          <legend>Phạm vi và nơi chạy</legend>
+          <p className="panel-help">Đã kiểm tra tương thích sơ bộ trên {result.rowsChecked} mẫu xem trước.</p>
           <div className="field-row">
             <label className="field">Nơi chạy
               <select value={execution} disabled={Boolean(busy)} onChange={(event) => setExecution(event.target.value)}>
@@ -250,7 +297,7 @@ export function HuggingFaceSources({ backend, onCreated }) {
                 onChange={(event) => setStartRow(event.target.value)} />
             </label>
             <label className="field">Số mẫu
-              <input type="number" min="1" max={limit} value={count} disabled={Boolean(busy)}
+              <input type="number" min="1" max={Number.isFinite(limit) ? limit : undefined} value={count} disabled={Boolean(busy)}
                 onChange={(event) => setCount(event.target.value)} />
             </label>
           </div>
@@ -258,16 +305,22 @@ export function HuggingFaceSources({ backend, onCreated }) {
           {phiLocalUnavailable && <p className="panel-help">Chọn Kaggle hoặc cài môi trường Python dành cho Phi-4 theo README.</p>}
           {availability?.local === false && <p className="panel-help">Backend chưa sẵn sàng để chạy nguồn Hub.</p>}
           {!validStart && <p className="field-error" role="alert">Vị trí bắt đầu phải nằm trong split.</p>}
-          {!validCount && <p className="field-error" role="alert">Chọn từ 1 đến {limit} mẫu.</p>}
-          {result.total != null && result.total <= configuredLimit && (
+          <p className="panel-help">
+            {result.total != null && `Split có ${result.total.toLocaleString('vi-VN')} mẫu. `}
+            {configuredLimit && `Giới hạn hệ thống mỗi lượt là ${configuredLimit.toLocaleString('vi-VN')} mẫu.`}
+          </p>
+          {!validCount && <p className="field-error" role="alert">{countError}</p>}
+          <div className="hub-actions">
+            <button type="button" className="primary" disabled={Boolean(busy) || !availability?.[execution] || phiLocalUnavailable || !validStart || !validCount}
+              onClick={start}>Bắt đầu chạy</button>
+            {result.total != null && result.total <= configuredLimit && (
             <button type="button" className="secondary" disabled={Boolean(busy)}
               onClick={() => { setStartRow('1'); setCount(String(result.total)); }}>
               Chọn toàn bộ split ({result.total} mẫu)
             </button>
-          )}
-          <button type="button" className="primary" disabled={Boolean(busy) || !availability?.[execution] || phiLocalUnavailable || !validStart || !validCount}
-            onClick={start}>Bắt đầu chạy</button>
-        </div>
+            )}
+          </div>
+        </fieldset>
       )}
       {result && !result.compatible && (
         <div className="notice notice-error" role="alert">

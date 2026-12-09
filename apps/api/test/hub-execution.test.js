@@ -40,6 +40,24 @@ test('foreign or incomplete remote results cannot be imported as a valid benchma
   assert.equal(bundle.benchmark.metrics.find((metric) => metric.key === 'invalid').value, 1);
 });
 
+test('MMMU-Pro scores option letters and counts invalid outputs in the denominator', () => {
+  const spec = { run_id: 'web-mmmu', model: { id: 'org/model' }, dataset: { id: 'MMMU/MMMU_Pro' },
+    sample_ids: ['a', 'b', 'c'], protocol: 'mmmu-pro' };
+  const bytes = Buffer.from(JSON.stringify(spec));
+  const artifact = resultFor(bytes);
+  for (const [index, response] of ['Answer: (b).', 'J', 'A'].entries()) {
+    Object.assign(artifact.samples[index], { reference: 'B', response, metadata: { options: ['first', 'second'], image_count: 2 } });
+  }
+  const run = buildHubBundle(spec, bytes, artifact);
+  assert.equal(run.benchmark.protocol, 'mmmu-pro-direct-v1');
+  assert.equal(run.benchmark.evaluated_samples, 3);
+  assert.equal(run.benchmark.metrics.find(({ key }) => key === 'accuracy').value, 1 / 3);
+  assert.equal(run.benchmark.metrics.find(({ key }) => key === 'invalid').value, 1);
+  assert.equal(run.samples[0].response, 'Answer: (b).');
+  assert.equal(run.samples[1].evaluation.result.error_type, 'format_violation');
+  assert.equal(run.samples[2].evaluation.result.is_correct, false);
+});
+
 test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'vlm-hub-test-'));
   const store = { ...fixtureStore(), mode: 'mongo' };
@@ -62,6 +80,7 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
   };
   let remoteSpec;
   let remoteName;
+  let kaggleCanRun = false;
   const commands = [];
   const invoke = async (program, args) => {
     if (program === 'python-fixture') {
@@ -85,7 +104,10 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
       return { stdout: 'Kernel version 2 successfully pushed.' };
     }
     assert.equal(args[2], `${remoteName}/2`);
-    if (args[1] === 'status') return { stdout: `${remoteName}/2 has status "KernelWorkerStatus.COMPLETE"` };
+    if (args[1] === 'status') {
+      const status = kaggleCanRun ? 'COMPLETE' : 'QUEUED';
+      return { stdout: `${remoteName}/2 has status "KernelWorkerStatus.${status}"` };
+    }
     assert.equal(args[1], 'output');
     assert.match(args[6], /hf-/);
     const artifact = resultFor(remoteSpec);
@@ -114,14 +136,25 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
     }),
   });
   assert.equal((await submit('local', { model_revision: 'stale' })).status, 409);
-  assert.equal((await submit('local', { count: 2 })).status, 400);
+  const overLimit = await submit('local', { count: 2 });
+  assert.equal(overLimit.status, 400);
+  assert.match((await overLimit.json()).error, /Giới hạn hệ thống/);
+  const pastSplit = await submit('local', { offset: 1 });
+  assert.equal(pastSplit.status, 422);
+  assert.match((await pastSplit.json()).error, /Split chỉ còn 0 mẫu/);
+  const getJob = (id) => fetch(api + '/jobs/' + id).then((r) => r.json());
+  const remote = await submit('kaggle');
+  assert.equal(remote.status, 201);
+  const remoteJob = await remote.json();
+  for (let i = 0; i < 80 && (await getJob(remoteJob.job_id)).phase !== 'kaggle_queued'; i += 1) await sleep(20);
+  assert.equal((await getJob(remoteJob.job_id)).phase, 'kaggle_queued');
   for (const backend of ['local', 'kaggle']) {
-    const response = await submit(backend);
-    assert.equal(response.status, 201);
-    const created = await response.json();
+    const response = backend === 'local' ? await submit('local') : null;
+    if (response) assert.equal(response.status, 201);
+    const created = response ? await response.json() : remoteJob;
     let job;
     for (let i = 0; i < 80; i += 1) {
-      job = await fetch(api + '/jobs/' + created.job_id).then((r) => r.json());
+      job = await getJob(created.job_id);
       if (job.status === 'completed' || job.status === 'failed') break;
       await sleep(20);
     }
@@ -140,6 +173,11 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
     await writeFile(join(root, job.run_id, 'hub-images', 'hf-0000.png'), 'tampered');
     assert.equal((await fetch(api + '/runs/' + job.run_id + '/samples/hf-0000/image')).status, 404);
     if (backend === 'kaggle') assert.equal(job.kaggle_run.version, 2);
+    if (backend === 'local') {
+      assert.equal((await getJob(remoteJob.job_id)).phase, 'kaggle_queued');
+      kaggleCanRun = true;
+    }
   }
-  assert.deepEqual(commands.map(([command]) => command), ['push', 'status', 'output']);
+  assert.equal(commands.filter(([command]) => command === 'push').length, 1);
+  assert.equal(commands.at(-1)[0], 'output');
 });

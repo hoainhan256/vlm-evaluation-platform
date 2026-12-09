@@ -77,9 +77,10 @@ export function App() {
   }, [runId, caseId, filter]);
 
   const selected = cases.find((item) => item.sample_id === caseId) ?? null;
-  const canDetect = run?.source === 'worker' && run.run_id.startsWith('web-') && (
+  const canPreview = run?.source === 'worker' && run.run_id.startsWith('web-') && (
     run.dataset.id === 'mmhal' || run.samples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)
   );
+  const canDetect = canPreview && run.benchmark?.protocol !== 'mmmu-pro-direct-v1';
 
   function changeRun(nextRunId) {
     setError('');
@@ -147,7 +148,7 @@ export function App() {
                 onSelect={setCaseId}
               />
               <CaseDetail sample={selected}
-                imageUrl={canDetect && selected?.image_ref
+                imageUrl={canPreview && selected?.image_ref
                   ? `/api/runs/${encodeURIComponent(run.run_id)}/samples/${encodeURIComponent(selected.sample_id)}/image`
                   : null}
                 detectionError={detection?.runId === run.run_id

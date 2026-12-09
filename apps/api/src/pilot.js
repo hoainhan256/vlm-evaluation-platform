@@ -18,6 +18,7 @@ const webRunId = /^web-[0-9a-f-]{36}$/;
 const active = (job) => job.status === 'queued' || job.status === 'running';
 const isInference = (job) => job.runner === 'b03-local' || job.runner === 'hf-benchmark';
 const isDetection = (job) => job.runner === 'd04-local';
+const isKaggle = (job) => job.runner === 'hf-benchmark' && job.runner_config.execution === 'kaggle';
 
 function progressOf(job, run) {
   const byId = new Map(run?.samples.map((sample) => [sample.sample_id, sample]));
@@ -36,7 +37,7 @@ export async function createLocalPilot(store, env = process.env, {
   if (!env.VLM_WORKER_CONFIG && env.VLM_HF_BENCHMARK === '0') return null;
   const root = resolve(repoRoot, env.VLM_ARTIFACT_ROOT || 'artifacts/runs');
   const inferenceTimeout = Number(env.VLM_INFERENCE_TIMEOUT_MS ?? 60 * 60 * 1000);
-  const hubLimit = Number(env.VLM_HUB_MAX_SAMPLES ?? 1000);
+  const hubLimit = Number(env.VLM_HUB_MAX_SAMPLES ?? 10_000);
   if (!Number.isSafeInteger(inferenceTimeout) || inferenceTimeout < 1 || inferenceTimeout > 2_147_483_647) {
     throw new Error('VLM_INFERENCE_TIMEOUT_MS must be a positive timeout in milliseconds.');
   }
@@ -67,7 +68,7 @@ export async function createLocalPilot(store, env = process.env, {
   const datasetById = new Map(datasets.map((dataset) => [dataset.id, dataset]));
   const modelById = new Map(models.map((model) => [model.id, model]));
   const router = express.Router();
-  let work = null;
+  const work = new Map();
   let stopping = false;
   let submissions = Promise.resolve();
 
@@ -198,16 +199,17 @@ export async function createLocalPilot(store, env = process.env, {
     });
   }
 
-  async function drain() {
+  async function drain(kaggleLane) {
     while (!stopping) {
       const jobs = await managedJobs();
       const activeIds = new Set(jobs.filter(active).map((job) => job.job_id));
-      const next = jobs.filter((job) => job.status === 'queued' && !activeIds.has(job.depends_on)).at(-1);
+      const next = jobs.filter((job) =>
+        job.status === 'queued' && isKaggle(job) === kaggleLane && !activeIds.has(job.depends_on)).at(-1);
       if (!next || stopping) return;
       const claimed = await store.updateJob(next.job_id, {
         status: 'running',
         phase: 'loading_model',
-        started_at: new Date().toISOString(),
+        started_at: next.recovering && next.started_at ? next.started_at : new Date().toISOString(),
       }, 'queued');
       if (claimed) {
         if (isDetection(claimed)) await executeDetection(claimed);
@@ -218,10 +220,13 @@ export async function createLocalPilot(store, env = process.env, {
   }
 
   function kick() {
-    if (!work && !stopping) {
-      work = drain()
-        .catch((error) => console.error('B03 queue unavailable', error.name))
-        .finally(() => { work = null; });
+    if (stopping) return;
+    for (const kaggleLane of [false, true]) {
+      if (work.has(kaggleLane)) continue;
+      const task = drain(kaggleLane)
+        .catch((error) => console.error('Benchmark queue unavailable', error.name))
+        .finally(() => work.delete(kaggleLane));
+      work.set(kaggleLane, task);
     }
   }
 
@@ -244,8 +249,11 @@ export async function createLocalPilot(store, env = process.env, {
     if (env.VLM_HF_BENCHMARK === '0') return response.status(409).json({ error: 'Benchmark Hub bị tắt trên backend.' });
     const offset = body?.offset ?? 0;
     if (!['local', 'kaggle'].includes(body?.execution) || !Number.isInteger(body.count)
-      || body.count < 1 || body.count > hubLimit || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
-      return response.status(400).json({ error: `Chọn Local hoặc Kaggle, từ 1 đến ${hubLimit} mẫu và vị trí bắt đầu hợp lệ.` });
+      || body.count < 1 || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
+      return response.status(400).json({ error: 'Chọn nơi chạy, số mẫu nguyên dương và vị trí bắt đầu hợp lệ.' });
+    }
+    if (body.count > hubLimit) {
+      return response.status(400).json({ error: `Giới hạn hệ thống là ${hubLimit.toLocaleString('vi-VN')} mẫu mỗi lượt.` });
     }
     if (body.execution === 'kaggle' && (store.mode !== 'mongo' || !hub.kaggleConfigured)) {
       return response.status(409).json({ error: 'Kaggle cần MongoDB và VLM_KAGGLE_USERNAME trên backend.' });
@@ -264,16 +272,17 @@ export async function createLocalPilot(store, env = process.env, {
       return response.status(409).json({ error: 'Chạy Phi-4 qua Kaggle hoặc cấu hình môi trường Python dành cho Phi-4.' });
     }
     if (sources.total !== null && offset + body.count > sources.total) {
-      return response.status(422).json({ error: 'Split không đủ số mẫu đã chọn.' });
+      const remaining = Math.max(0, sources.total - offset).toLocaleString('vi-VN');
+      return response.status(422).json({ error: `Split chỉ còn ${remaining} mẫu từ vị trí bắt đầu đã chọn.` });
     }
     if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
     const run_id = `web-${randomUUID()}`;
     const sample_ids = Array.from({ length: body.count }, (_, index) => `hf-${String(offset + index).padStart(4, '0')}`);
     const runner_config = {
       run_id, sample_ids, model: sources.model, dataset: sources.dataset, protocol: sources.protocol,
-      columns: Object.fromEntries(['image', 'question', 'reference', 'imageContent']
+      columns: Object.fromEntries(['image', 'question', 'reference', 'imageContent', 'options']
         .filter((key) => typeof body.columns[key] === 'string').map((key) => [key, body.columns[key]])),
-      execution: body.execution, offset, max_new_tokens: ['yes-no', 'pope', 'hallusionbench'].includes(sources.protocol) ? 32 : 256,
+      execution: body.execution, offset, max_new_tokens: ['yes-no', 'pope', 'hallusionbench', 'mmmu-pro'].includes(sources.protocol) ? 32 : 256,
     };
     const job = await store.createJob({
       run_id, kind: 'infer', runner: 'hf-benchmark', runner_config, sample_ids,
@@ -549,7 +558,7 @@ export async function createLocalPilot(store, env = process.env, {
       shutdown.abort();
       clearInterval(timer);
       await submissions;
-      await work;
+      await Promise.all(work.values());
     },
   };
 }

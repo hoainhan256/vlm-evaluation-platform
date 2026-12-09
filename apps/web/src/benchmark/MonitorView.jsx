@@ -10,7 +10,10 @@ const FAST_MS = 1000;
 const IDLE_MS = 5000;
 const PAGE_SIZE = 50;
 
-function StatusBadge({ status }) {
+function StatusBadge({ status, phase }) {
+  if (status === 'running' && phase === 'kaggle_queued') {
+    return <span className="status status-queued">Chờ GPU Kaggle</span>;
+  }
   return <span className={`status status-${status}`}>{STATUS_LABELS[status] ?? status}</span>;
 }
 
@@ -35,7 +38,7 @@ function JobList({ jobs, selectedId, onSelect }) {
           <button type="button" key={job.job_id} aria-pressed={job.job_id === selectedId} onClick={() => onSelect(job.job_id)}>
             <span className="job-line">
               <strong>{job.job_id}</strong>
-              <StatusBadge status={job.status} />
+              <StatusBadge status={job.status} phase={job.phase} />
             </span>
             <span className="job-model">{job.model.label}</span>
             <span className="job-dataset">{job.dataset.label}, {requested.toLocaleString('vi-VN')} mẫu</span>
@@ -230,14 +233,15 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
           <h2>{job.job_id}</h2>
           <p className="muted">Lượt chạy <code>{job.run_id}</code>{job.retry_of ? `, chạy lại từ ${job.retry_of}` : ''}</p>
         </div>
-        <div role="status"><StatusBadge status={job.status} /></div>
+        <div role="status"><StatusBadge status={job.status} phase={job.phase} /></div>
       </div>
 
       {job.phase && isActive(job.status) && <p className="phase">{PHASE_LABELS[job.phase] ?? job.phase}</p>}
 
       <Meter progress={job.progress} label={`Tiến độ ${job.job_id}`} />
       <p className="meter-text">
-        <strong>{progress.outputs.toLocaleString('vi-VN')} / {progress.requested.toLocaleString('vi-VN')}</strong> mẫu có đầu ra
+        <strong>{progress.outputs.toLocaleString('vi-VN')} / {progress.requested.toLocaleString('vi-VN')}</strong>
+        {job.execution === 'kaggle' ? ' mẫu đã nhập về web' : ' mẫu có đầu ra'}
         {progress.failed > 0 && <>, <span className="text-fail">{progress.failed.toLocaleString('vi-VN')} mẫu lỗi</span></>}
       </p>
 
@@ -260,7 +264,9 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       {retryError && <p className="notice notice-error" role="alert">{retryError}</p>}
 
       <h3>Trạng thái từng mẫu</h3>
-      {runMissing && <p className="muted">Lượt chạy chưa có dữ liệu mẫu. Job có thể chưa bắt đầu.</p>}
+      {runMissing && <p className="muted">{job.execution === 'kaggle'
+        ? 'Chi tiết từng mẫu hiện sau khi web tải và xác minh kết quả từ Kaggle.'
+        : 'Chưa có dữ liệu cho từng mẫu.'}</p>}
       {!runMissing && run && <><SampleStrip samples={runSamples} /><Tiles counts={counts} /></>}
 
       <dl className="facts">
@@ -269,7 +275,7 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         {job.execution && <div><dt>Nơi chạy</dt><dd>{job.execution === 'kaggle' ? 'Kaggle' : 'Local'}</dd></div>}
         {job.selection && <div><dt>Phạm vi</dt><dd>{describeSelection(job.selection, job.progress.requested)}</dd></div>}
         <div><dt>Tạo lúc</dt><dd>{formatDateTime(job.created_at)}</dd></div>
-        <div><dt>Bắt đầu</dt><dd>{formatDateTime(job.started_at)}</dd></div>
+        <div><dt>{job.execution === 'kaggle' ? 'Worker nhận lượt' : 'Bắt đầu'}</dt><dd>{formatDateTime(job.started_at)}</dd></div>
         <div><dt>Kết thúc</dt><dd>{formatDateTime(job.finished_at)}</dd></div>
         {duration != null && <div><dt>Thời lượng</dt><dd>{formatDuration(duration)}</dd></div>}
       </dl>
@@ -280,7 +286,8 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         && <MMHalJudging key={run.run_id} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
       {run?.source === 'worker' && (run.dataset.id === 'mmhal' || runSamples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)) && (
-        <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>Mở ảnh và kiểm tra từng mẫu</a></p>
+        <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>{run.benchmark?.protocol === 'mmmu-pro-direct-v1'
+          ? 'Xem ảnh và đáp án từng mẫu' : 'Mở ảnh và kiểm tra từng mẫu'}</a></p>
       )}
       {run && runSamples.length > 0 && <SampleTable key={run.run_id} samples={runSamples} />}
     </article>

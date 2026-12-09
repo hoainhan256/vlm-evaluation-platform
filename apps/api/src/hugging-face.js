@@ -3,15 +3,18 @@ import express from 'express';
 const HUB = 'https://huggingface.co';
 const VIEWER = 'https://datasets-server.huggingface.co';
 const IMAGE_TASKS = new Set(['image-text-to-text', 'visual-question-answering']);
-const PROTOCOLS = new Set(['inference', 'yes-no', 'mmhal', 'pope', 'hallusionbench']);
+const PROTOCOLS = new Set(['inference', 'yes-no', 'mmhal', 'pope', 'hallusionbench', 'mmmu-pro']);
 const ROW_LIMIT = 5;
 const MMHAL = 'Shengcao1006/MMHal-Bench';
 const POPE = 'lmms-lab-encoder/POPE';
 const HALLUSION = 'lmms-lab-encoder/HallusionBench';
+const MMMU_PRO = 'MMMU/MMMU_Pro';
+const MMMU_STANDARD = new Set(['standard (4 options)', 'standard (10 options)']);
 const PHI4_MODEL = 'microsoft/Phi-4-multimodal-instruct';
 const PHI4_REVISION = '93f923e1a7727d1c4f446756212d9d3e8fcc5d81';
+const MODEL_FIELDS = ['pipeline_tag', 'library_name', 'gated', 'private', 'sha', 'siblings'];
 
-function presetFor(dataset, split) {
+function presetFor(dataset, split, config) {
   if (dataset === MMHAL) return { protocol: 'mmhal', columns: {
     image: 'image', question: 'question', reference: 'gt_answer', imageContent: 'image_content',
   } };
@@ -21,6 +24,12 @@ function presetFor(dataset, split) {
   if (dataset === HALLUSION) return { protocol: 'hallusionbench', columns: {
     ...(split === 'non_image' ? {} : { image: 'image' }), question: 'question', reference: 'gt_answer',
   } };
+  if (dataset === MMMU_PRO && split === 'test' && (MMMU_STANDARD.has(config) || config === 'vision')) {
+    return { protocol: 'mmmu-pro', columns: {
+      ...(config === 'vision' ? { image: 'image' } : { question: 'question' }),
+      options: 'options', reference: 'answer',
+    } };
+  }
   return null;
 }
 
@@ -33,13 +42,50 @@ class SourceError extends Error {
 
 function repoId(value, kind) {
   if (typeof value !== 'string' || value.length > 240) throw new SourceError(400, 'Nhập repo ID hoặc link Hugging Face.');
-  const prefix = kind === 'dataset' ? `${HUB}/datasets/` : `${HUB}/`;
-  const id = value.trim().replace(/\/$/, '');
-  const normalized = id.startsWith(prefix) ? id.slice(prefix.length) : id;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(normalized) || normalized.split('/').some((part) => /^\.|\.$|--|\.\./.test(part))) {
-    throw new SourceError(400, 'Dùng repo ID dạng tổ-chức/tên-repo hoặc link tới trang chính của repo Hugging Face.');
+  const invalid = () => new SourceError(400, 'Dùng ID dạng tổ-chức/tên-repo hoặc link Hugging Face đúng loại nguồn.');
+  let id = value.trim().replace(/\/$/, '');
+  if (/^https?:\/\//i.test(id)) {
+    let url;
+    try { url = new URL(id); } catch { throw invalid(); }
+    if (url.origin !== HUB || url.username || url.password) throw invalid();
+    const parts = url.pathname.replace(/^\/|\/$/g, '').split('/');
+    if (kind === 'dataset' && parts.shift() !== 'datasets') throw invalid();
+    if (kind === 'model' && ['datasets', 'spaces', 'collections'].includes(parts[0])) throw invalid();
+    if (parts.length > 2 && !['tree', 'blob', 'resolve', 'discussions'].includes(parts[2])) throw invalid();
+    id = parts.slice(0, 2).join('/');
   }
-  return normalized;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(id) || id.split('/').some((part) => /^\.|\.$|--|\.\./.test(part))) throw invalid();
+  return id;
+}
+
+const needsAccess = (repo) => repo.gated || repo.private;
+const isPinnedPhi = (id, repo) => id === PHI4_MODEL && repo.sha === PHI4_REVISION;
+const modelTypes = {
+  'feature-extraction': 'trích xuất vector đặc trưng (embedding)',
+  'sentence-similarity': 'so sánh độ tương đồng',
+  'image-classification': 'phân loại ảnh',
+  'text-generation': 'sinh văn bản từ đầu vào văn bản',
+};
+
+function modelIssues(id, repo) {
+  const errors = [];
+  if (!isPinnedPhi(id, repo) && !IMAGE_TASKS.has(repo.pipeline_tag)) {
+    const task = Object.hasOwn(modelTypes, repo.pipeline_tag) ? modelTypes[repo.pipeline_tag] : null;
+    errors.push(task
+      ? `Model dùng để ${task}. Benchmark này cần model nhận ảnh và câu hỏi để sinh câu trả lời.`
+      : 'Model chưa khai báo tác vụ nhận ảnh và câu hỏi để sinh câu trả lời mà benchmark hỗ trợ.');
+  }
+  if (repo.library_name !== 'transformers') errors.push('Model chưa khai báo thư viện Transformers tương thích với worker.');
+  if (Array.isArray(repo.siblings) && !repo.siblings.some(({ rfilename }) => rfilename?.endsWith('.safetensors'))) {
+    errors.push('Model không có trọng số Safetensors.');
+  }
+  return errors;
+}
+
+function searchResult(kind, id, repo) {
+  const issues = kind === 'model' ? modelIssues(id, repo) : [];
+  if (needsAccess(repo)) issues.unshift('Repo cần quyền truy cập riêng.');
+  return { id, ...(kind === 'model' && { task: repo.pipeline_tag ?? null }), issue: issues[0] ?? null };
 }
 
 const encodeRepo = (id) => id.split('/').map(encodeURIComponent).join('/');
@@ -64,14 +110,25 @@ function isYesNo(value, type) {
   return typeof label === 'string' && /^(yes|no)$/i.test(label.trim());
 }
 
-function validateColumns(features, rows, columns, protocol, split) {
+function validateColumns(features, rows, columns, protocol, split, config) {
   const errors = [];
   const byName = new Map(features.map(({ name, type }) => [name, type]));
   const specs = [
     ['image', 'Ảnh', 'image', isImage],
     ['question', 'Câu hỏi', 'text', hasText],
   ];
-  if (protocol === 'hallusionbench') {
+  if (protocol === 'mmmu-pro') {
+    specs.length = config === 'vision' ? 1 : 0;
+    if (config !== 'vision') {
+      const images = features.filter(({ name, type }) => /^image_[1-7]$/.test(name) && featureKind(type) === 'image');
+      if (!images.length || rows.some(({ row }) => !images.some(({ name }) => isImage(row?.[name])))) {
+        errors.push('Có mẫu MMMU-Pro thiếu ảnh.');
+      }
+      specs.push(['question', 'Câu hỏi', 'text', hasText]);
+    }
+    specs.push(['options', 'Các lựa chọn', 'text', hasText],
+      ['reference', 'Đáp án', 'text', (value) => /^[A-J]$/i.test(value)]);
+  } else if (protocol === 'hallusionbench') {
     if (split === 'non_image') specs.shift();
     specs.push(['reference', 'Đáp án 0/1', 'text', (value) => /^(0|1)$/.test(value)]);
     for (const key of ['category', 'subcategory', 'set_id', 'figure_id', 'question_id', 'visual_input']) {
@@ -114,7 +171,7 @@ function validateColumns(features, rows, columns, protocol, split) {
 export function createHuggingFaceRouter(fetchImpl = fetch) {
   const router = express.Router();
 
-  async function load(base, path, params = {}) {
+  async function load(base, path, params = {}, exact = false) {
     const url = new URL(path, base);
     for (const [key, values] of Object.entries(params)) {
       for (const value of [values].flat()) url.searchParams.append(key, value);
@@ -122,6 +179,9 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
     try {
       const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000), redirect: 'error' });
       if ([401, 403, 404].includes(response.status)) {
+        if (exact) throw new SourceError(response.status === 404 ? 404 : 422,
+          response.status === 404 ? 'Không tìm thấy repo này trên Hugging Face. Kiểm tra lại ID hoặc link.'
+            : 'Repo này cần quyền truy cập. Hãy chọn một repo công khai.');
         throw new SourceError(422, 'Nguồn không công khai, không tồn tại hoặc chưa có dữ liệu xem trước cho split đã chọn.');
       }
       if (base === VIEWER && response.status === 501) {
@@ -170,14 +230,32 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
   };
 
   router.get('/search', route(async ({ query }) => {
-    if (!['model', 'dataset'].includes(query.kind) || !hasText(query.q) || query.q.length > 100) {
-      throw new SourceError(400, 'Nhập tên model hoặc dataset để tìm, tối đa 100 ký tự.');
+    const { kind, q } = query;
+    if (!['model', 'dataset'].includes(kind) || !hasText(q) || q.length > 240) {
+      throw new SourceError(400, 'Nhập tên, ID hoặc link Hugging Face, tối đa 240 ký tự.');
     }
-    const params = { search: query.q.trim(), limit: '12' };
-    if (query.kind === 'model') params.pipeline_tag = 'image-text-to-text';
-    const repos = await load(HUB, `/api/${query.kind}s`, params);
-    if (!Array.isArray(repos)) throw new SourceError(502, 'Không đọc được danh mục Hugging Face.');
-    return { repos: repos.map(({ id }) => id).filter(hasText) };
+    const term = q.trim();
+    const endpoint = `/api/${kind}s`;
+    if (term.includes('/')) {
+      const id = repoId(term, kind);
+      const fields = kind === 'model' ? MODEL_FIELDS : ['gated', 'private'];
+      const repo = await load(HUB, `${endpoint}/${encodeRepo(id)}`, { 'expand[]': fields }, true);
+      const result = searchResult(kind, repo.id ?? id, repo);
+      return { repos: [result.id], results: [result], exact: true };
+    }
+    const fields = kind === 'model' ? MODEL_FIELDS : ['gated', 'private'];
+    const params = { limit: '24', sort: 'downloads', direction: '-1', 'expand[]': fields };
+    const variants = new Set([term, term.replace(/\s+/g, '-'), term.replace(/\s+/g, '')]);
+    let repos = [];
+    for (const search of variants) {
+      repos = await load(HUB, endpoint, { ...params, search });
+      if (!Array.isArray(repos)) throw new SourceError(502, 'Không đọc được danh mục Hugging Face.');
+      if (repos.length) break;
+    }
+    const results = repos.filter(({ id }) => hasText(id)).map((repo) => searchResult(kind, repo.id, repo));
+    results.sort((a, b) => Number(Boolean(a.issue)) - Number(Boolean(b.issue)));
+    const top = results.slice(0, 12);
+    return { repos: top.map(({ id }) => id), results: top, exact: false };
   }));
 
   router.get('/splits', route(async ({ query }) => {
@@ -198,7 +276,7 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
     const data = await rowsFor(dataset, query.config, query.split);
     return {
       columns: data.features.map(({ name, type }) => ({ name, kind: featureKind(type) })),
-      rowsChecked: data.rows.length, preset: presetFor(dataset, query.split),
+      rowsChecked: data.rows.length, preset: presetFor(dataset, query.split, query.config),
     };
   }));
 
@@ -210,28 +288,30 @@ export function createHuggingFaceRouter(fetchImpl = fetch) {
       || !PROTOCOLS.has(protocol) || !columns || typeof columns !== 'object' || Array.isArray(columns)) {
       throw new SourceError(400, 'Chọn split, giao thức chấm và các cột dữ liệu.');
     }
-    const preset = presetFor(dataset, split);
-    if (['pope', 'hallusionbench'].includes(protocol) && (preset?.protocol !== protocol
+    const preset = presetFor(dataset, split, config);
+    if (dataset === MMMU_PRO && (protocol !== 'mmmu-pro' || !preset)) {
+      throw new SourceError(422, 'MMMU-Pro cần split test và giao thức chấm trắc nghiệm của dataset.');
+    }
+    if (['pope', 'hallusionbench', 'mmmu-pro'].includes(protocol) && (preset?.protocol !== protocol
         || Object.entries(preset.columns).some(([key, value]) => columns[key] !== value))) {
       throw new SourceError(422, 'Giao thức này cần nguồn và ánh xạ cột của bộ dữ liệu cấu hình sẵn.');
     }
     const [m, d] = await Promise.all([
-      load(HUB, `/api/models/${encodeRepo(model)}`, { 'expand[]': ['sha', 'pipeline_tag', 'library_name', 'gated', 'private', 'siblings'] }),
+      load(HUB, `/api/models/${encodeRepo(model)}`, { 'expand[]': MODEL_FIELDS }),
       load(HUB, `/api/datasets/${encodeRepo(dataset)}`, { 'expand[]': ['sha', 'gated', 'private'] }),
     ]);
-    if (m.gated || m.private || d.gated || d.private) {
+    if (needsAccess(m) || needsAccess(d)) {
       throw new SourceError(422, 'Model hoặc dataset cần quyền truy cập riêng. Chọn nguồn Hub công khai.');
     }
     const preview = await rowsFor(dataset, config, split, d.sha);
-    const errors = validateColumns(preview.features, preview.rows, columns, protocol, split);
-    const phi = model === PHI4_MODEL && m.sha === PHI4_REVISION;
-    if (!phi && !IMAGE_TASKS.has(m.pipeline_tag)) errors.unshift('Model không khai báo tác vụ nhận ảnh và văn bản mà luồng này hỗ trợ.');
+    const errors = validateColumns(preview.features, preview.rows, columns, protocol, split, config);
+    const phi = isPinnedPhi(model, m);
+    errors.unshift(...modelIssues(model, m));
     if (phi && protocol === 'hallusionbench' && split === 'non_image') {
       errors.unshift('Adapter Phi-4 của dự án cần ảnh. Chọn split image hoặc model khác.');
     }
-    if (m.library_name !== 'transformers') errors.unshift('Model chưa khai báo thư viện Transformers tương thích với worker dự kiến.');
-    if (Array.isArray(m.siblings) && !m.siblings.some(({ rfilename }) => rfilename?.endsWith('.safetensors'))) {
-      errors.unshift('Model không có trọng số Safetensors.');
+    if (phi && protocol === 'mmmu-pro' && config !== 'vision') {
+      errors.unshift('MMMU-Pro Standard có mẫu nhiều ảnh. Chọn một model có adapter hỗ trợ nhiều ảnh.');
     }
     if (![m.sha, d.sha].every((value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value))) {
       errors.unshift('Không xác định được phiên bản model hoặc dataset trên Hub.');

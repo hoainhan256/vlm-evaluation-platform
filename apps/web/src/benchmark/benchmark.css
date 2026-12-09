@@ -47,10 +47,25 @@
 /* ---- Màn hình tạo benchmark ---- */
 .create-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; margin-top: 20px; }
 .create-form { display: grid; gap: 16px; }
-.hub-sources { display: grid; gap: 12px; margin-top: 16px; max-width: 850px; }
-.hub-sources > button { justify-self: start; }
+.hub-sources { display: grid; gap: 16px; margin-top: 20px; max-width: 880px; }
+.hub-source { display: grid; gap: 12px; }
+.hub-source > button { justify-self: start; }
+.hub-retry { justify-self: start; }
 .hub-sources select { font: inherit; width: 100%; max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: inherit; }
 .hub-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.hub-search input { min-width: 0; }
+.hub-search button { min-width: 76px; }
+.hub-search-field p { margin: 5px 0 0; }
+.hub-search-field .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.hub-results { list-style: none; margin: 8px 0 0; padding: 0; max-height: 20rem; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.hub-result, .hub-selected { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; }
+.hub-result + .hub-result { border-top: 1px solid var(--line); }
+.hub-result > div, .hub-selected > div { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.hub-result small { font-weight: 500; }
+.hub-selected { background: #f1f6ef; border: 1px solid #c4d8c7; border-radius: 8px; }
+.hub-selected span { color: var(--muted); font-size: .8rem; }
+.hub-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.hub-source :disabled { cursor: not-allowed; }
 .segmented button[aria-pressed="true"] { background: #eaf3e8; border-color: #558763; }
 .panel { margin: 0; padding: 16px 18px 18px; background: #fff; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
 .panel legend { font-weight: 700; font-size: 1.05rem; padding: 0 6px; }

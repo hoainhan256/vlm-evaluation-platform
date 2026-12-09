@@ -273,12 +273,13 @@ export function CreateBenchmarkView({ backend, onCreated }) {
     <main className="benchmark">
       <section className="intro">
         <h1>Tạo benchmark</h1>
-        <p>Chọn model chạy trên máy, dataset và số mẫu. Tiến độ, lỗi và kết quả hiện ở tab Theo dõi.</p>
+        <p>{showHub ? 'Tìm model và dataset trên Hugging Face, sau đó chọn chạy Local hoặc Kaggle.'
+          : 'Chọn model và dataset đã cấu hình trên máy.'}</p>
       </section>
       {backend.mode === 'http' && (
         <div className="segmented" aria-label="Nguồn benchmark">
-          <button type="button" className="secondary" aria-pressed={!showHub} onClick={() => setSource('preset')}>Cấu hình có sẵn</button>
-          <button type="button" className="secondary" aria-pressed={showHub} onClick={() => setSource('hub')}>Tìm trên Hugging Face</button>
+          <button type="button" className="secondary" aria-pressed={showHub} onClick={() => setSource('hub')}>Hugging Face</button>
+          <button type="button" className="secondary" aria-pressed={!showHub} onClick={() => setSource('preset')}>Cấu hình cục bộ</button>
         </div>
       )}
       {showHub && <HuggingFaceSources backend={backend} onCreated={onCreated} />}
