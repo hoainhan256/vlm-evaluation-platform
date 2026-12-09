@@ -118,6 +118,27 @@ class RunnerTests(unittest.TestCase):
             clock=lambda: "2026-12-07T00:00:00Z",
         ), factory
 
+    def test_web_jobs_use_the_notebook_generation_profile_for_each_model(self):
+        for model_id, expected in (
+            ("smolvlm2-2.2b-instruct", (256, "b04-image-question-v1")),
+            ("qwen3-vl-4b-instruct", (512, "mmhal-qwen3-kaggle-v1")),
+            ("phi4-multimodal-instruct", (256, "mmhal-phi4-notebook-v1")),
+        ):
+            with self.subTest(model_id=model_id):
+                job = JobSpec.from_dict({
+                    "job_schema_version": "0.1",
+                    "job_id": "job",
+                    "kind": "infer",
+                    "mode": "create",
+                    "run_id": "run",
+                    "config": {"model_id": model_id, "dataset_id": "mmhal"},
+                    "sample_ids": SAMPLE_IDS,
+                })
+                self.assertEqual(job.generation_config, {
+                    "max_new_tokens": expected[0],
+                    "prompt_template_id": expected[1],
+                })
+
     def test_success_writes_each_raw_response_and_never_sends_reference(self):
         adapter = RecordingAdapter()
         runner, factory = self.runner(adapter)

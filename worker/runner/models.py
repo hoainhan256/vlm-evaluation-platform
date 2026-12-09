@@ -14,6 +14,7 @@ from worker.model_adapters import (
     ModelIdentity,
     ModelInputError,
 )
+from worker.model_adapters.mmhal_models import MMHAL_MODELS, MMHalModelAdapter
 
 
 class FakeModelAdapter:
@@ -66,6 +67,8 @@ class ModelRegistry:
             return FakeModelAdapter("fake-flaky", fail_every=2)
         if model_id == "fake-load-error":
             return FakeModelAdapter("fake-load-error", fail_load=True)
+        if model_id in MMHAL_MODELS:
+            return MMHalModelAdapter(MMHAL_MODELS[model_id])
         if model_id == "smolvlm2-2.2b-instruct":
             # Keep torch/transformers out of fake runs and CLI startup.
             from worker.model_adapters.smolvlm2 import SmolVLM2Adapter, SmolVLM2Config
@@ -87,6 +90,8 @@ class ModelRegistry:
 
 
 def display_model_label(model_id: str) -> str:
+    if model_id in MMHAL_MODELS:
+        return MMHAL_MODELS[model_id].label
     labels = {
         "fake-ok": "Model giả (luôn thành công)",
         "fake-flaky": "Model giả (lỗi một số mẫu)",

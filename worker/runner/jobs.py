@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any, Protocol
 
+from worker.model_adapters.mmhal_models import MMHAL_MODELS
+
 
 class JobValidationError(ValueError):
     """A local runner job is malformed or outside the pilot's scope."""
@@ -88,7 +90,8 @@ class JobSpec:
         generation = config.get("generation", {})
         if not isinstance(generation, dict) or set(generation) - {"max_new_tokens"}:
             raise JobValidationError("generation supports max_new_tokens only in job v0.1")
-        max_new_tokens = generation.get("max_new_tokens", 256)
+        profile = MMHAL_MODELS.get(model_id)
+        max_new_tokens = generation.get("max_new_tokens", profile.max_new_tokens if profile else 256)
         if type(max_new_tokens) is not int or max_new_tokens < 1:
             raise JobValidationError("generation.max_new_tokens must be a positive integer")
 
@@ -138,7 +141,8 @@ class JobSpec:
 
     @property
     def generation_config(self) -> dict[str, Any]:
+        profile = MMHAL_MODELS.get(self.model_id)
         return {
             "max_new_tokens": self.max_new_tokens,
-            "prompt_template_id": "b04-image-question-v1",
+            "prompt_template_id": profile.prompt_template_id if profile else "b04-image-question-v1",
         }

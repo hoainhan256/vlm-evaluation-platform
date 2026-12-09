@@ -4,10 +4,10 @@ import { statusLabels } from '../labels';
 import { CaseStateNotice } from './CaseStateNotice';
 import { FindingCard } from './FindingCard';
 
-function SampleImage({ imageRef, imageUrl, question }) {
+function SampleImage({ imageRef, imageUrl, question, unavailable }) {
   const [broken, setBroken] = useState(false);
   if (!imageRef) {
-    return <div className="image-placeholder">Mẫu chỉ có văn bản, không có ảnh.</div>;
+    return <div className="image-placeholder">{unavailable || 'Mẫu không có ảnh xem trước.'}</div>;
   }
   if (broken || (!imageUrl && !imageRef.startsWith('/demo/'))) {
     return <div className="image-placeholder">Ảnh chưa có bản xem trước.</div>;
@@ -32,7 +32,8 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
       <h2>{sample.question}</h2>
 
       <div className="sample-body">
-        <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl} question={sample.question} />
+        <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl}
+          question={sample.question} unavailable={sample.metadata?.image_unavailable} />
         <div>
           <h3>Câu trả lời mô hình</h3>
           <p>{sample.response ?? 'Chưa có đầu ra.'}</p>

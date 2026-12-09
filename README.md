@@ -2,22 +2,24 @@
 
 Bộ khung website thực tập để chạy benchmark mô hình thị giác ngôn ngữ và kiểm tra từng câu trả lời dựa trên ảnh. React hiển thị kết quả. API Node.js đọc dữ liệu từ fixture hoặc MongoDB. Phần Python dành cho pipeline benchmark và detector.
 
-## Bắt đầu trong năm phút
+## Chạy trên máy thành viên
 
-Cần Node.js 22.12 trở lên, npm và Python 3.11 trở lên. Bản demo mặc định chạy được với CPU và dùng fixture JSON tại chỗ.
+Cần Node.js 22.12 trở lên và Python 3.11 trở lên. Có thể mở web ngay sau `npm ci` và `npm run dev` để xem dữ liệu mẫu. Để suy luận và Detect trên máy, tạo môi trường Python một lần. Nếu dùng GPU NVIDIA, chọn đúng bản PyTorch CUDA theo máy trước khi chạy lệnh cài các gói còn lại. [Hướng dẫn cài PyTorch](https://pytorch.org/get-started/locally/)
 
 ```powershell
 npm ci
+python -m venv .venv
+.\.venv\Scripts\python -m pip install torch torchvision
+.\.venv\Scripts\python -m pip install -r worker/requirements-hub.txt
 npm run dev
 ```
 
 Mở [website local](http://127.0.0.1:5173), chọn `demo-001`, rồi chuyển sang `demo-002` và `demo-003` để xem ba trạng thái kiểm tra. API chạy tại [127.0.0.1:3001](http://127.0.0.1:3001/api/health). Nhấn Ctrl+C để dừng hai tiến trình.
 
-Giao diện có ba tab **Kết quả**, **Tạo benchmark** và **Theo dõi**. Mặc định, hai tab tạo và theo dõi dùng backend giả lập trong trình duyệt.
-
-Để chạy SmolVLM2 thật từ hai tab này, cấu hình API và worker theo [hướng dẫn pilot SmolVLM2 × MMHal](docs/B03_RUNNER.md#chạy-smolvlm2--mmhal-từ-web). Sau khi có đầu ra, dùng mục **Chấm MMHal bằng GPT-6** ở tab **Theo dõi** để tải gói chấm, nhập điểm và xem kết quả từng mẫu. Xem [hướng dẫn B06](docs/B06_EVALUATOR.md#chấm-mmhal-trên-web).
-
-Trong **Theo dõi**, chọn **Mở ảnh và kiểm tra từng mẫu**, sau đó bấm **Kiểm tra các mẫu đã có đầu ra**. Detect đọc ảnh MMHal gốc và kiểm tra chi tiết trong câu trả lời đã lưu. Có thể dùng Detect ngay khi có đáp án, kể cả khi chưa chấm điểm B06. [Hướng dẫn D03 và D04](d03/README.md)
+1. Mở **Tạo benchmark → Tìm trên Hugging Face**. Chọn model và dataset có sẵn hoặc tìm repo công khai. Sau khi chọn split, web tự chọn cột và giao thức của MMHal, POPE và HallusionBench.
+2. Bấm **Kiểm tra tương thích**, chọn **Local** hoặc **Kaggle** và nhập số mẫu. Bắt đầu với **SmolVLM2 500M** và 1–3 mẫu. Kaggle cần đăng nhập CLI và MongoDB một lần trên máy chạy web. [Cấu hình Local và Kaggle](docs/B03_RUNNER.md#chạy-nguồn-hugging-face-qua-local-hoặc-kaggle)
+3. Xem từng câu trả lời và điểm ở **Theo dõi**. Với MMHal, tải gói chấm, nhờ GPT-6 trả JSON và nhập điểm. [Hướng dẫn chấm MMHal](docs/B06_EVALUATOR.md#chấm-mmhal-trên-web)
+4. Chọn **Mở ảnh và kiểm tra từng mẫu** để chạy Detect trên ảnh và câu trả lời đã lưu. Nút này dùng được trước khi nhập điểm MMHal. Mẫu HallusionBench chỉ có văn bản vẫn có kết quả benchmark theo giao thức đã chọn. [Hướng dẫn D03 và D04](d03/README.md)
 
 Tab **Đánh giá detector** hiển thị số ca bắt đúng, bỏ sót, báo nhầm và chưa kết luận trên tập có nhãn D02. [Hướng dẫn chạy D05](d05/README.md#đánh-giá-mmhal-và-xem-trên-web)
 

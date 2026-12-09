@@ -14,6 +14,9 @@ export const PHASE_LABELS = {
   queued: 'Chờ tới lượt (pilot chạy một job GPU tại một thời điểm)',
   loading_model: 'Đang nạp model',
   inference: 'Đang suy luận',
+  kaggle_submitting: 'Đang gửi notebook riêng tư lên Kaggle',
+  kaggle_running: 'Đang chờ kết quả từ Kaggle',
+  kaggle_downloading: 'Đang tải và xác minh kết quả Kaggle',
   done: 'Đã kết thúc',
 };
 

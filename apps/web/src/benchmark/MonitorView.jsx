@@ -96,16 +96,23 @@ const FILTERS = [
   ['failed', 'Lỗi'],
   ['pending', 'Đang chạy hoặc chờ'],
   ['below-threshold', 'Điểm MMHal dưới 3'],
+  ['incorrect-answer', 'Trả lời sai đáp án'],
+  ['wrong-format', 'Sai định dạng đầu ra'],
 ];
 
 function SampleTable({ samples }) {
   const [filter, setFilter] = useState('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const hasMMHalScores = samples.some((sample) => sample.evaluation?.result?.maximum === 6);
+  const binaryFormatError = (sample) => sample.evaluation?.result?.error_type === 'format_violation'
+    || (sample.evaluation?.protocol === 'hub-yes-no-v1' && sample.evaluation.result.prediction === null);
+  const hasBinaryScores = samples.some((sample) => Object.hasOwn(sample.evaluation?.result ?? {}, 'is_correct'));
   const rows = samples.filter((sample) => {
     if (filter === 'all') return true;
     if (filter === 'pending') return sample.status === 'running' || sample.status === 'queued';
     if (filter === 'below-threshold') return sample.evaluation?.result?.below_threshold === true;
+    if (filter === 'incorrect-answer') return sample.evaluation?.result?.is_correct === false && !binaryFormatError(sample);
+    if (filter === 'wrong-format') return binaryFormatError(sample);
     return sample.status === filter;
   });
   return (
@@ -114,7 +121,8 @@ function SampleTable({ samples }) {
         <h3>Mẫu của lượt chạy</h3>
         <label>Lọc theo trạng thái
           <select value={filter} onChange={(event) => { setFilter(event.target.value); setLimit(PAGE_SIZE); }}>
-            {FILTERS.filter(([value]) => hasMMHalScores || value !== 'below-threshold')
+            {FILTERS.filter(([value]) => (hasMMHalScores || value !== 'below-threshold')
+                && (hasBinaryScores || !['incorrect-answer', 'wrong-format'].includes(value)))
               .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
@@ -122,7 +130,10 @@ function SampleTable({ samples }) {
       {rows.length === 0 ? <p className="muted">Không có mẫu nào ở trạng thái này.</p> : (
         <div className="table-scroll">
           <table>
-            <thead><tr><th scope="col">Mã mẫu</th><th scope="col">Trạng thái</th><th scope="col">Đầu ra hoặc lỗi</th>{hasMMHalScores && <th scope="col">Điểm và lý do</th>}</tr></thead>
+            <thead><tr><th scope="col">Mã mẫu</th><th scope="col">Trạng thái</th><th scope="col">Đầu ra hoặc lỗi</th>
+              {hasMMHalScores && <th scope="col">Điểm và lý do</th>}
+              {hasBinaryScores && <th scope="col">Đối chiếu đáp án</th>}
+            </tr></thead>
             <tbody>
               {rows.slice(0, limit).map((sample) => (
                 <tr key={sample.sample_id}>
@@ -142,6 +153,13 @@ function SampleTable({ samples }) {
                       ) : 'Chưa chấm'}
                     </td>
                   )}
+                  {hasBinaryScores && <td>
+                    {sample.evaluation
+                      ? <><strong>{binaryFormatError(sample) ? 'Sai định dạng'
+                        : (sample.evaluation.result.is_correct ? 'Đúng' : 'Sai')}</strong>
+                        <p>Đáp án chuẩn · {sample.evaluation.result.reference_answer ?? sample.evaluation.result.reference}</p></>
+                      : 'Chưa chấm'}
+                  </td>}
                 </tr>
               ))}
             </tbody>
@@ -224,8 +242,14 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       </p>
 
       {job.error && <p className="notice notice-error" role="alert">{job.error}</p>}
+      {job.kaggle_run?.notebook && (
+        <p><a href={`https://www.kaggle.com/code/${job.kaggle_run.notebook}`} target="_blank" rel="noreferrer">Mở notebook Kaggle</a></p>
+      )}
+      {job.status === 'failed' && !run && job.kaggle_run && backend.collectHubJob && (
+        <button type="button" className="secondary" disabled={retrying} onClick={onRetry}>Tải lại kết quả Kaggle</button>
+      )}
 
-      {canRetry && failedCount > 0 && (
+      {canRetry && failedCount > 0 && job.retry_supported !== false && (
         <div className="retry">
           <button type="button" className="primary" onClick={onRetry} disabled={retrying}>
             {retrying ? 'Đang tạo job…' : `Chạy lại ${failedCount.toLocaleString('vi-VN')} mẫu lỗi`}
@@ -242,6 +266,7 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       <dl className="facts">
         <div><dt>Model</dt><dd>{job.model.label}{job.model.revision ? `, revision ${job.model.revision}` : ', revision chưa ghim'}</dd></div>
         <div><dt>Dataset</dt><dd>{job.dataset.label}</dd></div>
+        {job.execution && <div><dt>Nơi chạy</dt><dd>{job.execution === 'kaggle' ? 'Kaggle' : 'Local'}</dd></div>}
         {job.selection && <div><dt>Phạm vi</dt><dd>{describeSelection(job.selection, job.progress.requested)}</dd></div>}
         <div><dt>Tạo lúc</dt><dd>{formatDateTime(job.created_at)}</dd></div>
         <div><dt>Bắt đầu</dt><dd>{formatDateTime(job.started_at)}</dd></div>
@@ -249,11 +274,12 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         {duration != null && <div><dt>Thời lượng</dt><dd>{formatDuration(duration)}</dd></div>}
       </dl>
 
-      {backend.importMMHalScores && run?.source === 'worker' && run.dataset.id === 'mmhal'
+      {backend.importMMHalScores && run?.source === 'worker'
+        && (run.dataset.id === 'mmhal' || runSamples.every((sample) => sample.metadata.hub_protocol === 'mmhal'))
         && canRetry && counts.completed > 0 && !counts.queued && !counts.running
         && <MMHalJudging key={run.run_id} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
-      {run?.source === 'worker' && run.dataset.id === 'mmhal' && (
+      {run?.source === 'worker' && (run.dataset.id === 'mmhal' || runSamples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)) && (
         <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>Mở ảnh và kiểm tra từng mẫu</a></p>
       )}
       {run && runSamples.length > 0 && <SampleTable key={run.run_id} samples={runSamples} />}
@@ -306,11 +332,14 @@ export function MonitorView({ backend, jobId, onSelect }) {
   const canRetry = Boolean(selected) && !isActive(selected.status) && latestOfRun?.job_id === selected.job_id;
 
   async function retry() {
-    const failedIds = run.samples.filter((sample) => sample.status === 'failed').map((sample) => sample.sample_id);
     setRetrying(true);
     setRetryError('');
     try {
-      const created = await backend.createJob(buildRetryPayload({ runId: run.run_id, sampleIds: failedIds }));
+      const created = run
+        ? await backend.createJob(buildRetryPayload({
+          runId: run.run_id, sampleIds: run.samples.filter((sample) => sample.status === 'failed').map((sample) => sample.sample_id),
+        }))
+        : await backend.collectHubJob(selected.job_id);
       jobsPoll.refresh();
       onSelect(created.job_id);
     } catch (error) {
