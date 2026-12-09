@@ -11,11 +11,13 @@ export const STATUS_LABELS = {
 };
 
 export const PHASE_LABELS = {
-  queued: 'Chờ tới lượt (pilot chạy một job GPU tại một thời điểm)',
+  queued: 'Đang chờ worker nhận lượt chạy',
   loading_model: 'Đang nạp model',
   inference: 'Đang suy luận',
   kaggle_submitting: 'Đang gửi notebook riêng tư lên Kaggle',
-  kaggle_running: 'Đang chờ kết quả từ Kaggle',
+  kaggle_waiting_status: 'Đang kiểm tra trạng thái notebook Kaggle',
+  kaggle_queued: 'Kaggle đang xếp hàng chờ tài nguyên',
+  kaggle_running: 'Kaggle đang chạy notebook',
   kaggle_downloading: 'Đang tải và xác minh kết quả Kaggle',
   done: 'Đã kết thúc',
 };

@@ -1,11 +1,15 @@
 """Run a pinned image/question benchmark locally or inside a Kaggle notebook."""
 
+import ast
+from contextlib import ExitStack
 from io import BytesIO
 from itertools import chain, islice
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+from string import ascii_uppercase
 import sys
 from urllib.parse import urlparse
 
@@ -26,7 +30,85 @@ def read_mmhal(spec):
         question = row[columns["question"]]
         reference = row.get(columns.get("reference"))
         metadata = {"image_content": row[columns["imageContent"]]} if spec["protocol"] == "mmhal" else {}
-        yield sample_id, question, reference, metadata, prepared
+        yield sample_id, question, reference, metadata, {1: prepared}
+
+
+def decode_dataset_image(media, sample_id):
+    from PIL import Image
+
+    if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
+        raise ValueError(f"{sample_id}: dataset must contain embedded image bytes")
+    with Image.open(BytesIO(media["bytes"])) as image:
+        return image.convert("RGB")
+
+
+def read_mmmu_samples(dataset, spec):
+    from datasets import Image as DatasetImage
+
+    vision = spec["dataset"]["config"] == "vision"
+    columns = spec["columns"]
+    names = {1: columns["image"]} if vision else {
+        index: f"image_{index}" for index in range(1, 8) if f"image_{index}" in dataset.features
+    }
+    for name in names.values():
+        dataset = dataset.cast_column(name, DatasetImage(decode=False))
+    offset = spec.get("offset", 0)
+    for sample_id, row in zip(spec["sample_ids"], islice(dataset, offset, offset + len(spec["sample_ids"]))):
+        raw_options = row[columns["options"]]
+        if not isinstance(raw_options, str) or len(raw_options) > 32_768:
+            raise ValueError(f"{sample_id}: invalid MMMU-Pro options")
+        options = ast.literal_eval(raw_options)
+        if not isinstance(options, list) or not 2 <= len(options) <= 10 or not all(
+            isinstance(text, str) and text.strip() for text in options
+        ):
+            raise ValueError(f"{sample_id}: expected a list of MMMU-Pro choices")
+        reference = row[columns["reference"]].strip().upper()
+        if len(reference) != 1 or reference not in ascii_uppercase[:len(options)]:
+            raise ValueError(f"{sample_id}: answer does not name an available option")
+        question = "Read the question and multiple-choice options in the image." if vision else row[columns["question"]].strip()
+        if not question:
+            raise ValueError(f"{sample_id}: missing MMMU-Pro question")
+        images = {index: decode_dataset_image(row[name], sample_id) for index, name in names.items() if row[name] is not None}
+        if not images:
+            raise ValueError(f"{sample_id}: no MMMU-Pro image")
+        yield sample_id, question, reference, {"options": options, "image_count": len(images)}, images
+
+
+def message_content(prompt, images, inline_images=False):
+    def image_part(index):
+        return {"type": "image", "image": images[index]}
+
+    if not inline_images:
+        return [*(image_part(index) for index in images), {"type": "text", "text": prompt}]
+    pieces = re.split(r"<image\s+([1-7])>", prompt, flags=re.IGNORECASE)
+    mentioned = {int(piece) for piece in pieces[1::2]}
+    if not mentioned.issubset(images):
+        raise ValueError("A question or option refers to an unavailable image")
+    content = [image_part(index) for index in images if index not in mentioned]
+    for position, piece in enumerate(pieces):
+        if position % 2:
+            content.append(image_part(int(piece)))
+        elif piece.strip():
+            content.append({"type": "text", "text": piece})
+    return content
+
+
+def save_image_preview(images, target):
+    if len(images) == 1:
+        next(iter(images.values())).save(target, format="PNG")
+        return
+    from PIL import Image, ImageDraw, ImageOps
+
+    columns = 2
+    rows = (len(images) + columns - 1) // columns
+    with Image.new("RGB", (columns * 544, rows * 560), "white") as sheet:
+        draw = ImageDraw.Draw(sheet)
+        for position, (index, image) in enumerate(images.items()):
+            x, y = (position % columns) * 544, (position // columns) * 560
+            draw.text((x + 12, y + 8), f"Image {index}", fill="black")
+            with ImageOps.contain(image, (520, 520)) as thumbnail:
+                sheet.paste(thumbnail, (x + 12, y + 28))
+        sheet.save(target, format="PNG")
 
 
 def read_samples(spec):
@@ -34,7 +116,6 @@ def read_samples(spec):
         yield from read_mmhal(spec)
         return
     from datasets import ClassLabel, Image as DatasetImage, load_dataset
-    from PIL import Image
 
     source = spec["dataset"]
     columns = spec["columns"]
@@ -42,6 +123,9 @@ def read_samples(spec):
         source["id"], source["config"], split=source["split"],
         revision=source["revision"], streaming=True, token=False,
     )
+    if spec["protocol"] == "mmmu-pro":
+        yield from read_mmmu_samples(dataset, spec)
+        return
     label_type = (dataset.features or {}).get(columns.get("reference"))
     if "image" in columns:
         dataset = dataset.cast_column(columns["image"], DatasetImage(decode=False))
@@ -76,19 +160,13 @@ def read_samples(spec):
                 raise ValueError(f"{sample_id}: missing MMHal reference or image labels")
             metadata["image_content"] = tags
         if "image" not in columns:
-            yield sample_id, question.strip(), reference, metadata, None
+            yield sample_id, question.strip(), reference, metadata, {}
             continue
-        media = row.get(columns["image"])
-        # Decode only bytes read from the dataset, never a filesystem path in a row.
-        if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
-            raise ValueError(f"{sample_id}: dataset must contain embedded image bytes")
-        with Image.open(BytesIO(media["bytes"])) as image:
-            prepared = image.convert("RGB")
-        yield sample_id, question.strip(), reference if isinstance(reference, str) else None, metadata, prepared
+        prepared = decode_dataset_image(row.get(columns["image"]), sample_id)
+        yield sample_id, question.strip(), reference if isinstance(reference, str) else None, metadata, {1: prepared}
 
 
 def run(spec, output_dir):
-    from contextlib import nullcontext
     import torch
     import transformers
 
@@ -129,15 +207,17 @@ def run(spec, output_dir):
         if spec["execution"] == "kaggle" and model.device.type != "cuda":
             raise ValueError("The model did not fit in the Kaggle CUDA runtime")
     completed = []
-    for sample_id, question, reference, metadata, image in chain([first], samples):
+    for sample_id, question, reference, metadata, images in chain([first], samples):
         row = {
             "sample_id": sample_id, "question": question,
             "reference": reference, "metadata": metadata, "status": "completed", "response": None,
         }
-        with (image if image is not None else nullcontext()):
+        with ExitStack() as stack:
+            for image in images.values():
+                stack.enter_context(image)
             target = output_dir / f"{sample_id}.png"
-            if image is not None:
-                image.save(target, format="PNG")
+            if images:
+                save_image_preview(images, target)
                 if target.stat().st_size <= 12 * 1024 * 1024:
                     row["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
                 else:
@@ -145,10 +225,16 @@ def run(spec, output_dir):
             prompt = question
             if spec["protocol"] in {"yes-no", "pope", "hallusionbench"}:
                 prompt += "\nAnswer with Yes or No only."
-            content = [{"type": "image", "image": image}] if image is not None else []
-            messages = [{"role": "user", "content": [*content, {"type": "text", "text": prompt}]}]
+            mmmu = spec["protocol"] == "mmmu-pro"
+            standard = mmmu and spec["dataset"]["config"] != "vision"
+            if standard:
+                choices = "\n".join(f"{letter}. {answer}" for letter, answer in zip(ascii_uppercase, metadata["options"]))
+                prompt += f"\n\n{choices}"
+            if mmmu:
+                prompt += "\nAnswer with only the option letter."
             try:
                 if adapter is None:
+                    messages = [{"role": "user", "content": message_content(prompt, images, inline_images=standard)}]
                     inputs = processor.apply_chat_template(
                         messages, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt",
                     ).to(model.device)
@@ -165,7 +251,7 @@ def run(spec, output_dir):
             except (AttributeError, OSError, TypeError, RuntimeError, ValueError) as error:
                 row.update(status="failed", error=f"Inference failed: {type(error).__name__}")
             finally:
-                if image is not None and "image_sha256" not in row:
+                if images and "image_sha256" not in row:
                     target.unlink(missing_ok=True)
         completed.append(row)
         print(f"{sample_id}: {row['status']}", flush=True)

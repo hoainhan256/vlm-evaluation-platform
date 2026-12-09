@@ -11,6 +11,8 @@ const compatibilityFiles = ['worker/__init__.py', 'worker/model_adapters/__init_
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const outputName = 'benchmark-result.json';
 const binaryProtocol = 'hub-yes-no-v1';
+const mmmuProtocol = 'mmmu-pro-direct-v1';
+const choiceLabels = 'ABCDEFGHIJ';
 const label = (text) => text.trim().toLowerCase();
 const ratio = (key, label, value) => ({ key, label, value, unit: 'ratio' });
 const count = (key, label, value) => ({ key, label, value, unit: 'count' });
@@ -51,6 +53,7 @@ export function buildHubBundle(spec, specBytes, result) {
     throw new Error('Kết quả có mã mẫu bị trùng, sai hoặc bị thiếu.');
   }
   const binary = { tp: 0, tn: 0, fp: 0, fn: 0, invalid: 0 };
+  const choices = { correct: 0, invalid: 0 };
   const samples = spec.sample_ids.map((sampleId) => {
     const row = received.get(sampleId);
     const done = row.status === 'completed';
@@ -91,6 +94,30 @@ export function buildHubBundle(spec, specBytes, result) {
         throw new Error('Kết quả thiếu đầu vào chấm MMHal.');
       }
       metadata.image_content = row.metadata.image_content;
+    }
+    if (spec.protocol === 'mmmu-pro') {
+      const { options, image_count: imageCount } = row.metadata ?? {};
+      if (!Array.isArray(options) || options.length < 2 || options.length > 10
+        || options.some((item) => typeof item !== 'string' || !item.trim())
+        || typeof row.reference !== 'string' || row.reference.length !== 1
+        || !choiceLabels.slice(0, options.length).includes(row.reference)
+        || !Number.isInteger(imageCount) || imageCount < 1 || imageCount > 7) {
+        throw new Error('Kết quả MMMU-Pro thiếu lựa chọn, đáp án hoặc thông tin ảnh hợp lệ.');
+      }
+      metadata.options = options;
+      metadata.image_count = imageCount;
+      if (done) {
+        const match = row.response.trim().match(/^(?:(?:final )?answer\s*:\s*)?(?:\(([a-j])\)|([a-j])[.)]?)\.?$/i);
+        const letter = (match?.[1] ?? match?.[2])?.toUpperCase();
+        const prediction = letter && choiceLabels.slice(0, options.length).includes(letter) ? letter : null;
+        const isCorrect = prediction === row.reference;
+        if (isCorrect) choices.correct += 1;
+        if (!prediction) choices.invalid += 1;
+        evaluation = { protocol: mmmuProtocol, result: {
+          reference: row.reference, prediction, is_correct: isCorrect,
+          ...(!prediction && { error_type: 'format_violation' }),
+        } };
+      }
     }
     if (spec.protocol === 'yes-no') {
       const reference = label(row.reference ?? '');
@@ -133,6 +160,13 @@ export function buildHubBundle(spec, specBytes, result) {
         ...Object.entries({ tp, tn, fp, fn }).map(([key, value]) => count(key, key.toUpperCase(), value)),
         count('invalid', 'Đầu ra không đúng định dạng Yes/No', invalid),
       ],
+    } : spec.protocol === 'mmmu-pro' ? {
+      protocol: mmmuProtocol, evaluated_samples: outputs,
+      metrics: [
+        ratio('accuracy', 'Accuracy', choices.correct / (outputs || 1)),
+        count('correct', 'Số câu đúng', choices.correct),
+        count('invalid', 'Đầu ra không đúng định dạng', choices.invalid),
+      ],
     } : null,
     samples,
   });
@@ -144,7 +178,7 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
   const owner = env.VLM_KAGGLE_USERNAME;
   const kaggle = env.VLM_KAGGLE_CLI || 'kaggle';
   const kaggleConfigured = typeof owner === 'string' && /^[a-z0-9_-]+$/i.test(owner);
-  const command = (args) => invoke(kaggle, ['kernels', ...args], { timeout: 90_000 });
+  const command = (args, timeout = 90_000) => invoke(kaggle, ['kernels', ...args], { timeout });
 
   async function remote(job, specBytes, directory, setPhase, setRemote, signal) {
     const slug = `vlm-${job.run_id.slice(4)}`;
@@ -192,7 +226,8 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
       await setRemote({ notebook, version });
     }
     const pinned = `${notebook}/${version ?? 1}`;
-    await setPhase('kaggle_running');
+    let phase = 'kaggle_waiting_status';
+    await setPhase(phase);
     const deadline = Date.now() + inferenceTimeout;
     let failures = 0;
     while (Date.now() < deadline) {
@@ -207,6 +242,12 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
         failures += 1;
         if (failures >= 5) throw new Error('Không đọc được trạng thái Kaggle. Kiểm tra tài khoản, quyền GPU hoặc kết nối.');
       }
+      const nextPhase = ['QUEUED', 'PENDING'].includes(status) ? 'kaggle_queued'
+        : ['RUNNING', 'IN_PROGRESS'].includes(status) ? 'kaggle_running' : phase;
+      if (nextPhase !== phase) {
+        await setPhase(nextPhase);
+        phase = nextPhase;
+      }
       if (['ERROR', 'FAILED', 'CANCELLED', 'CANCELED'].includes(status)) {
         throw new Error('Notebook Kaggle thất bại. Xem log trên Kaggle để kiểm tra GPU, Internet và dữ liệu.');
       }
@@ -214,7 +255,10 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
         await setPhase('kaggle_downloading');
         for (let attempt = 1; attempt <= 3; attempt += 1) {
           try {
-            await command(['output', pinned, '-p', directory, '--file-pattern', '^(benchmark-result\\.json|hf-[0-9]{4,8}\\.png)$', '-o']);
+            await command(
+              ['output', pinned, '-p', directory, '--file-pattern', '^(benchmark-result\\.json|hf-[0-9]{4,8}\\.png)$', '-q'],
+              Math.max(inferenceTimeout, 90_000),
+            );
             await stat(join(directory, outputName));
             return;
           } catch {

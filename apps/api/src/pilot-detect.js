@@ -7,7 +7,8 @@ const digest = (data) => createHash('sha256').update(data).digest('hex');
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 export const isHubSample = (sample) => Boolean(sample.metadata?.hub_protocol);
 export const canDetect = (run) => run?.source === 'worker' && (
-  run.dataset.id === 'mmhal' || run.samples.some((sample) => isHubSample(sample) && sample.image_ref)
+  run.dataset.id === 'mmhal' || run.samples.some((sample) =>
+    isHubSample(sample) && sample.metadata.hub_protocol !== 'mmmu-pro' && sample.image_ref)
 );
 
 function sampleSignature(run, sample) {
