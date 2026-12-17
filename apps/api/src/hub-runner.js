@@ -1,3 +1,4 @@
+import { choiceAnswer } from './protocol-detect.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -64,6 +65,22 @@ export function buildHubBundle(spec, specBytes, result) {
       throw new Error('Kết quả chứa mẫu không hợp lệ.');
     }
     const metadata = { hub_protocol: spec.protocol };
+    if (spec.protocol === 'yes-no' && spec.columns?.pairKey) {
+      for (const key of ['figure_id', 'pair_key']) {
+        if (typeof row.metadata?.[key] !== 'string' || !row.metadata[key].trim()) throw new Error('Thiếu mã nhóm hoặc mã hình.');
+        metadata[key] = row.metadata[key];
+      }
+      metadata.visual_input = '1';
+    }
+    if (spec.protocol === 'inference' && spec.columns?.options) {
+      const items = row.metadata?.options;
+      if (!Array.isArray(items) || items.length < 2 || items.length > 10
+        || !items.every((v) => typeof v === 'string' && v.trim())
+        || !row.reference || choiceAnswer(row.reference, items.length) !== row.reference) {
+        throw new Error('Lựa chọn hoặc đáp án không hợp lệ.');
+      }
+      metadata.options = items;
+    }
     if (row.image_sha256 !== undefined) {
       if (!hubSample.test(sampleId) || !imageHash.test(row.image_sha256)) throw new Error('Mã ảnh trong kết quả không hợp lệ.');
       metadata.image_sha256 = row.image_sha256;
@@ -107,9 +124,7 @@ export function buildHubBundle(spec, specBytes, result) {
       metadata.options = options;
       metadata.image_count = imageCount;
       if (done) {
-        const match = row.response.trim().match(/^(?:(?:final )?answer\s*:\s*)?(?:\(([a-j])\)|([a-j])[.)]?)\.?$/i);
-        const letter = (match?.[1] ?? match?.[2])?.toUpperCase();
-        const prediction = letter && choiceLabels.slice(0, options.length).includes(letter) ? letter : null;
+        const prediction = choiceAnswer(row.response, options.length);
         const isCorrect = prediction === row.reference;
         if (isCorrect) choices.correct += 1;
         if (!prediction) choices.invalid += 1;

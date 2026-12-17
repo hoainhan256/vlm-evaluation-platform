@@ -181,3 +181,19 @@ test('Hub jobs produce Run Bundles through Local and the pinned Kaggle transport
   assert.equal(commands.filter(([command]) => command === 'push').length, 1);
   assert.equal(commands.at(-1)[0], 'output');
 });
+
+test('custom Hub mappings preserve pairing and choice evidence', () => {
+  for (const protocol of ['yes-no', 'inference']) {
+    const paired = protocol === 'yes-no';
+    const spec = { run_id: 'web-custom', model: { id: 'org/model' }, dataset: { id: 'org/custom' },
+      sample_ids: ['a'], protocol, columns: paired ? { pairKey: 'group', figureId: 'view' } : { options: 'items' } };
+    const bytes = Buffer.from(JSON.stringify(spec));
+    const artifact = resultFor(bytes);
+    const metadata = paired ? { pair_key: 'p', figure_id: '0' } : { options: ['first', 'second'] };
+    Object.assign(artifact.samples[0], paired ? { metadata } : { metadata, reference: 'A', response: 'B' });
+    const row = buildHubBundle(spec, bytes, artifact).samples[0];
+    for (const [key, value] of Object.entries(metadata)) assert.deepEqual(row.metadata[key], value);
+    artifact.samples[0].metadata = {};
+    assert.throws(() => buildHubBundle(spec, bytes, artifact));
+  }
+});

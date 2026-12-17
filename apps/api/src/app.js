@@ -2,13 +2,15 @@
 import express from 'express';
 import { readFile } from 'node:fs/promises';
 import { createHuggingFaceRouter } from './hugging-face.js';
+import { canDetect } from './pilot-detect.js';
 import {
   validateCreateJob,
   isValidJobStatus,
 } from './job-contracts.js';
 
-function summary({ samples, ...run }) {
-  return run;
+function summary(run, pilot) {
+  const { samples, ...details } = run;
+  return { ...details, can_detect: Boolean(pilot && run.run_id.startsWith('web-') && canDetect(run)) };
 }
 
 const ALLOWED_TRANSITIONS = {
@@ -75,7 +77,7 @@ export function createApp(store, pilot = null, {
 
   app.get('/api/runs', async (_request, response) => {
     response.json({
-      runs: [...await store.list(), ...await (pilot?.listRuns() ?? [])].map(summary),
+      runs: [...await store.list(), ...await (pilot?.listRuns() ?? [])].map((run) => summary(run, pilot)),
     });
   });
 

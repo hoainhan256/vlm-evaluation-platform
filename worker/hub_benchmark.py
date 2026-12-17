@@ -142,6 +142,22 @@ def read_samples(spec):
             if not isinstance(reference, str) or reference.strip().lower() not in {"yes", "no"}:
                 raise ValueError(f"{sample_id}: expected Yes/No reference")
             reference = reference.strip().lower()
+        if spec["protocol"] == "yes-no" and columns.get("pairKey"):
+            for field, key in (("pair_key", "pairKey"), ("figure_id", "figureId")):
+                identifier = row.get(columns[key])
+                if type(identifier) not in (str, int) or not str(identifier).strip():
+                    raise ValueError(f"{sample_id}: invalid pairing metadata")
+                metadata[field] = str(identifier).strip()
+            metadata["visual_input"] = "1"
+        if spec["protocol"] == "inference" and columns.get("options"):
+            choices = row.get(columns["options"])
+            if (not isinstance(choices, list) or not 2 <= len(choices) <= 10
+                    or not all(isinstance(x, str) and x.strip() for x in choices)
+                    or not isinstance(reference, str) or len(reference.strip()) != 1
+                    or reference.strip().upper() not in ascii_uppercase[:len(choices)]):
+                raise ValueError(f"{sample_id}: invalid multiple choice sample")
+            metadata["options"] = choices
+            reference = reference.strip().upper()
         if spec["protocol"] == "pope":
             metadata = {key: row[key] for key in ("question_id", "image_source", "category")}
             metadata["strategy"] = metadata["category"]
@@ -227,10 +243,10 @@ def run(spec, output_dir):
                 prompt += "\nAnswer with Yes or No only."
             mmmu = spec["protocol"] == "mmmu-pro"
             standard = mmmu and spec["dataset"]["config"] != "vision"
-            if standard:
+            if standard or (not mmmu and "options" in metadata):
                 choices = "\n".join(f"{letter}. {answer}" for letter, answer in zip(ascii_uppercase, metadata["options"]))
                 prompt += f"\n\n{choices}"
-            if mmmu:
+            if mmmu or "options" in metadata:
                 prompt += "\nAnswer with only the option letter."
             try:
                 if adapter is None:

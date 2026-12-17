@@ -226,7 +226,11 @@ export function HuggingFaceSources({ backend, onCreated }) {
     ['image', 'Cột ảnh', ['image']],
     ['question', 'Cột câu hỏi', ['text']],
   ];
-  if (protocol === 'yes-no') fields.push(['reference', 'Cột nhãn Yes/No', ['text', 'label']]);
+  if (protocol === 'inference') fields.push(['reference', 'Tham chiếu cho Detect (tùy chọn)', ['text']],
+    ['options', 'Danh sách lựa chọn nếu trắc nghiệm (tùy chọn)', ['text-list']]);
+  if (protocol === 'yes-no') fields.push(['reference', 'Cột nhãn Yes/No', ['text', 'label']],
+    ['pairKey', 'Mã nhóm câu hỏi đối ứng (tùy chọn)', ['text', 'other']],
+    ['figureId', 'Mã hình trong nhóm (tùy chọn)', ['text', 'other']]);
   if (protocol === 'mmhal') fields.push(['reference', 'Cột đáp án tham chiếu', ['text']],
     ['imageContent', 'Cột nhãn nội dung ảnh', ['text-list']]);
 

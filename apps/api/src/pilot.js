@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
 import { validateBundle } from './contracts.js';
-import { canDetect, createPilotDetector, isHubSample } from './pilot-detect.js';
+import { canDetect, eligibleSample, createPilotDetector, isHubSample } from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
 import { createHuggingFaceRouter } from './hugging-face.js';
 
@@ -19,6 +19,7 @@ const active = (job) => job.status === 'queued' || job.status === 'running';
 const isInference = (job) => job.runner === 'b03-local' || job.runner === 'hf-benchmark';
 const isDetection = (job) => job.runner === 'd04-local';
 const isKaggle = (job) => job.runner === 'hf-benchmark' && job.runner_config.execution === 'kaggle';
+const DETECTION_BATCH_SIZE = 100;
 
 function progressOf(job, run) {
   const byId = new Map(run?.samples.map((sample) => [sample.sample_id, sample]));
@@ -60,7 +61,7 @@ export async function createLocalPilot(store, env = process.env, {
   const shutdown = new AbortController();
   const detector = createPilotDetector({
     root,
-    invoke: async (args, options) => (await runPython(python, args, { ...childOptions, ...options })).stdout,
+    invoke: async (args, options) => (await invoke(python, args, { ...childOptions, ...options })).stdout,
   });
   const { models, datasets } = env.VLM_WORKER_CONFIG
     ? JSON.parse((await runPython(python, ['-m', 'worker.runner.catalog'], { ...childOptions, timeout: 30000 })).stdout)
@@ -166,19 +167,33 @@ export async function createLocalPilot(store, env = process.env, {
   }
 
   async function executeDetection(job) {
-    let result = null;
+    const result = job.result ?? {
+      processed_sample_ids: [], missing_inference_sample_ids: [], technical_error_count: 0, attempted_count: 0,
+    };
+    let failed = false;
     try {
       const raw = await readRawRun(job.run_id);
-      if (raw) result = await detector.execute(raw, job.sample_ids);
+      if (!raw) throw new Error('Missing benchmark output');
+      while (result.attempted_count < job.sample_ids.length) {
+        if (stopping) return;
+        const batch = job.sample_ids.slice(result.attempted_count, result.attempted_count + DETECTION_BATCH_SIZE);
+        const checked = await detector.execute(raw, batch);
+        result.processed_sample_ids.push(...checked.processed_sample_ids);
+        result.missing_inference_sample_ids.push(...checked.missing_inference_sample_ids);
+        result.technical_error_count += checked.technical_error_count;
+        result.attempted_count += batch.length;
+        await store.updateJob(job.job_id, { phase: 'detecting', result }, 'running');
+      }
     } catch (error) {
+      failed = true;
       console.error('D04 subprocess failed', job.job_id, error.code ?? error.name);
     }
-    const ok = Boolean(result?.processed_sample_ids.length);
+    const ok = !failed && result.processed_sample_ids.length > 0;
     await store.updateJob(job.job_id, {
       status: ok ? 'completed' : 'failed',
       finished_at: new Date().toISOString(),
       result,
-      error: ok ? null : 'Không kiểm tra được mẫu nào. Xem lỗi kỹ thuật theo mẫu hoặc kiểm tra worker.',
+      error: ok ? null : 'Lượt Detect chưa hoàn tất. Kết quả đã lưu theo lô vẫn có thể xem. Hãy kiểm tra lại các mẫu còn lại.',
     }, 'running');
   }
 
@@ -280,8 +295,8 @@ export async function createLocalPilot(store, env = process.env, {
     const sample_ids = Array.from({ length: body.count }, (_, index) => `hf-${String(offset + index).padStart(4, '0')}`);
     const runner_config = {
       run_id, sample_ids, model: sources.model, dataset: sources.dataset, protocol: sources.protocol,
-      columns: Object.fromEntries(['image', 'question', 'reference', 'imageContent', 'options']
-        .filter((key) => typeof body.columns[key] === 'string').map((key) => [key, body.columns[key]])),
+      columns: Object.fromEntries(['image', 'question', 'reference', 'imageContent', 'options', 'pairKey', 'figureId']
+        .filter((key) => typeof body.columns[key] === 'string' && body.columns[key]).map((key) => [key, body.columns[key]])),
       execution: body.execution, offset, max_new_tokens: ['yes-no', 'pope', 'hallusionbench', 'mmmu-pro'].includes(sources.protocol) ? 32 : 256,
     };
     const job = await store.createJob({
@@ -343,11 +358,14 @@ export async function createLocalPilot(store, env = process.env, {
 
   router.get('/runs/:id/detect', async (request, response) => {
     const raw = await readRawRun(request.params.id);
-    if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy không có ảnh phù hợp để kiểm tra.' });
+    if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
     const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
     const state = await detector.read(raw.run);
+    const checked = new Set((state?.rows ?? []).filter((row) => !row.error).map((row) => row.sample_id));
     return response.json({
-      job: job ?? null,
+      job: job?.status === 'completed' && !state ? null : job ?? null,
+      remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
+        && sample.response?.trim() && eligibleSample(sample) && !checked.has(sample.sample_id)).length,
       detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision } : null,
       errors: (state?.rows ?? []).filter((row) => row.error).map((row) => ({
         sample_id: row.sample_id, error: row.error,
@@ -359,7 +377,7 @@ export async function createLocalPilot(store, env = process.env, {
     const submit = submissions.then(async () => {
       if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
       const raw = await readRawRun(request.params.id);
-      if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy không có ảnh phù hợp để kiểm tra.' });
+      if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
       const run = raw.run;
       const jobs = (await managedJobs()).filter((job) => job.run_id === run.run_id);
       const inference = jobs.filter(isInference);
@@ -368,16 +386,28 @@ export async function createLocalPilot(store, env = process.env, {
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const hubRun = run.samples.some(isHubSample);
       const hasResponse = (sample) => sample.status === 'completed' && Boolean(sample.response?.trim());
-      const sampleIds = request.body?.sample_ids ?? run.samples
-        .filter((sample) => hasResponse(sample) && (!hubRun || sample.image_ref))
-        .slice(0, 100).map((sample) => sample.sample_id);
-      if (!Array.isArray(sampleIds) || !sampleIds.length || sampleIds.length > 100
+      const { sample_ids, scope, count } = request.body ?? {};
+      if (scope !== undefined && (sample_ids !== undefined || !['next', 'all'].includes(scope)
+        || (scope === 'next' && (!Number.isSafeInteger(count) || count < 1)))) {
+        return response.status(400).json({ error: 'Chọn số mẫu cần kiểm tra hoặc toàn bộ mẫu còn lại.' });
+      }
+      const checked = new Set(scope === undefined ? [] : (await detector.read(run))?.rows
+        .filter((row) => !row.error).map((row) => row.sample_id));
+      const eligible = run.samples.filter((sample) =>
+        hasResponse(sample) && eligibleSample(sample) && !checked.has(sample.sample_id));
+      if (scope === 'next' && count > eligible.length) {
+        return response.status(400).json({ error: `Chỉ còn ${eligible.length} mẫu có thể kiểm tra.` });
+      }
+      const sampleIds = sample_ids ?? eligible
+        .slice(0, scope === 'all' ? eligible.length : scope === 'next' ? count : DETECTION_BATCH_SIZE)
+        .map((sample) => sample.sample_id);
+      if (!Array.isArray(sampleIds) || !sampleIds.length || sampleIds.length > run.samples.length
         || new Set(sampleIds).size !== sampleIds.length || sampleIds.some((sampleId) => !byId.has(sampleId))) {
         return response.status(400).json({ error: 'Chọn ít nhất một mã mẫu hợp lệ trong lượt này.' });
       }
       const missing = sampleIds.filter((sampleId) => !hasResponse(byId.get(sampleId)));
-      if (hubRun && (missing.length || sampleIds.some((id) => !byId.get(id).image_ref))) {
-        return response.status(409).json({ error: 'Detect cần ảnh đã lưu và câu trả lời của mẫu.' });
+      if (hubRun && (missing.length || sampleIds.some((id) => !eligibleSample(byId.get(id))))) {
+        return response.status(409).json({ error: 'Thiếu câu trả lời hoặc ảnh bắt buộc cho giao thức này.' });
       }
       if (missing.some((sampleId) => byId.get(sampleId).status !== 'failed')) {
         return response.status(409).json({ error: 'Có mẫu chưa suy luận xong.', missing_inference_sample_ids: missing });

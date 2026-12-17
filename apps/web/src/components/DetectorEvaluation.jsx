@@ -100,7 +100,7 @@ function EvaluationReport({ report, baseline }) {
                 <td>{LABELS[sample.gt_label]}</td>
                 <td>{sample.pred_verdict ? <VerdictBadge verdict={sample.pred_verdict} /> : '—'}</td>
                 <td>{sample.outcome_vi}{oldRows.has(sample.record_uid) && (
-                  <p className="muted">Trước: {oldRows.get(sample.record_uid).outcome_vi}</p>
+                  <p className="muted">D03 v1 · {oldRows.get(sample.record_uid).outcome_vi}</p>
                 )}</td>
                 <td><SampleEvidence sample={sample} /></td>
               </tr>
@@ -121,17 +121,17 @@ function PairedEvaluation({ baseline }) {
       <div className="evaluation-table-wrap">
         <table className="evaluation-matrix">
           <caption>So sánh D03 trên cùng các mẫu đã review</caption>
-          <thead><tr><th scope="col">Kết quả</th><th scope="col">Trước</th><th scope="col">Sau</th></tr></thead>
+          <thead><tr><th scope="col">Kết quả</th><th scope="col">D03 v1</th><th scope="col">D03 v2</th></tr></thead>
           <tbody>{OUTCOMES.map(([id, label]) => <tr key={id}>
             <th scope="row">{label}</th><td>{baseline.overall.counts[id]}</td><td>{after.overall.counts[id]}</td>
           </tr>)}</tbody>
         </table>
       </div>
-      <p className="muted">So sánh hồi cứu trên cùng tập mẫu đã dùng để phân tích lỗi.</p>
+      <p className="muted">Hai phiên bản detector kiểm tra cùng các câu trả lời đã lưu và được đối chiếu với cùng một bộ nhãn.</p>
       <label htmlFor="d05-version">Chi tiết phiên bản </label>
       <select id="d05-version" value={version} onChange={(event) => setVersion(event.target.value)}>
-        <option value="after">Sau cải thiện</option>
-        <option value="before">Trước cải thiện</option>
+        <option value="after">D03 v2</option>
+        <option value="before">D03 v1</option>
       </select>
       <EvaluationReport key={version} report={report} baseline={version === 'after' ? baseline : null} />
     </>
@@ -157,8 +157,9 @@ export function DetectorEvaluation() {
   return (
     <main>
       <section className="intro">
-        <h1>Đánh giá detector</h1>
-        <p>Đối chiếu kết luận của detector với nhãn đã review.</p>
+        <h1>Kiểm thử detector</h1>
+        <p>Xem báo cáo D05 về độ chính xác của detector trên tập mẫu đã rà soát.</p>
+        <p><a href="#/detect">Chọn lượt benchmark để chạy Detect ảo giác</a></p>
       </section>
       {report ? (report.after ? <PairedEvaluation baseline={report} /> : <EvaluationReport report={report} />) : error
         ? <p className="notice" role="alert">{error}</p> : <p role="status">Đang đọc kết quả D05…</p>}

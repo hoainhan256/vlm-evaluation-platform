@@ -13,7 +13,8 @@ const VIEWS = [
   { id: 'results', label: 'Kết quả' },
   { id: 'create', label: 'Tạo benchmark' },
   { id: 'monitor', label: 'Theo dõi' },
-  { id: 'detector-evaluation', label: 'Đánh giá detector' },
+  { id: 'detect', label: 'Detect ảo giác' },
+  { id: 'detector-evaluation', label: 'Kiểm thử detector' },
 ];
 
 function readRoute() {
@@ -47,6 +48,7 @@ function App() {
         </div>
       </header>
       {route.view === 'results' && <ResultsView />}
+      {route.view === 'detect' && <ResultsView detectMode />}
       {route.view === 'create' && <CreateBenchmarkView backend={backend} onCreated={(job) => go('monitor', job.job_id)} />}
       {route.view === 'monitor' && <MonitorView backend={backend} jobId={route.param} onSelect={(id) => go('monitor', id)} />}
       {route.view === 'detector-evaluation' && <DetectorEvaluation />}

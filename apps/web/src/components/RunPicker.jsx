@@ -5,7 +5,7 @@ export function RunPicker({ runs, value, onChange }) {
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         {runs.map((item) => (
           <option key={item.run_id} value={item.run_id}>
-            {item.run_id} · {item.model.label}
+            {item.dataset.label} · {item.model.label} · {item.progress.outputs}/{item.progress.requested} mẫu · {item.run_id}
           </option>
         ))}
       </select>

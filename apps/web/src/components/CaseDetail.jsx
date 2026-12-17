@@ -1,3 +1,4 @@
+import { planFor, labels } from '../../../../shared/tasks.mjs';
 import { useState } from 'react';
 import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
@@ -21,7 +22,7 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
   }
 
   const state = caseState(sample);
-  const mmmu = sample.metadata?.hub_protocol === 'mmmu-pro';
+  const mmmu = Array.isArray(sample.metadata?.options);
   const score = sample.evaluation?.result;
 
   return (
@@ -74,11 +75,12 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
         </div>
       </div>
 
-      {!mmmu && <><h3>Phát hiện theo mẫu</h3>
+      <><h3>Phát hiện theo mẫu</h3>
+        {sample.findings.length > 0 && <p>{planFor(sample).tasks.map((task) => labels[task]).join(' · ')}</p>}
         {detectionError
           ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
           : <CaseStateNotice state={state} sample={sample} />}
-      </>}
+      </>
 
       {sample.verdict === 'uncertain' && (
         <p className="notice">

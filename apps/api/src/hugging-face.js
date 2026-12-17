@@ -148,6 +148,20 @@ function validateColumns(features, rows, columns, protocol, split, config) {
     specs.push(['reference', 'Đáp án tham chiếu', 'text', hasText],
       ['imageContent', 'Nhãn nội dung ảnh', 'text-list', (value) => Array.isArray(value) && value.every(hasText)]);
   }
+  if (protocol === 'inference' && columns.reference) specs.push(['reference', 'Tham chiếu', 'text', hasText]);
+  if (protocol === 'inference' && columns.options) {
+    specs.push(['options', 'Danh sách lựa chọn', 'text-list', (v) =>
+      Array.isArray(v) && v.length >= 2 && v.length <= 10 && v.every(hasText)]);
+    if (rows.some(({ row }) => !/^[A-J]$/i.test(row?.[columns.reference]?.trim?.() ?? '')
+      || !'ABCDEFGHIJ'.slice(0, row?.[columns.options]?.length).includes(row[columns.reference].trim().toUpperCase()))) {
+      errors.push('Trắc nghiệm cần đáp án tham chiếu dạng chữ cái trong phạm vi lựa chọn.');
+    }
+  }
+  if (protocol === 'yes-no' && (columns.pairKey || columns.figureId)) {
+    const id = (v) => Number.isSafeInteger(v) || hasText(v);
+    specs.push(['pairKey', 'Mã nhóm đối ứng', ['text', 'other'], id],
+      ['figureId', 'Mã hình trong nhóm', ['text', 'other'], id]);
+  }
   const picked = specs.map(([key]) => columns[key]).filter(hasText);
   if (new Set(picked).size !== picked.length) errors.push('Mỗi trường cần ánh xạ tới một cột riêng.');
   for (const [key, label, kinds, valid] of specs) {

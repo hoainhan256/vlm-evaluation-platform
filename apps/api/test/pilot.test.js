@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +10,70 @@ import { createLocalPilot } from '../src/pilot.js';
 import { fixtureStore } from '../src/store.js';
 import { buildJobPayload, buildRetryPayload } from '../../web/src/benchmark/jobs.js';
 import { createHttpBackend } from '../../web/src/benchmark/httpBackend.js';
+import { demoBundle } from '../src/contracts.js';
+
+test('Detect saves all 900 visual results across batches and skips them on a second bulk request', async () => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'vlm-detect-bulk-test-'));
+  const store = fixtureStore();
+  const runId = 'web-88888888-e888-4888-8888-888888888888';
+  const sampleIds = Array.from({ length: 900 }, (_, index) => `hf-${String(index).padStart(4, '0')}`);
+  const runDir = join(artifacts, runId);
+  const batches = [];
+  let pilot;
+  let server;
+  try {
+    await mkdir(runDir);
+    const example = demoBundle.samples.find((sample) => sample.status === 'completed' && sample.findings.length);
+    await writeFile(join(runDir, 'run-bundle.json'), JSON.stringify({
+      ...demoBundle, run_id: runId, status: 'completed', source: 'worker',
+      benchmark: null, progress: { ...demoBundle.progress, requested: 900, outputs: 900 },
+      samples: sampleIds.map((id) => ({
+        ...example, status: 'completed', sample_id: id, findings: [],
+        image_ref: `hub-images/${id}.png`, metadata: { hub_protocol: 'inference' },
+      })),
+    }));
+    const inference = await store.createJob({ run_id: runId, kind: 'infer', runner: 'hf-benchmark', sample_ids: sampleIds });
+    await store.updateJob(inference.job_id, { status: 'completed' }, 'queued');
+    pilot = await createLocalPilot(store, { VLM_ARTIFACT_ROOT: artifacts }, {
+      invoke: async (_python, args) => {
+        const selected = JSON.parse(await readFile(args.at(-1), 'utf8'));
+        batches.push(selected);
+        const finding = example.findings[0];
+        return { stdout: JSON.stringify({
+          detector_id: finding.detector_id, missing_inference_sample_ids: [],
+          rows: selected.map((id) => ({ sample_id: id, findings: [finding], error: null })),
+        }) };
+      },
+    });
+    server = createApp(store, pilot).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}/api/runs/${runId}/detect`;
+    const submit = (body) => fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal((await submit({ scope: 'next', count: 901 })).status, 400);
+    const submission = await submit({ scope: 'all' });
+    assert.equal(submission.status, 201);
+    assert.equal((await submission.json()).sample_ids.length, 900);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const state = await fetch(url).then((response) => response.json());
+      if (['completed', 'failed'].includes(state.job.status)) {
+        assert.equal(state.job.status, 'completed');
+        assert.deepEqual(state.job.result.processed_sample_ids, sampleIds);
+        assert.equal(state.remaining_count, 0);
+        assert.deepEqual(batches.map((batch) => batch.length), Array(9).fill(100));
+        assert.equal((await submit({ scope: 'all' })).status, 400);
+        return;
+      }
+      await delay(25);
+    }
+    assert.fail('Detect did not finish');
+  } finally {
+    server?.close();
+    await pilot?.close();
+    await rm(artifacts, { recursive: true, force: true });
+  }
+});
 
 test('the web HTTP client creates, reads and retries a Python job by canonical MMHal IDs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vlm-pilot-test-'));

@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from d03.visual_v2 import VISUAL_DETECTOR_ID, check_visual_answer
+from d03.tasks import check_tasks
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
 from worker.model_adapters import ModelAdapter, ModelAdapterError
@@ -58,8 +58,9 @@ def _verified_hub_image(sample: dict, root: Path) -> Path:
 
 def detect_mmhal(
     bundle: dict, meta: dict, sample_ids: list[str], resolver: DatasetResolver | None, adapter: ModelAdapter,
-    hub_images: Path | None = None,
+    hub_images: Path | None = None, tasks: dict | None = None,
 ) -> dict:
+    method = "tasks-v1/visual"
     selected = set(sample_ids)
     completed = [
         sample["sample_id"] for sample in bundle["samples"]
@@ -73,9 +74,9 @@ def detect_mmhal(
         try:
             image_path = (_verified_hub_image(sample, hub_images) if hub_images
                           else _verified_image(sample, sources.get(sid), meta))
-            return check_visual_answer(
+            return check_tasks(
                 sample, image_path, lambda request: adapter.generate(request).raw_response,
-                detector_id=detector_id,
+                tasks=tasks[sid] if tasks is not None else ["claims"], detector_id=detector_id,
             )
         except ImageUnavailable as error:
             errors[sid] = str(error)
@@ -84,7 +85,7 @@ def detect_mmhal(
         return []
 
     try:
-        result = process_bundle(bundle, sample_ids, detector_id=VISUAL_DETECTOR_ID, detector=detect)
+        result = process_bundle(bundle, sample_ids, detector_id=method, detector=detect)
     finally:
         adapter.close()
 
@@ -95,11 +96,11 @@ def detect_mmhal(
         if sid in processed:
             rows.append({
                 "sample_id": sid,
-                "findings": [item for item in sample["findings"] if item["detector_id"] == VISUAL_DETECTOR_ID],
+                "findings": [item for item in sample["findings"] if item["detector_id"] == method],
                 "error": errors.get(sid),
             })
     return {
-        "detector_id": VISUAL_DETECTOR_ID,
+        "detector_id": method,
         "model_id": adapter.identity.model_id,
         "model_revision": adapter.identity.model_revision,
         "rows": rows,
@@ -134,6 +135,7 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--meta", type=Path)
     source.add_argument("--hub-images", type=Path)
+    parser.add_argument("--tasks", type=Path)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--selection", type=Path)
     selection.add_argument("--image")
@@ -165,7 +167,8 @@ def main() -> None:
                 ))
             else:
                 adapter = ModelRegistry().create(model_id)
-            result = detect_mmhal(bundle, meta, ids, resolver, adapter, args.hub_images)
+            result = detect_mmhal(bundle, meta, ids, resolver, adapter, args.hub_images,
+                                  json.loads(args.tasks.read_bytes()) if args.tasks else None)
         print(json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, RuntimeError) as error:
         print(type(error).__name__, file=sys.stderr)
