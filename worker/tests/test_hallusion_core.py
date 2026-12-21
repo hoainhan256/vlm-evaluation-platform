@@ -936,5 +936,88 @@ class HallusionVcdReportTests(unittest.TestCase):
             build_vcd_comparison_report(base, build_fixture_contract_d()[:-1], gt)
 
 
+class HallusionBundleExportTests(unittest.TestCase):
+    def test_bundle_export_with_and_without_detector_passes_schema_and_worker_inspect(self) -> None:
+        from worker.__main__ import inspect_bundle
+        from worker.datasets.io import validate_run_bundle
+        from worker.hallusion.bundle_export import (
+            HB_DECISION_TREE_PROTOCOL,
+            export_hallusion_run_bundle,
+            main,
+        )
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_c,
+            build_fixture_contract_e,
+            write_fixture_pack,
+        )
+        from worker.hallusion.schemas import FORBIDDEN_INFERENCE_KEYS, HallusionSchemaError
+
+        rec_a = build_fixture_contract_a()
+        rec_c, summary_c = build_fixture_contract_c()
+        rec_e_single = build_fixture_contract_e(detector_mode="single_sample")
+        rec_e_paired = build_fixture_contract_e(detector_mode="paired_audit")
+
+        bundle = export_hallusion_run_bundle(rec_a, rec_c, detector_records=rec_e_single)
+        validate_run_bundle(bundle)
+        self.assertEqual(bundle["schema_version"], "1.0")
+        self.assertEqual(bundle["benchmark"]["protocol"], HB_DECISION_TREE_PROTOCOL)
+        self.assertEqual(bundle["model"]["label"], "SmolVLM2 2.2B Instruct")
+        self.assertEqual(len(bundle["samples"]), 24)
+
+        metrics_by_key = {m["key"]: m["value"] for m in bundle["benchmark"]["metrics"]}
+        self.assertEqual(metrics_by_key["lh_count"], summary_c["cause_counts_clean"]["LH"])
+        self.assertEqual(metrics_by_key["vi_count"], summary_c["cause_counts_clean"]["VI"])
+        self.assertEqual(metrics_by_key["mix_count"], summary_c["cause_counts_clean"]["Mix"])
+        self.assertEqual(metrics_by_key["technical_error_count"], summary_c["excluded_counts"]["technical_error"])
+        self.assertEqual(metrics_by_key["format_violation_count"], summary_c["excluded_counts"]["format_violation"])
+        self.assertEqual(metrics_by_key["incomplete_control_pair_count"], summary_c["excluded_counts"]["incomplete_control_pair"])
+        self.assertEqual(metrics_by_key["source_label_conflict_count"], summary_c["excluded_counts"]["source_label_conflict"])
+
+        for sample in bundle["samples"]:
+            self.assertTrue(FORBIDDEN_INFERENCE_KEYS.isdisjoint(sample["metadata"].keys()))
+            self.assertIn(sample["reference"], {"0", "1"})
+            if sample["status"] == "failed":
+                self.assertIsNone(sample["response"])
+                self.assertIsNone(sample["evaluation"])
+                self.assertIsInstance(sample["error"], str)
+            else:
+                self.assertIsNotNone(sample["evaluation"])
+                self.assertIn("cause", sample["evaluation"]["result"])
+                self.assertEqual(len(sample["findings"]), 1)
+                self.assertEqual(sample["findings"][0]["detector_id"], "hb-prob-single_sample-v1")
+
+        # Multi-mode Contract E without detector_mode raises HallusionSchemaError
+        combined_e = rec_e_single + rec_e_paired
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(rec_a, rec_c, detector_records=combined_e)
+        # With detector_mode="paired_audit" it filters cleanly
+        paired_bundle = export_hallusion_run_bundle(
+            rec_a, rec_c, detector_records=combined_e, detector_mode="paired_audit"
+        )
+        validate_run_bundle(paired_bundle)
+        self.assertEqual(paired_bundle["samples"][0]["findings"][0]["detector_id"], "hb-prob-paired_audit-v1")
+
+        # Without detector_records -> empty findings
+        no_det = export_hallusion_run_bundle(rec_a, rec_c)
+        validate_run_bundle(no_det)
+        self.assertTrue(all(s["findings"] == [] for s in no_det["samples"]))
+
+        # CLI writes a bundle inspectable by `python -m worker`
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = write_fixture_pack(Path(tmp) / "pack")
+            out_bundle = Path(tmp) / "run-bundle.json"
+            main([
+                "--baseline", str(pack["contract_a"]),
+                "--causes", str(pack["contract_c"]),
+                "--detector", str(pack["contract_e_single"]),
+                "--output", str(out_bundle),
+            ])
+            inspected = inspect_bundle(out_bundle)
+            self.assertEqual(inspected["samples"], 24)
+            self.assertEqual(inspected["outputs"], 23)
+            self.assertEqual(inspected["findings"], 24)
+
+
 if __name__ == "__main__":
     unittest.main()
