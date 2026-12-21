@@ -725,5 +725,130 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         self.assertEqual(minimal[1]["metrics"]["qAcc"], 1.0)
 
 
+class HallusionFixturesAndEvaluatorBridgeTests(unittest.TestCase):
+    def test_24_sample_fixtures_cover_all_subcategories_and_validate_contracts_a_to_e(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_b,
+            build_fixture_contract_c,
+            build_fixture_contract_d,
+            build_fixture_contract_e,
+            build_fixture_dataset_rows,
+            write_fixture_pack,
+        )
+        from worker.hallusion.schemas import (
+            FORBIDDEN_INFERENCE_KEYS,
+            validate_contract_a_record,
+            validate_contract_b_record,
+            validate_contract_c_record,
+            validate_contract_d_record,
+            validate_contract_e_record,
+        )
+
+        dataset_rows = build_fixture_dataset_rows()
+        self.assertEqual(len(dataset_rows), 24)
+        subcats = {r["subcategory"] for r in dataset_rows}
+        self.assertEqual(subcats, {"ocr", "table", "chart", "illusion", "map", "math", "figure", "video"})
+        self.assertEqual(sum(r["visual_input"] == 0 for r in dataset_rows), 4)
+        self.assertEqual(sum(r["visual_input"] == 1 for r in dataset_rows), 11)
+        self.assertEqual(sum(r["visual_input"] == 2 for r in dataset_rows), 9)
+
+        rec_a = build_fixture_contract_a()
+        self.assertEqual(len(rec_a), 24)
+        for item in rec_a:
+            validate_contract_a_record(item)
+            self.assertTrue(FORBIDDEN_INFERENCE_KEYS.isdisjoint(item.keys()))
+
+        rec_b = build_fixture_contract_b()
+        self.assertEqual(len(rec_b), 20)
+        by_id_a = {r["sample_id"]: r for r in rec_a}
+        for item in rec_b:
+            validate_contract_b_record(item)
+            if item["status"] == "completed":
+                src = by_id_a[item["sample_id"]]
+                swapped = by_id_a[item["swap"]["swap_source_sample_id"]]
+                self.assertNotEqual(item["swap"]["swap_source_set_id"], src["set_id"])
+                self.assertNotEqual(swapped["subcategory"], src["subcategory"])
+
+        rec_c, summary_c = build_fixture_contract_c()
+        self.assertEqual(len(rec_c), 24)
+        causes_present = {validate_contract_c_record(item)["cause"] for item in rec_c}
+        self.assertTrue({"Correct", "LH", "VI", "Mix", "technical_error", "format_violation"}.issubset(causes_present))
+        self.assertGreaterEqual(summary_c["excluded_counts"]["source_label_conflict"], 1)
+        self.assertGreaterEqual(summary_c["excluded_counts"]["incomplete_control_pair"], 1)
+
+        rec_d = build_fixture_contract_d()
+        self.assertEqual(len(rec_d), 24)
+        for item in rec_d:
+            validate_contract_d_record(item)
+            if item["visual_input"] == 0:
+                self.assertFalse(item["vcd_config"]["applied"])
+                self.assertEqual(item["raw_response"], by_id_a[item["sample_id"]]["raw_response"])
+
+        rec_e_single = build_fixture_contract_e(detector_mode="single_sample")
+        rec_e_paired = build_fixture_contract_e(detector_mode="paired_audit")
+        self.assertEqual(len(rec_e_single), 24)
+        self.assertEqual(len(rec_e_paired), 24)
+        for item in rec_e_single:
+            self.assertEqual(validate_contract_e_record(item)["detector_mode"], "single_sample")
+        for item in rec_e_paired:
+            self.assertEqual(validate_contract_e_record(item)["detector_mode"], "paired_audit")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            written = write_fixture_pack(Path(tmp))
+            self.assertTrue(all(p.is_file() for p in written.values()))
+            self.assertEqual(len(written), 8)
+
+    def test_evaluator_bridge_keeps_b06_parity_and_exposes_diagnostic(self) -> None:
+        from worker.evaluators.hallusionbench import (
+            score_hallusionbench_diagnostic,
+            score_hallusionbench_rows,
+        )
+        from worker.hallusion.fixtures import build_fixture_contract_a, build_fixture_dataset_rows
+        from worker.hallusion.schemas import validate_contract_c_record
+
+        ds_by_id = {
+            f"hb-{r['category']}-{r['subcategory']}-{r['set_id']}-{r['figure_id']}-{r['question_id']}-v{r['visual_input']}": r
+            for r in build_fixture_dataset_rows()
+        }
+        rows = []
+        for rec in build_fixture_contract_a():
+            ds = ds_by_id[rec["sample_id"]]
+            rows.append({
+                "run_id": rec["run_id"],
+                "sample_id": rec["sample_id"],
+                "question": rec["question"],
+                "gt_answer": ds["gt_answer"],
+                "model_answer": rec["raw_response"],
+                "inference_status": "COMPLETED" if rec["status"] == "completed" else "FAILED",
+                "error": rec["error"],
+                "category": rec["category"],
+                "subcategory": rec["subcategory"],
+                "difficulty": rec["difficulty"],
+                "visual_input": rec["visual_input"],
+                "visual_input_raw": str(rec["visual_input"]),
+                "set_id": rec["set_id"],
+                "figure_id": rec["figure_id"],
+                "question_id": rec["question_id"],
+                "group_id": rec["group_id"],
+                "figure_key": rec["figure_key"],
+                "pair_key": rec["pair_key"],
+                "data_quality_flag": rec["data_quality_flag"],
+            })
+
+        _, b06_summary = score_hallusionbench_rows(rows)
+        self.assertIn("diagnostic", b06_summary)
+        self.assertIsNotNone(b06_summary["diagnostic"])
+        self.assertEqual(b06_summary["diagnostic"]["metrics"]["aAcc"], b06_summary["metrics"]["aAcc"])
+        self.assertEqual(b06_summary["diagnostic"]["metrics"]["fAcc"], b06_summary["metrics"]["fAcc"])
+        self.assertEqual(b06_summary["diagnostic"]["metrics"]["qAcc"], b06_summary["metrics"]["qAcc"])
+
+        cause_records, diag_summary = score_hallusionbench_diagnostic(rows)
+        self.assertEqual(len(cause_records), 24)
+        for c in cause_records:
+            validate_contract_c_record(c)
+        self.assertEqual(diag_summary["metrics"]["qAcc"], b06_summary["metrics"]["qAcc"])
+
+
 if __name__ == "__main__":
     unittest.main()
