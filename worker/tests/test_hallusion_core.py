@@ -850,5 +850,91 @@ class HallusionFixturesAndEvaluatorBridgeTests(unittest.TestCase):
         self.assertEqual(diag_summary["metrics"]["qAcc"], b06_summary["metrics"]["qAcc"])
 
 
+class HallusionVcdReportTests(unittest.TestCase):
+    def test_vcd_comparison_report_metrics_causes_transitions_and_markdown(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+            write_fixture_pack,
+        )
+        from worker.hallusion.vcd_report import (
+            build_vcd_comparison_report,
+            format_vcd_report_markdown,
+            main,
+        )
+
+        base = build_fixture_contract_a()
+        vcd = build_fixture_contract_d()
+        gt = build_fixture_ground_truth_map()
+
+        report = build_vcd_comparison_report(base, vcd, gt)
+        self.assertGreater(report["overall"]["delta"]["qAcc"], 0.0)
+        self.assertGreater(report["overall"]["delta"]["aAcc"], 0.0)
+        self.assertGreater(report["overall"]["delta"]["fAcc"], 0.0)
+        self.assertLess(report["causes"]["delta_counts_clean"]["LH"], 0)
+        self.assertLess(report["causes"]["delta_counts_clean"]["VI"], 0)
+        self.assertGreaterEqual(report["transitions"]["question"]["fixed_by_vcd"], 3)
+        self.assertEqual(report["transitions"]["question"]["broken_by_vcd"], 0)
+        self.assertGreaterEqual(report["transitions"]["pair"]["fixed_by_vcd"], 3)
+        self.assertEqual(report["vcd_config_summary"]["schedule"], "sigmoid")
+        self.assertEqual(report["vcd_config_summary"]["skipped_v0_count"], 4)
+        self.assertEqual(report["vcd_config_summary"]["applied_count"], 20)
+        for key in ("by_category", "by_subcategory", "by_visual_input", "by_difficulty"):
+            self.assertIn(key, report)
+            self.assertTrue(report[key])
+
+        md = format_vcd_report_markdown(report)
+        for token in ("qAcc", "fAcc", "aAcc", "LH", "VI", "Mix", "sigmoid"):
+            self.assertIn(token, md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = write_fixture_pack(Path(tmp) / "pack")
+            out_json = Path(tmp) / "vcd_report.json"
+            out_md = Path(tmp) / "vcd_report.md"
+            main([
+                "--baseline", str(pack["contract_a"]),
+                "--vcd", str(pack["contract_d"]),
+                "--dataset", str(pack["dataset"]),
+                "--splits", str(pack["splits"]),
+                "--output", str(out_json),
+                "--markdown-out", str(out_md),
+            ])
+            self.assertTrue(out_json.is_file())
+            self.assertTrue(out_md.is_file())
+            parsed = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["overall"]["delta"]["qAcc"], report["overall"]["delta"]["qAcc"])
+
+    def test_vcd_report_rejects_v0_response_mutation_and_mismatched_models(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.vcd_report import build_vcd_comparison_report
+
+        base = build_fixture_contract_a()
+        gt = build_fixture_ground_truth_map()
+
+        # Mutate v=0 response while keeping applied=False -> must raise ValueError
+        bad_v0 = build_fixture_contract_d()
+        for rec in bad_v0:
+            if rec["visual_input"] == 0:
+                rec["raw_response"] = "No" if rec["raw_response"] == "Yes" else "Yes"
+                break
+        with self.assertRaisesRegex(ValueError, "v=0|visual_input"):
+            build_vcd_comparison_report(base, bad_v0, gt)
+
+        # Mismatched model_revision -> must raise ValueError
+        bad_rev = build_fixture_contract_d()
+        bad_rev[0]["model_revision"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "model_revision|model"):
+            build_vcd_comparison_report(base, bad_rev, gt)
+
+        # Missing sample_id -> must raise ValueError
+        with self.assertRaisesRegex(ValueError, "sample_id"):
+            build_vcd_comparison_report(base, build_fixture_contract_d()[:-1], gt)
+
+
 if __name__ == "__main__":
     unittest.main()
