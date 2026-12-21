@@ -94,23 +94,49 @@ def build_vcd_comparison_report(
 
     model_id = base_list[0]["model_id"]
     model_revision = base_list[0]["model_revision"]
+    dataset_revision = base_list[0]["dataset_revision"]
     for rec in base_list:
         if rec["model_id"] != model_id or rec["model_revision"] != model_revision:
             raise ValueError("baseline_records contain inconsistent model_id or model_revision")
+        if rec["dataset_revision"] != dataset_revision:
+            raise ValueError("baseline_records contain inconsistent dataset_revision")
     for rec in vcd_list:
         if rec["model_id"] != model_id or rec["model_revision"] != model_revision:
             raise ValueError(
                 f"model_id/model_revision mismatch between baseline ({model_id}@{model_revision}) "
                 f"and VCD ({rec['model_id']}@{rec['model_revision']})"
             )
+        if rec["dataset_revision"] != dataset_revision:
+            raise ValueError(
+                f"dataset_revision mismatch between baseline ({dataset_revision}) "
+                f"and VCD ({rec['dataset_revision']})"
+            )
 
     applied_count = 0
     skipped_v0_count = 0
     vcd_cfgs: list[dict[str, Any]] = []
+    first_cfg = vcd_list[0]["vcd_config"]
+    expected_hyper = (
+        first_cfg["alpha"],
+        first_cfg["beta"],
+        first_cfg["noise_step"],
+        first_cfg["schedule"],
+        first_cfg["seed"],
+    )
     for sid, b_rec in base_by_id.items():
         v_rec = vcd_by_id[sid]
         cfg = v_rec["vcd_config"]
         vcd_cfgs.append(cfg)
+        actual_hyper = (cfg["alpha"], cfg["beta"], cfg["noise_step"], cfg["schedule"], cfg["seed"])
+        if actual_hyper != expected_hyper:
+            raise ValueError(
+                f"Inconsistent vcd_config hyperparameters across VCD records at {sid}: "
+                f"{actual_hyper} != {expected_hyper}"
+            )
+        if b_rec["pair_key"] != v_rec["pair_key"]:
+            raise ValueError(
+                f"pair_key mismatch between baseline ({b_rec['pair_key']!r}) and VCD ({v_rec['pair_key']!r}) for {sid}"
+            )
         if b_rec["visual_input"] != v_rec["visual_input"]:
             raise ValueError(f"visual_input mismatch for sample_id {sid}")
         if b_rec["visual_input"] == 0:

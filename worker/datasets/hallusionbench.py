@@ -79,12 +79,14 @@ def _resolve_hb_image_path(
     root_real = resolved_root if resolved_root is not None else base.resolve()
 
     if candidate.is_file():
-        if require_exists and not candidate.resolve().is_relative_to(root_real):
+        if not candidate.resolve().is_relative_to(root_real):
             raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
         return candidate
 
     parent = candidate.parent
     if parent.is_dir():
+        if not parent.resolve().is_relative_to(root_real):
+            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
         target_stem = candidate.stem
         target_suffix_lower = candidate.suffix.lower()
         target_name_lower = candidate.name.lower()
@@ -100,7 +102,7 @@ def _resolve_hb_image_path(
         matches = ext_matches if ext_matches else name_matches
         if len(matches) == 1:
             matched = matches[0]
-            if require_exists and not matched.resolve().is_relative_to(root_real):
+            if not matched.resolve().is_relative_to(root_real):
                 raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
             return matched
         if len(matches) > 1:
@@ -260,12 +262,12 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
 
         has_visual = any(entry[3] > 0 for entry in selected)
         resolved_img_root: Path | None = None
-        if require_images and has_visual:
-            img_root = image_dir if image_dir is not None else artifact_root
-            if img_root is None:
-                raise DatasetValidationError(
-                    "require_images=True requires either artifact_root or image_dir for visual samples"
-                )
+        img_root = image_dir if image_dir is not None else artifact_root
+        if require_images and has_visual and img_root is None:
+            raise DatasetValidationError(
+                "require_images=True requires either artifact_root or image_dir for visual samples"
+            )
+        if img_root is not None:
             resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []

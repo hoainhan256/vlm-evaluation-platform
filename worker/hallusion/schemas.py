@@ -474,10 +474,14 @@ def validate_contract_c_record(record: Mapping[str, Any]) -> dict[str, Any]:
     if data["pair_cause"] not in _VALID_PAIR_CAUSES:
         raise HallusionSchemaError(f"{ctx}.pair_cause invalid: {data['pair_cause']!r}")
 
-    if is_tech and (cause != "technical_error" or eval_all_cause != "technical_error"):
-        raise HallusionSchemaError(f"{ctx} technical_error must have cause=='technical_error'")
-    if is_fmt and (cause != "format_violation" or eval_all_cause != "format_violation"):
-        raise HallusionSchemaError(f"{ctx} format_violation must have cause=='format_violation'")
+    if (data["status"] == "failed") != is_tech:
+        raise HallusionSchemaError(
+            f"{ctx}.is_technical_error ({is_tech}) must match status=='failed' ({data['status']!r})"
+        )
+    if (cause == "technical_error") != is_tech or (eval_all_cause == "technical_error") != is_tech:
+        raise HallusionSchemaError(f"{ctx} technical_error flag must match cause/eval_all_cause=='technical_error'")
+    if (cause == "format_violation") != is_fmt or (eval_all_cause == "format_violation") != is_fmt:
+        raise HallusionSchemaError(f"{ctx} format_violation flag must match cause/eval_all_cause=='format_violation'")
     if is_hall != (cause in {"LH", "VI", "Mix"}):
         raise HallusionSchemaError(f"{ctx}.is_hallucination inconsistent with cause={cause!r}")
     if is_lh_strict != (cause == "LH"):

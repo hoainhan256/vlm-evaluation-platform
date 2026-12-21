@@ -279,10 +279,12 @@ def _classify_prepared(
         else:
             has_tech = any(x["is_technical_error"] for x in pair_items)
             has_fmt = any(x["is_format_violation"] for x in pair_items)
-            if has_tech or has_fmt:
+            if has_tech:
                 pair_cause = "error"
-                completed_in_pair = [x for x in pair_items if not x["is_technical_error"]]
-                pair_all_correct = False if len(completed_in_pair) >= 2 else None
+                pair_all_correct = None
+            elif has_fmt:
+                pair_cause = "error"
+                pair_all_correct = False
             elif all(x["cause"] == "Correct" for x in pair_items):
                 pair_cause = "Correct"
                 pair_all_correct = True
@@ -395,6 +397,13 @@ def classify_contract_a(
     return _classify_prepared(prepared, validate_strict=True)
 
 
+def _first_non_none(mapping: Mapping[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
 def summarize_rows_diagnostic(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -404,11 +413,15 @@ def summarize_rows_diagnostic(
     if not rows:
         return None
     prepared: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     has_required_diagnostic_fields = False
     for idx, row in enumerate(rows):
         sid = str(row.get("sample_id") or f"row-{idx}").strip()
+        if sid in seen_ids:
+            raise ValueError(f"Duplicate sample_id in diagnostic rows: {sid}")
+        seen_ids.add(sid)
         raw_cat = str(row.get("category") or "").strip().upper()
-        raw_vis = row.get("visual_input", row.get("visual_input_raw"))
+        raw_vis = _first_non_none(row, "visual_input", "visual_input_raw")
         vis: int | None = None
         if isinstance(raw_vis, int) and not isinstance(raw_vis, bool):
             vis = raw_vis
@@ -418,15 +431,16 @@ def summarize_rows_diagnostic(
             continue
         has_required_diagnostic_fields = True
 
-        raw_status = str(row.get("inference_status", row.get("status", "COMPLETED"))).strip().upper()
+        raw_status_val = _first_non_none(row, "inference_status", "status")
+        raw_status = str(raw_status_val if raw_status_val is not None else "COMPLETED").strip().upper()
         completed = raw_status in {"COMPLETED", "SUCCESS", "SUCCEEDED", "OK"}
         status = "completed" if completed else "failed"
         is_tech = not completed
-        answer = row.get("raw_response", row.get("model_answer", row.get("prediction", row.get("response"))))
+        answer = _first_non_none(row, "raw_response", "model_answer", "prediction", "response")
         parsed = None if is_tech else parse_yes_no(answer)
         is_fmt = (not is_tech) and (parsed is None)
 
-        ref_raw = row.get("gt_answer", row.get("reference_answer", row.get("reference")))
+        ref_raw = _first_non_none(row, "gt_answer", "reference_answer", "reference")
         gt: str | None = None
         if ref_raw is not None:
             try:
@@ -444,6 +458,8 @@ def summarize_rows_diagnostic(
         figure_key = str(fig_key_raw).strip() if (vis > 0 and fig_key_raw is not None and str(fig_key_raw).strip()) else None
         group_id = str(row.get("group_id") or (f"{raw_cat}-{sub}-{set_id}" if sub else f"{raw_cat}-{set_id}")).strip()
         split_val = split_assignment.split_for_sample(sid) if split_assignment is not None else None
+        if split_val is None and split_assignment is not None:
+            split_val = split_assignment.split_for_group(group_id)
         diff_raw = row.get("difficulty")
         difficulty = str(diff_raw).strip().lower() if isinstance(diff_raw, str) and diff_raw.strip() else None
 

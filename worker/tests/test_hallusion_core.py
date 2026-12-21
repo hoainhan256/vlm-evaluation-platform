@@ -1019,5 +1019,149 @@ class HallusionBundleExportTests(unittest.TestCase):
             self.assertEqual(inspected["findings"], 24)
 
 
+class HallusionReviewFixRegressionTests(unittest.TestCase):
+    def test_three_sample_vs_pair_with_technical_error_keeps_pair_all_correct_none(self) -> None:
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.fixtures import build_fixture_contract_a, build_fixture_contract_d, build_fixture_ground_truth_map
+        from worker.hallusion.vcd_report import build_vcd_comparison_report
+
+        # Take VS-ocr-2 (3 correct samples) and turn v=2 into technical_error in baseline
+        base = [r for r in build_fixture_contract_a() if r["group_id"] == "VS-ocr-2"]
+        vcd = [r for r in build_fixture_contract_d() if r["group_id"] == "VS-ocr-2"]
+        gt = {r["sample_id"]: build_fixture_ground_truth_map()[r["sample_id"]] for r in base}
+        base[2]["status"] = "failed"
+        base[2]["raw_response"] = None
+        base[2]["yes_no_probs"] = None
+        base[2]["error"] = "CUDA OOM"
+
+        causes, _ = classify_contract_a(base, gt)
+        for c in causes:
+            self.assertEqual(c["pair_cause"], "error")
+            self.assertIsNone(c["pair_all_correct"])
+
+        report = build_vcd_comparison_report(base, vcd, gt)
+        self.assertEqual(report["transitions"]["pair"]["incomplete_or_error"], 1)
+        self.assertEqual(report["transitions"]["pair"]["fixed_by_vcd"], 0)
+
+    def test_summarize_rows_diagnostic_handles_none_aliases_duplicates_and_group_split_fallback(self) -> None:
+        from worker.evaluators.hallusionbench import EvaluationError, score_hallusionbench_diagnostic
+        from worker.hallusion.decision_tree import summarize_rows_diagnostic
+        from worker.hallusion.splits import build_group_splits
+
+        rows = [
+            {
+                "sample_id": "s-v0", "question": "Q?", "category": "VS", "subcategory": "ocr",
+                "set_id": "1", "figure_id": "0", "question_id": "0", "pair_key": "VS-ocr-1-0",
+                "visual_input": None, "visual_input_raw": "0",
+                "raw_response": None, "model_answer": "Yes",
+                "gt_answer": None, "reference": "1",
+            },
+            {
+                "sample_id": "s-v2", "question": "Q?", "category": "VS", "subcategory": "ocr",
+                "set_id": "1", "figure_id": "2", "question_id": "0", "pair_key": "VS-ocr-1-0",
+                "figure_key": "VS-ocr-1-2",
+                "visual_input": None, "visual_input_raw": "2",
+                "raw_response": None, "model_answer": "Yes",
+                "gt_answer": None, "reference": "0",
+            },
+        ]
+        # Split built on another sample sharing the same group_id -> forces split_for_group fallback
+        split = build_group_splits([{"sample_id": "other-id", "category": "VS", "subcategory": "ocr", "set_id": "1"}])
+        causes, summary = score_hallusionbench_diagnostic(rows, split_assignment=split)
+        self.assertEqual(causes[0]["cause"], "Correct")
+        self.assertEqual(causes[1]["cause"], "LH")
+        self.assertEqual(causes[0]["split"], "test")
+        self.assertEqual(summary["metrics"]["aAcc"], 0.5)
+
+        with self.assertRaises(EvaluationError):
+            score_hallusionbench_diagnostic([rows[0], rows[0]])
+        with self.assertRaises(ValueError):
+            summarize_rows_diagnostic([rows[0], rows[0]])
+
+    def test_resolve_hb_image_path_enforces_symlink_containment_when_require_exists_false(self) -> None:
+        from worker.datasets.hallusionbench import _resolve_hb_image_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "images"
+            outside = root / "outside.PNG"
+            outside.write_bytes(b"\x89PNG\r\n\x1a\n")
+            sub = img_dir / "VD"
+            sub.mkdir(parents=True)
+            cand = sub / "x.PNG"
+
+            real_resolve = Path.resolve
+
+            def fake_resolve_parent(self_path: Path, strict: bool = False) -> Path:
+                if self_path.name == "VD":
+                    return root.resolve()
+                return real_resolve(self_path, strict=strict)
+
+            with mock.patch.object(Path, "is_file", lambda p: p.name == "x.PNG"), \
+                 mock.patch.object(Path, "is_dir", return_value=True), \
+                 mock.patch.object(Path, "iterdir", return_value=iter([cand])), \
+                 mock.patch.object(Path, "resolve", fake_resolve_parent):
+                with self.assertRaisesRegex(DatasetValidationError, "escapes"):
+                    _resolve_hb_image_path(
+                        "VD/x.png",
+                        root_dir=img_dir,
+                        resolved_root=img_dir.resolve(),
+                        require_exists=False,
+                    )
+
+    def test_cross_record_consistency_guards_in_bundle_export_vcd_report_and_contract_c(self) -> None:
+        from worker.hallusion.bundle_export import export_hallusion_run_bundle
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_c,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.schemas import HallusionSchemaError, validate_contract_c_record
+        from worker.hallusion.vcd_report import build_vcd_comparison_report
+
+        rec_a = build_fixture_contract_a()
+        rec_c, _ = build_fixture_contract_c()
+        rec_d = build_fixture_contract_d()
+        gt = build_fixture_ground_truth_map()
+
+        # bundle_export rejects mixed model_id in baseline_records
+        mixed_a = build_fixture_contract_a()
+        mixed_a[1]["model_id"] = "other/model"
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(mixed_a, rec_c)
+
+        # bundle_export rejects mismatched status between Contract A and Contract C
+        bad_status_c = [dict(r) for r in rec_c]
+        bad_status_c[0]["status"] = "failed"
+        bad_status_c[0]["is_technical_error"] = True
+        bad_status_c[0]["parsed_pred"] = None
+        bad_status_c[0]["is_correct"] = None
+        bad_status_c[0]["eval_all_cause"] = "technical_error"
+        bad_status_c[0]["cause"] = "technical_error"
+        bad_status_c[0]["is_hallucination"] = False
+        bad_status_c[0]["is_lh_strict"] = False
+        bad_status_c[0]["is_lh_inclusive"] = False
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(rec_a, bad_status_c)
+
+        # vcd_report rejects inconsistent VCD hyperparameters across records
+        mixed_vcd = build_fixture_contract_d()
+        mixed_vcd[1]["vcd_config"]["alpha"] = 2.0
+        with self.assertRaisesRegex(ValueError, "vcd_config|hyperparameter"):
+            build_vcd_comparison_report(rec_a, mixed_vcd, gt)
+
+        # vcd_report rejects pair_key / dataset_revision mismatch
+        bad_pair_vcd = build_fixture_contract_d()
+        bad_pair_vcd[0]["pair_key"] = "DIFFERENT-PAIR"
+        with self.assertRaisesRegex(ValueError, "pair_key"):
+            build_vcd_comparison_report(rec_a, bad_pair_vcd, gt)
+
+        # Contract C rejects converse invariant violation (cause=technical_error but is_technical_error=False)
+        corrupt_c = dict(rec_c[0], cause="technical_error", eval_all_cause="technical_error", is_technical_error=False, is_hallucination=False, is_lh_strict=False, is_lh_inclusive=False)
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_c_record(corrupt_c)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -209,7 +209,10 @@ def score_hallusionbench_diagnostic(
     from worker.hallusion.decision_tree import summarize_rows_diagnostic
     from worker.hallusion.schemas import validate_contract_c_record
 
-    result = summarize_rows_diagnostic(rows, split_assignment=split_assignment)
+    try:
+        result = summarize_rows_diagnostic(rows, split_assignment=split_assignment)
+    except ValueError as exc:
+        raise EvaluationError(str(exc)) from exc
     if result is None:
         raise EvaluationError(
             "HallusionBench diagnostic scoring requires category, visual_input, and valid ground-truth labels"

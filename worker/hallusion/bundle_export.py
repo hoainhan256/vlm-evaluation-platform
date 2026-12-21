@@ -78,10 +78,17 @@ def export_hallusion_run_bundle(
     cause_list = [validate_contract_c_record(r) for r in cause_records]
 
     inf_by_id: dict[str, dict[str, Any]] = {}
+    first_inf = inf_list[0]
     for rec in inf_list:
         sid = rec["sample_id"]
         if sid in inf_by_id:
             raise HallusionSchemaError(f"Duplicate sample_id in baseline_records: {sid}")
+        for header_key in ("model_id", "model_revision", "dataset_revision", "mode"):
+            if rec[header_key] != first_inf[header_key]:
+                raise HallusionSchemaError(
+                    f"Inconsistent {header_key} in baseline_records for {sid}: "
+                    f"{rec[header_key]!r} != {first_inf[header_key]!r}"
+                )
         inf_by_id[sid] = rec
 
     cause_by_id: dict[str, dict[str, Any]] = {}
@@ -97,6 +104,12 @@ def export_hallusion_run_bundle(
             f"missing_in_causes={sorted(set(inf_by_id) - set(cause_by_id))}, "
             f"extra_in_causes={sorted(set(cause_by_id) - set(inf_by_id))}"
         )
+    for sid, rec in inf_by_id.items():
+        if cause_by_id[sid]["status"] != rec["status"]:
+            raise HallusionSchemaError(
+                f"Status mismatch between baseline_records ({rec['status']!r}) and "
+                f"cause_records ({cause_by_id[sid]['status']!r}) for {sid}"
+            )
 
     det_by_id: dict[str, dict[str, Any]] = {}
     if detector_records is not None:
