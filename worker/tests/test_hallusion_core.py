@@ -536,5 +536,194 @@ class HallusionSplitsTests(unittest.TestCase):
             self.assertEqual(cli_reloaded.group_to_split, split.group_to_split)
 
 
+class HallusionDecisionTreeTests(unittest.TestCase):
+    def _rec(
+        self,
+        *,
+        sample_id: str,
+        category: str,
+        subcategory: str,
+        set_id: str,
+        figure_id: str,
+        question_id: str,
+        visual_input: int,
+        raw_response: str | None = "Yes",
+        status: str = "completed",
+        error: str | None = None,
+        data_quality_flag: str | None = None,
+    ) -> dict:
+        group_id = f"{category}-{subcategory}-{set_id}"
+        pair_key = f"{group_id}-{question_id}"
+        figure_key = f"{group_id}-{figure_id}" if visual_input > 0 else None
+        difficulty = (
+            "easy"
+            if (category == "VD" and visual_input == 1) or (category == "VS" and visual_input == 0)
+            else "hard"
+        )
+        return {
+            "run_id": "hb-dt-test",
+            "model_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+            "model_revision": "be92141c8d0ceb98596a923c308ac2bbb4a7c466",
+            "dataset_revision": "sha256:111122223333",
+            "sample_id": sample_id,
+            "pair_key": pair_key,
+            "figure_key": figure_key,
+            "group_id": group_id,
+            "set_id": set_id,
+            "figure_id": figure_id,
+            "question_id": question_id,
+            "category": category,
+            "subcategory": subcategory,
+            "visual_input": visual_input,
+            "difficulty": difficulty,
+            "question": f"Question {sample_id}?",
+            "image_ref": None if visual_input == 0 else f"datasets/hallusionbench/images/{category}/{subcategory}/{set_id}_{figure_id}.png",
+            "image_sha256": None if visual_input == 0 else "b" * 64,
+            "data_quality_flag": data_quality_flag,
+            "status": status,
+            "error": error,
+            "prompt": f"Question {sample_id}?\nAnswer with Yes or No only.",
+            "raw_response": raw_response if status == "completed" else None,
+            "yes_no_probs": None if status != "completed" else {
+                "p_yes": 0.8, "p_no": 0.2, "p_yes_raw": 0.75, "p_no_raw": 0.18,
+                "logit_yes": 1.4, "logit_no": 0.0, "margin": 1.4,
+            },
+            "runtime": {"env": "local", "gpu": "T4", "dtype": "bfloat16"},
+            "elapsed_ms": 15.0,
+            "mode": "baseline",
+        }
+
+    def test_vs_branches_and_missing_control(self) -> None:
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.schemas import validate_contract_c_record
+
+        records = [
+            # Pair 1: VS v=0 right (gt=1), v=1 wrong (gt=1 -> VI), v=2 wrong (gt=0 -> LH)
+            self._rec(sample_id="vs1-v0", category="VS", subcategory="ocr", set_id="1", figure_id="0", question_id="0", visual_input=0, raw_response="Yes"),
+            self._rec(sample_id="vs1-v1", category="VS", subcategory="ocr", set_id="1", figure_id="1", question_id="0", visual_input=1, raw_response="No"),
+            self._rec(sample_id="vs1-v2", category="VS", subcategory="ocr", set_id="1", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
+            # Pair 2: VS v=0 wrong (gt=1 -> LH), v=2 wrong (gt=0 -> Mix)
+            self._rec(sample_id="vs2-v0", category="VS", subcategory="table", set_id="2", figure_id="0", question_id="0", visual_input=0, raw_response="No"),
+            self._rec(sample_id="vs2-v2", category="VS", subcategory="table", set_id="2", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
+            # Pair 3: VS missing v=0 control -> incomplete_control_pair=True, cause=Mix
+            self._rec(sample_id="vs3-v1", category="VS", subcategory="ocr", set_id="3", figure_id="1", question_id="0", visual_input=1, raw_response="Yes"),
+            self._rec(sample_id="vs3-v2", category="VS", subcategory="ocr", set_id="3", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
+        ]
+        gt = {
+            "vs1-v0": "1", "vs1-v1": "1", "vs1-v2": "0",
+            "vs2-v0": "1", "vs2-v2": "0",
+            "vs3-v1": "1", "vs3-v2": "0",
+        }
+        causes, summary = classify_contract_a(records, gt)
+        by_id = {c["sample_id"]: validate_contract_c_record(c) for c in causes}
+
+        self.assertEqual(by_id["vs1-v0"]["cause"], "Correct")
+        self.assertEqual(by_id["vs1-v1"]["cause"], "VI")
+        self.assertEqual(by_id["vs1-v1"]["eval_all_cause"], "Mix")
+        self.assertEqual(by_id["vs1-v2"]["cause"], "LH")
+        self.assertTrue(by_id["vs1-v2"]["is_lh_strict"])
+        self.assertTrue(by_id["vs1-v2"]["is_lh_inclusive"])
+        self.assertEqual(by_id["vs1-v2"]["pair_cause"], "Mix")
+
+        self.assertEqual(by_id["vs2-v0"]["cause"], "LH")
+        self.assertEqual(by_id["vs2-v0"]["eval_all_cause"], "LH")
+        self.assertEqual(by_id["vs2-v2"]["cause"], "Mix")
+        self.assertFalse(by_id["vs2-v2"]["is_lh_strict"])
+        self.assertTrue(by_id["vs2-v2"]["is_lh_inclusive"])
+
+        self.assertTrue(by_id["vs3-v2"]["incomplete_control_pair"])
+        self.assertEqual(by_id["vs3-v2"]["cause"], "Mix")
+        self.assertEqual(summary["excluded_counts"]["incomplete_control_pair"], 1)
+
+    def test_vd_branches_visual_input_precedence_and_multiple_v1_figures(self) -> None:
+        from worker.hallusion.decision_tree import classify_contract_a
+
+        records = [
+            # VD pair 1: v=1 wrong -> VI, v=2 wrong -> VI
+            self._rec(sample_id="vd1-v1", category="VD", subcategory="illusion", set_id="1", figure_id="0", question_id="0", visual_input=1, raw_response="No"),
+            self._rec(sample_id="vd1-v2", category="VD", subcategory="illusion", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
+            # VD pair 2: v=1 right (gt=1), v=2 wrong (gt=0 flipped -> Mix), v=2b wrong (gt=1 same -> VI)
+            self._rec(sample_id="vd2-v1", category="VD", subcategory="math", set_id="2", figure_id="0", question_id="0", visual_input=1, raw_response="Yes"),
+            self._rec(sample_id="vd2-v2-flip", category="VD", subcategory="math", set_id="2", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
+            self._rec(sample_id="vd2-v2-same", category="VD", subcategory="math", set_id="2", figure_id="2", question_id="0", visual_input=2, raw_response="No"),
+            # VD pair 3: v=2 with figure_id="0" still gets eval_all_cause="Mix"
+            self._rec(sample_id="vd3-v2-fig0", category="VD", subcategory="math", set_id="3", figure_id="0", question_id="0", visual_input=2, raw_response="Yes"),
+            # VD pair 4: two v=1 figures (figure_id="0" is control right gt=1; figure_id="1" is non-control wrong gt=0 -> Mix)
+            self._rec(sample_id="vd4-fig0", category="VD", subcategory="figure", set_id="4", figure_id="0", question_id="0", visual_input=1, raw_response="Yes"),
+            self._rec(sample_id="vd4-fig1", category="VD", subcategory="figure", set_id="4", figure_id="1", question_id="0", visual_input=1, raw_response="Yes"),
+        ]
+        gt = {
+            "vd1-v1": "1", "vd1-v2": "0",
+            "vd2-v1": "1", "vd2-v2-flip": "0", "vd2-v2-same": "1",
+            "vd3-v2-fig0": "0",
+            "vd4-fig0": "1", "vd4-fig1": "0",
+        }
+        causes, _ = classify_contract_a(records, gt)
+        by_id = {c["sample_id"]: c for c in causes}
+
+        self.assertEqual(by_id["vd1-v1"]["cause"], "VI")
+        self.assertEqual(by_id["vd1-v2"]["cause"], "VI")
+        self.assertEqual(by_id["vd2-v2-flip"]["cause"], "Mix")
+        self.assertEqual(by_id["vd2-v2-same"]["cause"], "VI")
+        self.assertEqual(by_id["vd3-v2-fig0"]["eval_all_cause"], "Mix")
+        self.assertEqual(by_id["vd4-fig1"]["control_sample_id"], "vd4-fig0")
+        self.assertEqual(by_id["vd4-fig1"]["cause"], "Mix")
+
+    def test_exclusions_two_tier_metrics_kuroshio_and_lenient_rows(self) -> None:
+        from worker.hallusion.decision_tree import classify_contract_a, summarize_rows_diagnostic
+
+        records = [
+            # Technical error in 2-sample pair -> skipped in standard qAcc
+            self._rec(sample_id="t1", category="VD", subcategory="figure", set_id="1", figure_id="0", question_id="0", visual_input=1, status="failed", error="OOM"),
+            self._rec(sample_id="t2", category="VD", subcategory="figure", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="No"),
+            # Format violation -> counts wrong in standard metrics, excluded from clean & causes
+            self._rec(sample_id="f1", category="VD", subcategory="chart", set_id="1", figure_id="0", question_id="0", visual_input=1, raw_response="Yes or No"),
+            self._rec(sample_id="f2", category="VD", subcategory="chart", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
+            # 1-sample pair with error -> incomplete takes precedence over error
+            self._rec(sample_id="single-err", category="VD", subcategory="video", set_id="9", figure_id="0", question_id="0", visual_input=1, status="failed", error="timeout"),
+            # Kuroshio sample-level exclusion keeps v=0 and v=1 clean pair in clean_qAcc
+            self._rec(sample_id="k-v0", category="VS", subcategory="map", set_id="10", figure_id="0", question_id="1", visual_input=0, raw_response="Yes"),
+            self._rec(sample_id="k-v1", category="VS", subcategory="map", set_id="10", figure_id="1", question_id="1", visual_input=1, raw_response="Yes"),
+            self._rec(sample_id="k-v2", category="VS", subcategory="map", set_id="10", figure_id="2", question_id="1", visual_input=2, raw_response="Yes", data_quality_flag="source_label_conflict"),
+        ]
+        gt = {
+            "t1": "1", "t2": "0",
+            "f1": "1", "f2": "1",
+            "single-err": "1",
+            "k-v0": "1", "k-v1": "1", "k-v2": "0",
+        }
+        causes, summary = classify_contract_a(records, gt)
+        by_id = {c["sample_id"]: c for c in causes}
+
+        self.assertEqual(by_id["t1"]["cause"], "technical_error")
+        self.assertFalse(by_id["t1"]["is_hallucination"])
+        self.assertEqual(by_id["f1"]["cause"], "format_violation")
+        self.assertFalse(by_id["f1"]["is_hallucination"])
+        self.assertEqual(by_id["single-err"]["pair_cause"], "incomplete")
+        self.assertIsNone(by_id["single-err"]["pair_all_correct"])
+
+        # Standard metrics include f1 (wrong) and k-v2 (wrong), skip t1/single-err
+        self.assertEqual(summary["metrics"]["counts"]["scored_questions"], 6)
+        self.assertEqual(summary["metrics"]["qAcc"], 0.0)
+        # Clean metrics drop t1, single-err, f1, and k-v2 -> k-v0 & k-v1 form 1 clean correct pair!
+        self.assertEqual(summary["clean_metrics"]["counts"]["scored_questions"], 4)
+        self.assertEqual(summary["clean_metrics"]["qAcc"], 1.0)
+        self.assertEqual(summary["excluded_counts"]["technical_error"], 2)
+        self.assertEqual(summary["excluded_counts"]["format_violation"], 1)
+        self.assertEqual(summary["excluded_counts"]["source_label_conflict"], 1)
+        self.assertEqual(summary["cause_counts_clean"]["LH"], 0)
+        self.assertEqual(summary["cause_counts_all"]["LH"], 1)
+
+        # Lenient path returns None when category & visual_input are absent
+        self.assertIsNone(summarize_rows_diagnostic([{"sample_id": "x", "question": "Q?", "model_answer": "Yes", "gt_answer": "1"}]))
+        # Lenient path succeeds on minimal B06 rows
+        minimal = summarize_rows_diagnostic([
+            {"sample_id": "h1", "question": "Q1?", "model_answer": "yes", "gt_answer": "yes", "inference_status": "SUCCESS", "figure_key": "f1", "pair_key": "q1", "category": "VD", "visual_input_raw": "1"},
+            {"sample_id": "h2", "question": "Q2?", "model_answer": "no", "gt_answer": "no", "inference_status": "SUCCESS", "figure_key": "f1", "pair_key": "q1", "category": "VD", "visual_input_raw": "2"},
+        ])
+        self.assertIsNotNone(minimal)
+        self.assertEqual(minimal[1]["metrics"]["qAcc"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
