@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "prompt_template": "{question}\nAnswer with Yes or No only.",
+  "generation_defaults": {
+    "do_sample": false,
+    "num_beams": 1,
+    "max_new_tokens": 32
+  },
+  "models": [
+    {
+      "slug": "smolvlm2-2.2b-instruct",
+      "label": "SmolVLM2 2.2B Instruct",
+      "repo_id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+      "revision": "be92141c8d0ceb98596a923c308ac2bbb4a7c466",
+      "adapter": "smolvlm2",
+      "params": "2.2B",
+      "default_dtype": "bfloat16",
+      "supports_text_only": true,
+      "python_env": null,
+      "trust_remote_code": false
+    },
+    {
+      "slug": "qwen3-vl-4b-instruct",
+      "label": "Qwen3-VL 4B Instruct",
+      "repo_id": "Qwen/Qwen3-VL-4B-Instruct",
+      "revision": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+      "adapter": "qwen3",
+      "params": "4B",
+      "default_dtype": "bfloat16",
+      "supports_text_only": true,
+      "python_env": null,
+      "trust_remote_code": false
+    },
+    {
+      "slug": "phi4-multimodal-instruct",
+      "label": "Phi-4 Multimodal Instruct",
+      "repo_id": "microsoft/Phi-4-multimodal-instruct",
+      "revision": "93f923e1a7727d1c4f446756212d9d3e8fcc5d81",
+      "adapter": "phi4",
+      "params": "5.6B",
+      "default_dtype": "float16",
+      "supports_text_only": true,
+      "python_env": "VLM_PHI4_PYTHON",
+      "trust_remote_code": true
+    }
+  ]
+}
