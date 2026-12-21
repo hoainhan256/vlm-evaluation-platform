@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 import json
 import math
@@ -195,6 +195,17 @@ def _assert_no_forbidden_keys(obj: Any, ctx: str) -> None:
     elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes, bytearray)):
         for idx, item in enumerate(obj):
             _assert_no_forbidden_keys(item, f"{ctx}[{idx}]")
+
+
+def _assert_finite_numbers(obj: Any, ctx: str) -> None:
+    if isinstance(obj, Mapping):
+        for key, value in obj.items():
+            _assert_finite_numbers(value, f"{ctx}.{key}")
+    elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes, bytearray)):
+        for idx, item in enumerate(obj):
+            _assert_finite_numbers(item, f"{ctx}[{idx}]")
+    elif isinstance(obj, float) and not math.isfinite(obj):
+        raise HallusionSchemaError(f"{ctx} contains non-finite float: {obj!r}")
 
 
 def _check_required_keys(data: Mapping[str, Any], required: frozenset[str], ctx: str) -> None:
@@ -618,6 +629,7 @@ def validate_contract_e_record(record: Mapping[str, Any]) -> dict[str, Any]:
             )
 
     _require_mapping(data["signals"], f"{ctx}.signals")
+    _assert_finite_numbers(data["signals"], f"{ctx}.signals")
     findings = data["findings"]
     if not isinstance(findings, list):
         raise HallusionSchemaError(f"{ctx}.findings must be a list")
@@ -627,41 +639,29 @@ def validate_contract_e_record(record: Mapping[str, Any]) -> dict[str, Any]:
     return deepcopy(data)
 
 
-def read_jsonl(
-    path: Path,
-    *,
-    validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """Read a UTF-8(-SIG) JSONL file and optionally validate every line."""
-    target = Path(path)
-    records: list[dict[str, Any]] = []
-    try:
-        raw_text = target.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        raise HallusionSchemaError(f"Cannot read JSONL file {target}: {exc}") from exc
-    for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
-        stripped = raw_line.strip()
-        if not stripped:
+def guard_distinct_paths(
+    inputs: Sequence[Path | None],
+    outputs: Sequence[Path | None],
+) -> None:
+    """Reject CLI invocations where an output path collides with an input path or another output."""
+    resolved_inputs = {Path(p).resolve() for p in inputs if p is not None}
+    seen_outputs: set[Path] = set()
+    for out in outputs:
+        if out is None:
             continue
-        try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise HallusionSchemaError(f"Invalid JSON at {target}:{line_no}: {exc}") from exc
-        if not isinstance(obj, dict):
-            raise HallusionSchemaError(f"Expected JSON object at {target}:{line_no}")
-        records.append(validator(obj) if validator is not None else obj)
-    return records
+        res = Path(out).resolve()
+        if res in resolved_inputs:
+            raise ValueError(f"Output path must differ from input path: {out}")
+        if res in seen_outputs:
+            raise ValueError(f"Duplicate output path specified: {out}")
+        seen_outputs.add(res)
 
 
-def write_jsonl(
-    path: Path,
-    records: Sequence[Mapping[str, Any]],
-    *,
-    validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
-) -> Path:
-    """Atomically write records to a UTF-8 JSONL file, validating each record if requested."""
+def atomic_write_text(path: Path, text: str) -> Path:
+    """Atomically write UTF-8 LF text to a file using a same-directory temp file."""
     target = Path(path)
-    validated = [validator(rec) if validator is not None else dict(rec) for rec in records]
+    if target.exists() and target.is_dir():
+        raise HallusionSchemaError(f"Output path is an existing directory: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_name: str | None = None
     try:
@@ -670,23 +670,101 @@ def write_jsonl(
             encoding="utf-8",
             newline="\n",
             dir=target.parent,
-            prefix=f".{target.name}.",
+            prefix=f".{target.name[:80]}.",
             suffix=".tmp",
             delete=False,
         ) as handle:
             tmp_name = handle.name
-            for item in validated:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+        tmp_name = None
+    except OSError as exc:
+        raise HallusionSchemaError(f"Cannot write file {target}: {exc}") from exc
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return target
+
+
+def atomic_write_json(path: Path, payload: Any) -> Path:
+    """Atomically write strict RFC-8259 JSON (allow_nan=False) with UTF-8 LF formatting."""
+    try:
+        rendered = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    except (ValueError, TypeError) as exc:
+        raise HallusionSchemaError(f"Cannot serialize JSON for {path}: {exc}") from exc
+    return atomic_write_text(path, rendered)
+
+
+def read_jsonl(
+    path: Path,
+    *,
+    validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Stream-read a UTF-8(-SIG) JSONL file preserving Unicode line separators inside strings."""
+    target = Path(path)
+    records: list[dict[str, Any]] = []
+    try:
+        handle = target.open("r", encoding="utf-8-sig")
+    except OSError as exc:
+        raise HallusionSchemaError(f"Cannot read JSONL file {target}: {exc}") from exc
+    with handle:
+        for line_no, raw_line in enumerate(handle, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise HallusionSchemaError(f"Invalid JSON at {target}:{line_no}: {exc}") from exc
+            if not isinstance(obj, dict):
+                raise HallusionSchemaError(f"Expected JSON object at {target}:{line_no}")
+            records.append(validator(obj) if validator is not None else obj)
+    return records
+
+
+def write_jsonl(
+    path: Path,
+    records: Iterable[Mapping[str, Any]],
+    *,
+    validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+) -> Path:
+    """Atomically stream-write records to a UTF-8 JSONL file, validating each record on the fly."""
+    target = Path(path)
+    if target.exists() and target.is_dir():
+        raise HallusionSchemaError(f"Output path is an existing directory: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=f".{target.name[:80]}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_name = handle.name
+            for rec in records:
+                item = validator(rec) if validator is not None else dict(rec)
                 handle.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, target)
         tmp_name = None
+    except HallusionSchemaError:
+        raise
     except (OSError, ValueError, TypeError) as exc:
         raise HallusionSchemaError(f"Cannot write JSONL file {target}: {exc}") from exc
     finally:
         if tmp_name is not None:
             try:
                 os.unlink(tmp_name)
-            except FileNotFoundError:
+            except OSError:
                 pass
     return target

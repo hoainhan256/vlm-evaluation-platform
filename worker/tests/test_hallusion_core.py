@@ -1336,5 +1336,194 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
             build_vcd_comparison_report(rec_a, bad_meta, gt)
 
 
+class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
+    def test_jsonl_streaming_roundtrip_preserves_unicode_line_separators_and_bom(self) -> None:
+        from worker.hallusion.fixtures import build_fixture_contract_a
+        from worker.hallusion.schemas import read_jsonl, validate_contract_a_record, write_jsonl
+
+        rec = build_fixture_contract_a()[0]
+        rec["raw_response"] = "Yes\u2028LineSep\u2029ParaSep\u0085NextLine"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unicode_sep.jsonl"
+            # Stream generator input into write_jsonl
+            write_jsonl(path, (r for r in [rec]), validator=validate_contract_a_record)
+            loaded = read_jsonl(path, validator=validate_contract_a_record)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["raw_response"], rec["raw_response"])
+
+            # Prepend UTF-8 BOM + CRLF and verify read_jsonl still parses cleanly
+            bom_path = Path(tmp) / "bom_crlf.jsonl"
+            bom_path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+            loaded_bom = read_jsonl(bom_path, validator=validate_contract_a_record)
+            self.assertEqual(loaded_bom[0]["raw_response"], rec["raw_response"])
+
+    def test_dataset_png_fallback_caches_directory_listing_once_per_parent(self) -> None:
+        adapter = get_dataset_adapter("hallusionbench")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "images"
+            sub = img_dir / "VD" / "ocr"
+            sub.mkdir(parents=True)
+            for idx in range(3):
+                (sub / f"{idx}_0.PNG").write_bytes(b"\x89PNG\r\n\x1a\n")
+            src = root / "hb.json"
+            src.write_text(
+                json.dumps([
+                    {
+                        "category": "VD", "subcategory": "ocr", "visual_input": 1,
+                        "set_id": str(idx), "figure_id": "0", "question_id": "0",
+                        "question": f"Q{idx}?", "gt_answer": "1",
+                        "filename": f"VD/ocr/{idx}_0.png",
+                    }
+                    for idx in range(3)
+                ]),
+                encoding="utf-8",
+            )
+            real_is_file = Path.is_file
+            real_iterdir = Path.iterdir
+            iterdir_calls = 0
+
+            def fake_is_file(self_path: Path) -> bool:
+                if self_path.suffix == ".png":
+                    return False
+                return real_is_file(self_path)
+
+            def counting_iterdir(self_path: Path):
+                nonlocal iterdir_calls
+                iterdir_calls += 1
+                return real_iterdir(self_path)
+
+            with mock.patch.object(Path, "is_file", fake_is_file), \
+                 mock.patch.object(Path, "iterdir", counting_iterdir):
+                samples = adapter.load(src, image_dir=img_dir, require_images=True)
+            self.assertEqual(len(samples), 3)
+            self.assertEqual(iterdir_calls, 1)
+
+    def test_contract_e_rejects_nan_in_signals_and_atomic_write_json_rejects_nan(self) -> None:
+        from worker.hallusion.fixtures import build_fixture_contract_e
+        from worker.hallusion.schemas import (
+            HallusionSchemaError,
+            atomic_write_json,
+            validate_contract_e_record,
+        )
+
+        rec_e = build_fixture_contract_e()[0]
+        rec_e["signals"] = {"nested": {"delta_p_gray": float("nan")}}
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_e_record(rec_e)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "bad.json"
+            with self.assertRaises(HallusionSchemaError):
+                atomic_write_json(target, {"score": float("inf")})
+            self.assertFalse(target.exists())
+
+    def test_clis_guard_input_equals_output_and_exit_cleanly_on_error(self) -> None:
+        from contextlib import redirect_stderr
+        import io
+        from worker.hallusion import bundle_export, decision_tree, splits, vcd_report
+        from worker.hallusion.fixtures import write_fixture_pack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = write_fixture_pack(Path(tmp) / "pack")
+            orig_bytes = pack["contract_a"].read_bytes()
+
+            with redirect_stderr(io.StringIO()):
+                # decision_tree CLI rejects --output == --baseline without overwriting input
+                with self.assertRaises(SystemExit) as cm:
+                    decision_tree.main([
+                        "--baseline", str(pack["contract_a"]),
+                        "--dataset", str(pack["dataset"]),
+                        "--output", str(pack["contract_a"]),
+                    ])
+                self.assertNotEqual(cm.exception.code, 0)
+                self.assertEqual(pack["contract_a"].read_bytes(), orig_bytes)
+
+                # vcd_report CLI rejects --output == --markdown-out
+                out_same = Path(tmp) / "same.json"
+                with self.assertRaises(SystemExit) as cm2:
+                    vcd_report.main([
+                        "--baseline", str(pack["contract_a"]),
+                        "--vcd", str(pack["contract_d"]),
+                        "--dataset", str(pack["dataset"]),
+                        "--output", str(out_same),
+                        "--markdown-out", str(out_same),
+                    ])
+                self.assertNotEqual(cm2.exception.code, 0)
+
+                # bundle_export CLI rejects --output == --causes
+                with self.assertRaises(SystemExit) as cm3:
+                    bundle_export.main([
+                        "--baseline", str(pack["contract_a"]),
+                        "--causes", str(pack["contract_c"]),
+                        "--output", str(pack["contract_c"]),
+                    ])
+                self.assertNotEqual(cm3.exception.code, 0)
+
+                # splits CLI rejects --output == --dataset
+                with self.assertRaises(SystemExit) as cm4:
+                    splits.main([
+                        "--dataset", str(pack["dataset"]),
+                        "--output", str(pack["dataset"]),
+                    ])
+                self.assertNotEqual(cm4.exception.code, 0)
+
+            # decision_tree CLI normal run succeeds and writes summary
+            out_c = Path(tmp) / "causes_out.jsonl"
+            out_sum = Path(tmp) / "summary_out.json"
+            decision_tree.main([
+                "--baseline", str(pack["contract_a"]),
+                "--dataset", str(pack["dataset"]),
+                "--splits", str(pack["splits"]),
+                "--output", str(out_c),
+                "--summary-out", str(out_sum),
+            ])
+            self.assertTrue(out_c.is_file())
+            self.assertTrue(out_sum.is_file())
+
+    def test_evaluator_preserves_data_quality_flag_and_wraps_diagnostic_value_error(self) -> None:
+        from worker.evaluators.hallusionbench import EvaluationError, score_hallusionbench_rows
+        from worker.hallusion.splits import load_splits_json
+
+        rows = [
+            {
+                "sample_id": "k1", "question": "Q1?", "gt_answer": "0", "model_answer": "Yes",
+                "inference_status": "COMPLETED", "category": "VS", "subcategory": "map",
+                "visual_input_raw": "2", "pair_key": "VS-map-10-1", "figure_key": "VS-map-10-2",
+                "group_id": "VS-map-10", "data_quality_flag": "source_label_conflict",
+            },
+        ]
+        samples, _ = score_hallusionbench_rows(rows)
+        self.assertEqual(samples[0]["metadata"]["data_quality_flag"], "source_label_conflict")
+        self.assertEqual(samples[0]["metadata"]["group_id"], "VS-map-10")
+
+        # Mixed VD/VS in same pair_key must raise EvaluationError (not raw ValueError)
+        mixed_rows = [
+            {
+                "sample_id": "m1", "question": "Q1?", "gt_answer": "1", "model_answer": "Yes",
+                "inference_status": "COMPLETED", "category": "VS", "visual_input_raw": "0", "pair_key": "shared",
+            },
+            {
+                "sample_id": "m2", "question": "Q2?", "gt_answer": "0", "model_answer": "No",
+                "inference_status": "COMPLETED", "category": "VD", "visual_input_raw": "1", "pair_key": "shared", "figure_key": "f1",
+            },
+        ]
+        with self.assertRaises(EvaluationError):
+            score_hallusionbench_rows(mixed_rows)
+
+        # Malformed strata_summary in splits JSON raises ValueError (not AttributeError)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad_strata.json"
+            bad.write_text(json.dumps({
+                "seed": 42, "dev_ratio": 0.3,
+                "dev_group_ids": ["g1"], "test_group_ids": ["g2"],
+                "group_to_split": {"g1": "dev", "g2": "test"},
+                "sample_to_split": {"s1": "dev", "s2": "test"},
+                "strata_summary": None,
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_splits_json(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

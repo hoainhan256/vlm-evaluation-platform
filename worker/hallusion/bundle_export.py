@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-import json
-import os
 from pathlib import Path
-import tempfile
 from typing import Any
 
+from worker.datasets.base import DatasetAdapterError
 from worker.datasets.io import validate_run_bundle
 from .decision_tree import compute_decision_tree_summary, parse_yes_no
 from .schemas import (
     HallusionSchemaError,
+    atomic_write_json,
+    guard_distinct_paths,
     load_models_config,
     read_jsonl,
     validate_contract_a_record,
@@ -296,31 +296,6 @@ def export_hallusion_run_bundle(
     return validate_run_bundle(bundle)
 
 
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_name: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=target.parent,
-            prefix=f".{target.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_name = handle.name
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-        tmp_name = None
-    finally:
-        if tmp_name is not None:
-            try:
-                os.unlink(tmp_name)
-            except FileNotFoundError:
-                pass
-    return target
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="Contract A (or D) JSONL")
@@ -332,19 +307,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, required=True, help="Output run-bundle.json path")
     args = parser.parse_args(argv)
 
-    base = read_jsonl(args.baseline)
-    causes = read_jsonl(args.causes, validator=validate_contract_c_record)
-    det = read_jsonl(args.detector, validator=validate_contract_e_record) if args.detector is not None else None
+    try:
+        guard_distinct_paths([args.baseline, args.causes, args.detector], [args.output])
+        base = read_jsonl(args.baseline)
+        causes = read_jsonl(args.causes)
+        det = read_jsonl(args.detector) if args.detector is not None else None
 
-    bundle = export_hallusion_run_bundle(
-        base,
-        causes,
-        detector_records=det,
-        detector_mode=args.detector_mode,
-        source=args.source,
-        run_id=args.run_id,
-    )
-    _atomic_write_json(args.output, bundle)
+        bundle = export_hallusion_run_bundle(
+            base,
+            causes,
+            detector_records=det,
+            detector_mode=args.detector_mode,
+            source=args.source,
+            run_id=args.run_id,
+        )
+        atomic_write_json(args.output, bundle)
+    except (OSError, ValueError, DatasetAdapterError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
 
 
 if __name__ == "__main__":

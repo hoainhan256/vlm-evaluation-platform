@@ -8,13 +8,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from pathlib import Path
 import random
-import tempfile
 from typing import Any
 
+from worker.datasets.base import DatasetAdapterError
 from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter
+from .schemas import atomic_write_json, guard_distinct_paths
 
 SPLITS_SCHEMA_VERSION = "1.0"
 
@@ -217,34 +217,8 @@ def verify_no_group_leakage(
 
 
 def save_splits_json(assignment: SplitAssignment, path: Path) -> Path:
-    """Atomically write SplitAssignment to JSON."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_name: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_name = handle.name
-            json.dump(assignment.to_dict(), handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-        tmp_name = None
-    finally:
-        if tmp_name is not None:
-            try:
-                os.unlink(tmp_name)
-            except FileNotFoundError:
-                pass
-    return target
+    """Atomically write SplitAssignment to strict JSON (allow_nan=False)."""
+    return atomic_write_json(path, assignment.to_dict())
 
 
 def load_splits_json(path: Path) -> SplitAssignment:
@@ -293,6 +267,18 @@ def load_splits_json(path: Path) -> SplitAssignment:
     ):
         raise ValueError("sample_to_split must map non-empty sample_ids to 'dev' or 'test'")
 
+    raw_strata = raw.get("strata_summary")
+    if raw_strata is None:
+        if "strata_summary" in raw:
+            raise ValueError("strata_summary must be a JSON object when present")
+        parsed_strata: dict[str, dict[str, int]] = {}
+    else:
+        if not isinstance(raw_strata, dict) or not all(
+            isinstance(k, str) and isinstance(v, Mapping) for k, v in raw_strata.items()
+        ):
+            raise ValueError("strata_summary must map stratum keys to objects")
+        parsed_strata = {k: dict(v) for k, v in raw_strata.items()}
+
     return SplitAssignment(
         schema_version=str(raw.get("schema_version", SPLITS_SCHEMA_VERSION)),
         seed=seed,
@@ -301,7 +287,7 @@ def load_splits_json(path: Path) -> SplitAssignment:
         sample_to_split=dict(sample_to_split),
         dev_group_ids=dev_ids,
         test_group_ids=test_ids,
-        strata_summary={k: dict(v) for k, v in raw.get("strata_summary", {}).items()},
+        strata_summary=parsed_strata,
     )
 
 
@@ -313,10 +299,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
-    adapter = HallusionBenchDatasetAdapter()
-    loaded = adapter.load_dataset(args.dataset, require_images=False)
-    assignment = build_group_splits(loaded.samples, dev_ratio=args.dev_ratio, seed=args.seed)
-    save_splits_json(assignment, args.output)
+    try:
+        guard_distinct_paths([args.dataset], [args.output])
+        adapter = HallusionBenchDatasetAdapter()
+        loaded = adapter.load_dataset(args.dataset, require_images=False)
+        assignment = build_group_splits(loaded.samples, dev_ratio=args.dev_ratio, seed=args.seed)
+        save_splits_json(assignment, args.output)
+    except (OSError, ValueError, DatasetAdapterError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
 
 
 if __name__ == "__main__":

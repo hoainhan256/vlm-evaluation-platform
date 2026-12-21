@@ -5,16 +5,16 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-import json
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 
+from worker.datasets.base import DatasetAdapterError
 from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter, KUROSHIO_CONFLICT_FLAG
 from .schemas import (
     HallusionSchemaError,
+    atomic_write_json,
+    guard_distinct_paths,
     read_jsonl,
     validate_contract_a_record,
     validate_contract_c_record,
@@ -197,11 +197,12 @@ def compute_decision_tree_summary(cause_records: Sequence[Mapping[str, Any]]) ->
     base = _slice_summary(cause_records)
 
     def breakdown(field: str, transform=str) -> dict[str, Any]:
-        keys = sorted({transform(r[field]) for r in cause_records if r.get(field) is not None and str(r.get(field)) != ""})
-        return {
-            key: _slice_summary([r for r in cause_records if r.get(field) is not None and transform(r[field]) == key])
-            for key in keys
-        }
+        buckets: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in cause_records:
+            val = row.get(field)
+            if val is not None and str(val) != "":
+                buckets[transform(val)].append(row)
+        return {key: _slice_summary(buckets[key]) for key in sorted(buckets)}
 
     base["by_category"] = breakdown("category")
     base["by_subcategory"] = breakdown("subcategory")
@@ -514,43 +515,24 @@ def summarize_rows_diagnostic(
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", type=Path, required=True, help="Path to Contract A JSONL")
+    parser.add_argument("--baseline", type=Path, required=True, help="Path to Contract A (or D) JSONL")
     parser.add_argument("--dataset", type=Path, required=True, help="Path to HallusionBench.json")
     parser.add_argument("--output", type=Path, required=True, help="Output path for Contract C JSONL")
     parser.add_argument("--splits", type=Path, default=None, help="Optional splits JSON file")
     parser.add_argument("--summary-out", type=Path, default=None, help="Optional summary JSON output")
     args = parser.parse_args(argv)
 
-    records = read_jsonl(
-        args.baseline,
-        validator=lambda r: validate_contract_d_record(r) if r.get("mode") == "vcd" else validate_contract_a_record(r),
-    )
-    eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
-    splits = load_splits_json(args.splits) if args.splits is not None else None
-    cause_records, summary = classify_contract_a(records, eval_map, split_assignment=splits)
-    write_jsonl(args.output, cause_records, validator=validate_contract_c_record)
-
-    if args.summary_out is not None:
-        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
-        tmp_name: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", newline="\n", dir=args.summary_out.parent,
-                prefix=f".{args.summary_out.name}.", suffix=".tmp", delete=False,
-            ) as handle:
-                tmp_name = handle.name
-                json.dump(summary, handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, args.summary_out)
-            tmp_name = None
-        finally:
-            if tmp_name is not None:
-                try:
-                    os.unlink(tmp_name)
-                except FileNotFoundError:
-                    pass
+    try:
+        guard_distinct_paths([args.baseline, args.dataset, args.splits], [args.output, args.summary_out])
+        records = read_jsonl(args.baseline)
+        eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
+        splits = load_splits_json(args.splits) if args.splits is not None else None
+        cause_records, summary = classify_contract_a(records, eval_map, split_assignment=splits)
+        write_jsonl(args.output, cause_records)
+        if args.summary_out is not None:
+            atomic_write_json(args.summary_out, summary)
+    except (OSError, ValueError, DatasetAdapterError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
 
 
 if __name__ == "__main__":

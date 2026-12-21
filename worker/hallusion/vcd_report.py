@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-import json
-import os
 from pathlib import Path
-import tempfile
 from typing import Any
 
+from worker.datasets.base import DatasetAdapterError
 from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter
 from .decision_tree import classify_contract_a
 from .schemas import (
+    atomic_write_json,
+    atomic_write_text,
+    guard_distinct_paths,
     read_jsonl,
     validate_contract_a_record,
     validate_contract_d_record,
@@ -120,7 +121,6 @@ def build_vcd_comparison_report(
 
     applied_count = 0
     skipped_v0_count = 0
-    vcd_cfgs: list[dict[str, Any]] = []
     first_cfg = vcd_list[0]["vcd_config"]
     expected_hyper = (
         first_cfg["alpha"],
@@ -132,7 +132,6 @@ def build_vcd_comparison_report(
     for sid, b_rec in base_by_id.items():
         v_rec = vcd_by_id[sid]
         cfg = v_rec["vcd_config"]
-        vcd_cfgs.append(cfg)
         actual_hyper = (cfg["alpha"], cfg["beta"], cfg["noise_step"], cfg["schedule"], cfg["seed"])
         if actual_hyper != expected_hyper:
             raise ValueError(
@@ -203,7 +202,7 @@ def build_vcd_comparison_report(
 
     base_overall = _extract_overall_metrics(base_summary)
     vcd_overall = _extract_overall_metrics(vcd_summary)
-    sample_cfg = vcd_cfgs[0]
+    sample_cfg = first_cfg
 
     base_cause_all_ext = {
         **base_summary["cause_counts_all"],
@@ -338,30 +337,6 @@ def format_vcd_report_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _atomic_write_text(path: Path, text: str) -> Path:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_name: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=target.parent,
-            prefix=f".{target.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_name = handle.name
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-        tmp_name = None
-    finally:
-        if tmp_name is not None:
-            try:
-                os.unlink(tmp_name)
-            except FileNotFoundError:
-                pass
-    return target
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="Baseline Contract A JSONL")
@@ -372,15 +347,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--splits", type=Path, default=None, help="Optional splits JSON file")
     args = parser.parse_args(argv)
 
-    base = read_jsonl(args.baseline, validator=validate_contract_a_record)
-    vcd = read_jsonl(args.vcd, validator=validate_contract_d_record)
-    eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
-    splits = load_splits_json(args.splits) if args.splits is not None else None
+    try:
+        guard_distinct_paths(
+            [args.baseline, args.vcd, args.dataset, args.splits],
+            [args.output, args.markdown_out],
+        )
+        base = read_jsonl(args.baseline)
+        vcd = read_jsonl(args.vcd)
+        eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
+        splits = load_splits_json(args.splits) if args.splits is not None else None
 
-    report = build_vcd_comparison_report(base, vcd, eval_map, split_assignment=splits)
-    _atomic_write_text(args.output, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    if args.markdown_out is not None:
-        _atomic_write_text(args.markdown_out, format_vcd_report_markdown(report))
+        report = build_vcd_comparison_report(base, vcd, eval_map, split_assignment=splits)
+        atomic_write_json(args.output, report)
+        if args.markdown_out is not None:
+            atomic_write_text(args.markdown_out, format_vcd_report_markdown(report))
+    except (OSError, ValueError, DatasetAdapterError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
 
 
 if __name__ == "__main__":

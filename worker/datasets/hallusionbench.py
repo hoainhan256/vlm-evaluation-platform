@@ -67,6 +67,7 @@ def _resolve_hb_image_path(
     root_dir: Path,
     resolved_root: Path | None = None,
     require_exists: bool = False,
+    _dir_cache: dict[Path, tuple[dict[tuple[str, str], list[Path]], dict[str, list[Path]]]] | None = None,
 ) -> Path:
     """Resolve image path with case-insensitive extension/name fallback for .png/.PNG files."""
     base = Path(root_dir)
@@ -84,32 +85,49 @@ def _resolve_hb_image_path(
         return candidate
 
     parent = candidate.parent
-    if parent.is_dir():
+    if _dir_cache is not None and parent in _dir_cache:
+        ext_map, name_map = _dir_cache[parent]
+        matches = ext_map.get((candidate.stem, candidate.suffix.lower())) or name_map.get(candidate.name.lower()) or []
+    elif parent.is_dir():
         if not parent.resolve().is_relative_to(root_real):
             raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
-        target_stem = candidate.stem
-        target_suffix_lower = candidate.suffix.lower()
-        target_name_lower = candidate.name.lower()
-        ext_matches: list[Path] = []
-        name_matches: list[Path] = []
-        for entry in parent.iterdir():
-            if not entry.is_file():
-                continue
-            if entry.stem == target_stem and entry.suffix.lower() == target_suffix_lower:
-                ext_matches.append(entry)
-            elif entry.name.lower() == target_name_lower:
-                name_matches.append(entry)
-        matches = ext_matches if ext_matches else name_matches
-        if len(matches) == 1:
-            matched = matches[0]
-            if not matched.resolve().is_relative_to(root_real):
-                raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
-            return matched
-        if len(matches) > 1:
-            raise DatasetValidationError(
-                f"Ambiguous case-insensitive image matches for {relative_ref!r}: "
-                f"{sorted(m.name for m in matches)}"
-            )
+        if _dir_cache is not None:
+            ext_map: dict[tuple[str, str], list[Path]] = {}
+            name_map: dict[str, list[Path]] = {}
+            for entry in parent.iterdir():
+                if not entry.is_file():
+                    continue
+                ext_map.setdefault((entry.stem, entry.suffix.lower()), []).append(entry)
+                name_map.setdefault(entry.name.lower(), []).append(entry)
+            _dir_cache[parent] = (ext_map, name_map)
+            matches = ext_map.get((candidate.stem, candidate.suffix.lower())) or name_map.get(candidate.name.lower()) or []
+        else:
+            target_stem = candidate.stem
+            target_suffix_lower = candidate.suffix.lower()
+            target_name_lower = candidate.name.lower()
+            ext_matches: list[Path] = []
+            name_matches: list[Path] = []
+            for entry in parent.iterdir():
+                if entry.stem == target_stem and entry.suffix.lower() == target_suffix_lower:
+                    if entry.is_file():
+                        ext_matches.append(entry)
+                elif entry.name.lower() == target_name_lower:
+                    if entry.is_file():
+                        name_matches.append(entry)
+            matches = ext_matches if ext_matches else name_matches
+    else:
+        matches = []
+
+    if len(matches) == 1:
+        matched = matches[0]
+        if not matched.resolve().is_relative_to(root_real):
+            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        return matched
+    if len(matches) > 1:
+        raise DatasetValidationError(
+            f"Ambiguous case-insensitive image matches for {relative_ref!r}: "
+            f"{sorted(m.name for m in matches)}"
+        )
 
     if require_exists:
         raise DatasetValidationError(f"Required image file does not exist: {candidate}")
@@ -271,6 +289,7 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
             resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []
+        dir_cache: dict[Path, tuple[dict[tuple[str, str], list[Path]], dict[str, list[Path]]]] = {}
         for sid, category, subcategory, visual_input, set_id, figure_id, question_id, row in selected:
             question = row.get("question")
             if not isinstance(question, str) or not question.strip():
@@ -309,6 +328,7 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                         root_dir=Path(image_dir),
                         resolved_root=resolved_img_root,
                         require_exists=require_images,
+                        _dir_cache=dir_cache,
                     )
                 elif artifact_root is not None:
                     image_path = _resolve_hb_image_path(
@@ -316,6 +336,7 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                         root_dir=Path(artifact_root),
                         resolved_root=resolved_img_root,
                         require_exists=require_images,
+                        _dir_cache=dir_cache,
                     )
                 else:
                     image_path = None

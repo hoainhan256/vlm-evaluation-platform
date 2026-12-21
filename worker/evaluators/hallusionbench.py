@@ -117,7 +117,7 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
             errors.append({"sample_id": sid, "error_type": "technical_error", "status": raw_status})
         metadata = {
             key: source.get(key)
-            for key in ("category", "subcategory", "difficulty", "visual_input_raw", "set_id", "figure_id", "question_id", "figure_key", "pair_key")
+            for key in ("category", "subcategory", "difficulty", "visual_input_raw", "set_id", "figure_id", "question_id", "group_id", "figure_key", "pair_key", "data_quality_flag")
             if source.get(key) is not None
         }
         samples.append(make_sample(
@@ -139,7 +139,10 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
 
     from worker.hallusion.decision_tree import summarize_rows_diagnostic
 
-    diag_result = summarize_rows_diagnostic(rows)
+    try:
+        diag_result = summarize_rows_diagnostic(rows)
+    except ValueError as exc:
+        raise EvaluationError(str(exc)) from exc
     diagnostic_summary = diag_result[1] if diag_result is not None else None
 
     metrics = {

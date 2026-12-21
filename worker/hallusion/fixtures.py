@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from pathlib import Path
 import random
@@ -16,6 +15,7 @@ from worker.datasets.hallusionbench import (
 )
 from .decision_tree import classify_contract_a, parse_yes_no
 from .schemas import (
+    atomic_write_json,
     get_model_spec,
     validate_contract_a_record,
     validate_contract_b_record,
@@ -467,8 +467,7 @@ def write_fixture_pack(output_dir: Path) -> dict[str, Path]:
     """Write all synthetic HallusionBench fixture artifacts (dataset, splits, Contracts A-E)."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    dataset_path = out / "dataset.json"
-    dataset_path.write_text(json.dumps(build_fixture_dataset_rows(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    dataset_path = atomic_write_json(out / "dataset.json", build_fixture_dataset_rows())
 
     rec_a = build_fixture_contract_a()
     splits = build_group_splits(rec_a, dev_ratio=0.30, seed=42)
