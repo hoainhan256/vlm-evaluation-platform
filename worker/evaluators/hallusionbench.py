@@ -211,12 +211,12 @@ def score_hallusionbench_diagnostic(
 
     try:
         result = summarize_rows_diagnostic(rows, split_assignment=split_assignment)
+        if result is None:
+            raise EvaluationError(
+                "HallusionBench diagnostic scoring requires category, visual_input, and valid ground-truth labels"
+            )
+        cause_records, summary = result
+        validated = [validate_contract_c_record(rec) for rec in cause_records]
     except ValueError as exc:
         raise EvaluationError(str(exc)) from exc
-    if result is None:
-        raise EvaluationError(
-            "HallusionBench diagnostic scoring requires category, visual_input, and valid ground-truth labels"
-        )
-    cause_records, summary = result
-    validated = [validate_contract_c_record(rec) for rec in cause_records]
     return validated, summary

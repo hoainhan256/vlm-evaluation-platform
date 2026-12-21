@@ -198,9 +198,9 @@ def verify_no_group_leakage(
     test_groups = {canonical_group_id(r) for r in test_records}
     overlap_groups = sorted(dev_groups & test_groups)
 
-    dev_samples = {_extract_fields(r)[0] for r in dev_records}
-    test_samples = {_extract_fields(r)[0] for r in test_records}
-    overlap_samples = sorted(s for s in (dev_samples & test_samples) if s)
+    dev_samples = {s for r in dev_records if (s := _extract_fields(r)[0])}
+    test_samples = {s for r in test_records if (s := _extract_fields(r)[0])}
+    overlap_samples = sorted(dev_samples & test_samples)
 
     if overlap_groups or overlap_samples:
         raise ValueError(
@@ -248,20 +248,57 @@ def save_splits_json(assignment: SplitAssignment, path: Path) -> Path:
 
 
 def load_splits_json(path: Path) -> SplitAssignment:
-    """Load and verify a persisted SplitAssignment JSON file."""
+    """Load and strictly verify a persisted SplitAssignment JSON file."""
     raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(raw, dict):
         raise ValueError("Splits JSON must be an object")
-    dev_ids = tuple(sorted(raw["dev_group_ids"]))
-    test_ids = tuple(sorted(raw["test_group_ids"]))
+    required = ("seed", "dev_ratio", "dev_group_ids", "test_group_ids", "group_to_split", "sample_to_split")
+    missing = [key for key in required if key not in raw]
+    if missing:
+        raise ValueError(f"Splits JSON missing required field(s): {missing}")
+
+    seed = raw["seed"]
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"Invalid seed in splits JSON: {seed!r}")
+    dev_ratio = raw["dev_ratio"]
+    if (
+        isinstance(dev_ratio, bool)
+        or not isinstance(dev_ratio, (int, float))
+        or not (0.0 < float(dev_ratio) < 1.0)
+    ):
+        raise ValueError(f"Invalid dev_ratio in splits JSON: {dev_ratio!r}")
+
+    def _validated_group_list(val: Any, name: str) -> tuple[str, ...]:
+        if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+            raise ValueError(f"{name} must be a list of non-empty strings")
+        if len(set(val)) != len(val):
+            raise ValueError(f"{name} contains duplicate group_ids")
+        return tuple(sorted(val))
+
+    dev_ids = _validated_group_list(raw["dev_group_ids"], "dev_group_ids")
+    test_ids = _validated_group_list(raw["test_group_ids"], "test_group_ids")
     if not set(dev_ids).isdisjoint(test_ids):
         raise ValueError("Persisted splits JSON contains overlapping dev/test groups")
+
+    group_to_split = raw["group_to_split"]
+    if not isinstance(group_to_split, dict):
+        raise ValueError("group_to_split must be a JSON object")
+    expected_gts = {gid: "dev" for gid in dev_ids} | {gid: "test" for gid in test_ids}
+    if group_to_split != expected_gts:
+        raise ValueError("group_to_split is inconsistent with dev_group_ids/test_group_ids")
+
+    sample_to_split = raw["sample_to_split"]
+    if not isinstance(sample_to_split, dict) or not all(
+        isinstance(k, str) and k.strip() and v in {"dev", "test"} for k, v in sample_to_split.items()
+    ):
+        raise ValueError("sample_to_split must map non-empty sample_ids to 'dev' or 'test'")
+
     return SplitAssignment(
         schema_version=str(raw.get("schema_version", SPLITS_SCHEMA_VERSION)),
-        seed=int(raw["seed"]),
-        dev_ratio=float(raw["dev_ratio"]),
-        group_to_split=dict(raw["group_to_split"]),
-        sample_to_split=dict(raw["sample_to_split"]),
+        seed=seed,
+        dev_ratio=float(dev_ratio),
+        group_to_split=dict(group_to_split),
+        sample_to_split=dict(sample_to_split),
         dev_group_ids=dev_ids,
         test_group_ids=test_ids,
         strata_summary={k: dict(v) for k, v in raw.get("strata_summary", {}).items()},

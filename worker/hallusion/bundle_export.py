@@ -11,7 +11,7 @@ import tempfile
 from typing import Any
 
 from worker.datasets.io import validate_run_bundle
-from .decision_tree import compute_decision_tree_summary
+from .decision_tree import compute_decision_tree_summary, parse_yes_no
 from .schemas import (
     HallusionSchemaError,
     load_models_config,
@@ -83,7 +83,7 @@ def export_hallusion_run_bundle(
         sid = rec["sample_id"]
         if sid in inf_by_id:
             raise HallusionSchemaError(f"Duplicate sample_id in baseline_records: {sid}")
-        for header_key in ("model_id", "model_revision", "dataset_revision", "mode"):
+        for header_key in ("run_id", "model_id", "model_revision", "dataset_revision", "mode"):
             if rec[header_key] != first_inf[header_key]:
                 raise HallusionSchemaError(
                     f"Inconsistent {header_key} in baseline_records for {sid}: "
@@ -105,24 +105,39 @@ def export_hallusion_run_bundle(
             f"extra_in_causes={sorted(set(cause_by_id) - set(inf_by_id))}"
         )
     for sid, rec in inf_by_id.items():
-        if cause_by_id[sid]["status"] != rec["status"]:
-            raise HallusionSchemaError(
-                f"Status mismatch between baseline_records ({rec['status']!r}) and "
-                f"cause_records ({cause_by_id[sid]['status']!r}) for {sid}"
-            )
+        c_rec = cause_by_id[sid]
+        for field in ("run_id", "status", "pair_key", "category", "visual_input", "set_id"):
+            if c_rec[field] != rec[field]:
+                raise HallusionSchemaError(
+                    f"{field} mismatch between baseline_records ({rec[field]!r}) and "
+                    f"cause_records ({c_rec[field]!r}) for {sid}"
+                )
+        if rec["status"] == "completed":
+            expected_parsed = parse_yes_no(rec["raw_response"])
+            if c_rec["parsed_pred"] != expected_parsed:
+                raise HallusionSchemaError(
+                    f"parsed_pred mismatch between baseline raw_response ({expected_parsed!r}) "
+                    f"and cause_records ({c_rec['parsed_pred']!r}) for {sid}"
+                )
 
     det_by_id: dict[str, dict[str, Any]] = {}
     if detector_records is not None:
         validated_det = [validate_contract_e_record(r) for r in detector_records]
         if detector_mode is not None:
             validated_det = [r for r in validated_det if r["detector_mode"] == detector_mode]
+        seen_modes: set[str] = set()
         for rec in validated_det:
             sid = rec["sample_id"]
+            seen_modes.add(rec["detector_mode"])
             if sid in det_by_id:
                 raise HallusionSchemaError(
                     f"Duplicate sample_id {sid!r} in detector_records; pass detector_mode to select one mode"
                 )
             det_by_id[sid] = rec
+        if len(seen_modes) > 1:
+            raise HallusionSchemaError(
+                f"Mixed detector_mode values {sorted(seen_modes)} in detector_records; pass detector_mode to select one mode"
+            )
         if set(det_by_id) != set(inf_by_id):
             raise HallusionSchemaError(
                 f"sample_id mismatch between baseline_records and detector_records: "
@@ -141,10 +156,16 @@ def export_hallusion_run_bundle(
         cause = cause_by_id[sid]
         det = det_by_id.get(sid)
 
-        if reference_map is not None and sid in reference_map:
-            ref_val = str(reference_map[sid]).strip()
+        expected_ref = _gt_to_reference(cause["gt_answer"])
+        raw_ref = reference_map.get(sid) if reference_map is not None else None
+        if raw_ref is not None and not isinstance(raw_ref, bool) and str(raw_ref).strip():
+            ref_val = str(raw_ref).strip()
+            if ref_val in {"0", "1"} and ref_val != expected_ref:
+                raise HallusionSchemaError(
+                    f"reference_map[{sid!r}]={ref_val!r} contradicts cause gt_answer={cause['gt_answer']!r}"
+                )
         else:
-            ref_val = _gt_to_reference(cause["gt_answer"])
+            ref_val = expected_ref
 
         metadata: dict[str, Any] = {
             "group_id": cause["group_id"],

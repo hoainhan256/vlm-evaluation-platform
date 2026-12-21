@@ -14,7 +14,7 @@ from worker.datasets.hallusionbench import (
     derive_structural_difficulty,
     is_kuroshio_conflict,
 )
-from .decision_tree import classify_contract_a
+from .decision_tree import classify_contract_a, parse_yes_no
 from .schemas import (
     get_model_spec,
     validate_contract_a_record,
@@ -360,12 +360,12 @@ def build_fixture_contract_e(
             by_pair.setdefault(rec["pair_key"], []).append(rec)
     d1_flags: dict[str, int] = {}
     for pair_items in by_pair.values():
-        resps = {
-            (r["raw_response"] or "").strip().lower()
+        valid_resps = [
+            parsed
             for r in pair_items
-            if (r["raw_response"] or "").strip().lower() in {"yes", "no"}
-        }
-        invariant = 1 if (len(pair_items) >= 2 and len(resps) == 1) else 0
+            if (parsed := parse_yes_no(r["raw_response"])) is not None
+        ]
+        invariant = 1 if (len(valid_resps) >= 2 and len(set(valid_resps)) == 1) else 0
         for r in pair_items:
             d1_flags[r["sample_id"]] = invariant
 
@@ -375,8 +375,7 @@ def build_fixture_contract_e(
         sid = rec["sample_id"]
         split = splits.sample_to_split[sid]
         is_tech = rec["status"] != "completed"
-        raw_lower = (rec["raw_response"] or "").strip().lower()
-        is_fmt = (not is_tech) and (raw_lower not in {"yes", "no"})
+        is_fmt = (not is_tech) and (parse_yes_no(rec["raw_response"]) is None)
 
         if is_tech or is_fmt:
             cause = "technical_error" if is_tech else "format_violation"

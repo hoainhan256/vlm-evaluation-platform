@@ -1163,5 +1163,178 @@ class HallusionReviewFixRegressionTests(unittest.TestCase):
             validate_contract_c_record(corrupt_c)
 
 
+class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
+    def test_bundle_export_rejects_mismatched_run_id_parsed_pred_reference_and_mixed_detector_modes(self) -> None:
+        from worker.hallusion.bundle_export import export_hallusion_run_bundle
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_c,
+            build_fixture_contract_d,
+            build_fixture_contract_e,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.schemas import HallusionSchemaError
+
+        rec_a = build_fixture_contract_a()
+        rec_c, _ = build_fixture_contract_c()
+        rec_d = build_fixture_contract_d()
+        gt = build_fixture_ground_truth_map()
+
+        # Critical #1a: Baseline Contract A + VCD Contract C (different run_id & responses) must fail
+        vcd_c, _ = classify_contract_a(rec_d, gt)
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(rec_a, vcd_c)
+
+        # Critical #1b: Mixed run_id within baseline_records must fail
+        mixed_run_a = build_fixture_contract_a()
+        mixed_run_a[1]["run_id"] = "other-run"
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(mixed_run_a, rec_c)
+
+        # Critical #1c: Disjoint single_sample + paired_audit in detector_records without detector_mode must fail
+        det_single = build_fixture_contract_e(detector_mode="single_sample")
+        det_paired = build_fixture_contract_e(detector_mode="paired_audit")
+        mixed_det = det_single[:12] + det_paired[12:]
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(rec_a, rec_c, detector_records=mixed_det)
+
+        # Important #2: reference_map with None falls back cleanly; contradicting value raises
+        sid0 = rec_a[0]["sample_id"]
+        bundle_none_ref = export_hallusion_run_bundle(rec_a, rec_c, reference_map={sid0: None})
+        self.assertIn(bundle_none_ref["samples"][0]["reference"], {"0", "1"})
+        contradicting = "0" if bundle_none_ref["samples"][0]["reference"] == "1" else "1"
+        with self.assertRaises(HallusionSchemaError):
+            export_hallusion_run_bundle(rec_a, rec_c, reference_map={sid0: contradicting})
+
+    def test_schema_tuple_anti_leakage_and_contract_b_c_e_invariants(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_b,
+            build_fixture_contract_c,
+            build_fixture_contract_e,
+        )
+        from worker.hallusion.schemas import (
+            HallusionSchemaError,
+            validate_contract_a_record,
+            validate_contract_b_record,
+            validate_contract_c_record,
+            validate_contract_e_record,
+        )
+
+        # Important #3: Tuple-wrapped GT dict must be rejected
+        rec_a = build_fixture_contract_a()[0]
+        rec_a["extra"] = ({"gt_answer": "1"},)
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_a_record(rec_a)
+
+        # Important #4a: Failed Contract B with malformed non-null gray payload must be rejected
+        rec_b = build_fixture_contract_b()[0]
+        rec_b["status"] = "failed"
+        rec_b["error"] = "timeout"
+        rec_b["gray"] = {"p_yes": float("nan"), "p_no": 0.5, "margin": 0.0}
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_b_record(rec_b)
+
+        # Important #4b: Contract C internal contradictions rejected
+        rec_c_list, _ = build_fixture_contract_c()
+        correct_c = next(r for r in rec_c_list if r["cause"] == "Correct")
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_c_record(dict(correct_c, cause="LH", is_hallucination=True, is_lh_strict=True, is_lh_inclusive=True))
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_c_record(dict(correct_c, pair_cause="Correct", pair_all_correct=False))
+
+        # Important #4c: Contract E tech/format and non-excluded invariants
+        rec_e_list = build_fixture_contract_e()
+        tech_e = next(r for r in rec_e_list if r["is_technical_error"])
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_e_record(dict(tech_e, p_language_hallucination=0.5))
+        normal_e = next(r for r in rec_e_list if not r["is_technical_error"] and not r["is_format_violation"])
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_e_record(dict(normal_e, p_hallucination=None, risk_band="high"))
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_e_record(dict(normal_e, predicted_cause="technical_error"))
+
+    def test_decision_tree_mixed_pair_categories_contract_d_support_and_evaluator_error_type(self) -> None:
+        from worker.evaluators.hallusionbench import EvaluationError, score_hallusionbench_diagnostic
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_contract_e,
+            build_fixture_ground_truth_map,
+        )
+
+        # Important #5: Mixed VD/VS in same pair_key raises ValueError
+        rec_a = build_fixture_contract_a()
+        mixed = [dict(rec_a[0]), dict(rec_a[12])]  # VS and VD
+        mixed[1]["pair_key"] = mixed[0]["pair_key"]
+        gt = build_fixture_ground_truth_map()
+        with self.assertRaisesRegex(ValueError, "Mixed categories"):
+            classify_contract_a(mixed, gt)
+
+        # Important #6: classify_contract_a accepts Contract D with default strict validation
+        rec_d = build_fixture_contract_d()
+        causes_d, _ = classify_contract_a(rec_d, gt)
+        self.assertEqual(len(causes_d), 24)
+
+        # Important #7: score_hallusionbench_diagnostic wraps Contract C validation errors as EvaluationError
+        bad_lenient_rows = [{
+            "sample_id": "s1", "question": "Q?", "category": "VD", "subcategory": "ocr",
+            "set_id": "1", "visual_input": 1, "inference_status": "FAILED",
+            "gt_answer": None, "figure_key": None,
+        }]
+        with self.assertRaises(EvaluationError):
+            score_hallusionbench_diagnostic(bad_lenient_rows)
+
+        # Minor #14: VD-chart-1 v=2 in paired_audit must NOT get d1_invariant_flag=1 when v=1 is format_violation
+        paired_e = {r["sample_id"]: r for r in build_fixture_contract_e(detector_mode="paired_audit")}
+        self.assertEqual(paired_e["hb-VD-chart-1-1-0-v2"]["signals"]["d1_invariant_flag"], 0)
+
+    def test_splits_tampered_json_and_vcd_report_metadata_splits_and_pair_error_bucket(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.splits import build_group_splits, load_splits_json, save_splits_json
+        from worker.hallusion.vcd_report import build_vcd_comparison_report, format_vcd_report_markdown
+
+        # Important #8: Tampered splits JSON rejected with ValueError
+        rec_a = build_fixture_contract_a()
+        splits = build_group_splits(rec_a, dev_ratio=0.30, seed=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "tampered.json"
+            save_splits_json(splits, p)
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            # Corrupt group_to_split to disagree with dev_group_ids
+            raw["group_to_split"][raw["dev_group_ids"][0]] = "test"
+            p.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_splits_json(p)
+
+            # Invalid sample_to_split value
+            raw2 = splits.to_dict()
+            raw2["sample_to_split"][rec_a[0]["sample_id"]] = "train"
+            p.write_text(json.dumps(raw2), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_splits_json(p)
+
+        # Important #9: by_split present, metadata parity enforced, format_violation pair in incomplete_or_error
+        rec_d = build_fixture_contract_d()
+        gt = build_fixture_ground_truth_map()
+        report = build_vcd_comparison_report(rec_a, rec_d, gt, split_assignment=splits)
+        self.assertIn("by_split", report)
+        self.assertEqual(set(report["by_split"].keys()), {"dev", "test"})
+        self.assertIn("Split:", format_vcd_report_markdown(report))
+        # VD-figure-1 (tech err), VD-chart-1 (format err), VD-video-1 (incomplete), VD-video-2 (incomplete) = 4
+        self.assertEqual(report["transitions"]["pair"]["incomplete_or_error"], 4)
+
+        bad_meta = build_fixture_contract_d()
+        bad_meta[0]["data_quality_flag"] = "source_label_conflict"
+        with self.assertRaisesRegex(ValueError, "data_quality_flag"):
+            build_vcd_comparison_report(rec_a, bad_meta, gt)
+
+
 if __name__ == "__main__":
     unittest.main()

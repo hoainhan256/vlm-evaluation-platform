@@ -192,7 +192,7 @@ def _assert_no_forbidden_keys(obj: Any, ctx: str) -> None:
                     f"Forbidden ground-truth key {key!r} detected in {ctx}"
                 )
             _assert_no_forbidden_keys(value, f"{ctx}.{key}")
-    elif isinstance(obj, list):
+    elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes, bytearray)):
         for idx, item in enumerate(obj):
             _assert_no_forbidden_keys(item, f"{ctx}[{idx}]")
 
@@ -410,6 +410,19 @@ def validate_contract_b_record(record: Mapping[str, Any]) -> dict[str, Any]:
             _require_nonempty_str(swap["swap_source_group_id"], f"{ctx}.swap.swap_source_group_id")
     else:
         _require_nonempty_str(data["error"], f"{ctx}.error")
+        if data["gray"] is not None:
+            _validate_yes_no_probs(data["gray"], require_raw_and_logits=False, ctx=f"{ctx}.gray")
+        if data["swap"] is not None:
+            swap = _validate_yes_no_probs(data["swap"], require_raw_and_logits=False, ctx=f"{ctx}.swap")
+            src_sid = _require_nonempty_str(
+                swap.get("swap_source_sample_id"), f"{ctx}.swap.swap_source_sample_id"
+            )
+            if src_sid == sample_id:
+                raise HallusionSchemaError(
+                    f"{ctx}.swap.swap_source_sample_id must differ from sample_id ({sample_id})"
+                )
+            _require_nonempty_str(swap.get("swap_source_set_id"), f"{ctx}.swap.swap_source_set_id")
+            _require_int(swap.get("swap_seed"), f"{ctx}.swap.swap_seed")
     return deepcopy(data)
 
 
@@ -482,6 +495,30 @@ def validate_contract_c_record(record: Mapping[str, Any]) -> dict[str, Any]:
         raise HallusionSchemaError(f"{ctx} technical_error flag must match cause/eval_all_cause=='technical_error'")
     if (cause == "format_violation") != is_fmt or (eval_all_cause == "format_violation") != is_fmt:
         raise HallusionSchemaError(f"{ctx} format_violation flag must match cause/eval_all_cause=='format_violation'")
+    if is_tech:
+        if data["parsed_pred"] is not None or data["is_correct"] is not None:
+            raise HallusionSchemaError(f"{ctx} technical_error must have parsed_pred=None and is_correct=None")
+    elif is_fmt:
+        if data["parsed_pred"] is not None or data["is_correct"] is not False:
+            raise HallusionSchemaError(f"{ctx} format_violation must have parsed_pred=None and is_correct=False")
+    else:
+        if data["parsed_pred"] not in {"yes", "no"}:
+            raise HallusionSchemaError(f"{ctx} valid completed record must have parsed_pred in {{'yes', 'no'}}")
+        expected_correct = data["parsed_pred"] == data["gt_answer"]
+        if data["is_correct"] is not expected_correct:
+            raise HallusionSchemaError(
+                f"{ctx}.is_correct ({data['is_correct']}) does not match parsed_pred==gt_answer ({expected_correct})"
+            )
+        if (cause == "Correct") != expected_correct or (eval_all_cause == "Correct") != expected_correct:
+            raise HallusionSchemaError(
+                f"{ctx} cause/eval_all_cause=='Correct' must match is_correct={expected_correct}"
+            )
+    if data["pair_cause"] == "Correct" and data["pair_all_correct"] is not True:
+        raise HallusionSchemaError(f"{ctx} pair_cause=='Correct' requires pair_all_correct=True")
+    if data["pair_cause"] == "incomplete" and data["pair_all_correct"] is not None:
+        raise HallusionSchemaError(f"{ctx} pair_cause=='incomplete' requires pair_all_correct=None")
+    if data["pair_cause"] in {"LH", "VI", "Mix"} and data["pair_all_correct"] is not False:
+        raise HallusionSchemaError(f"{ctx} pair_cause={data['pair_cause']!r} requires pair_all_correct=False")
     if is_hall != (cause in {"LH", "VI", "Mix"}):
         raise HallusionSchemaError(f"{ctx}.is_hallucination inconsistent with cause={cause!r}")
     if is_lh_strict != (cause == "LH"):
@@ -557,13 +594,27 @@ def validate_contract_e_record(record: Mapping[str, Any]) -> dict[str, Any]:
         raise HallusionSchemaError(f"{ctx}.verdict invalid: {data['verdict']!r}")
 
     if is_tech or is_fmt:
+        expected_pred_cause = "technical_error" if is_tech else "format_violation"
         if data["risk_band"] != "excluded":
             raise HallusionSchemaError(
                 f"{ctx}.risk_band must be 'excluded' for technical_error/format_violation"
             )
-        if p_hall is not None:
+        if p_hall is not None or p_lh is not None:
             raise HallusionSchemaError(
-                f"{ctx}.p_hallucination must be null for technical_error/format_violation"
+                f"{ctx}.p_hallucination and p_language_hallucination must be null for technical_error/format_violation"
+            )
+        if data["predicted_cause"] != expected_pred_cause:
+            raise HallusionSchemaError(
+                f"{ctx}.predicted_cause must be {expected_pred_cause!r} when flag is set"
+            )
+    else:
+        if data["predicted_cause"] in {"technical_error", "format_violation"}:
+            raise HallusionSchemaError(
+                f"{ctx}.predicted_cause cannot be {data['predicted_cause']!r} when error flags are False"
+            )
+        if data["risk_band"] != "excluded" and p_hall is None:
+            raise HallusionSchemaError(
+                f"{ctx}.p_hallucination cannot be null when risk_band={data['risk_band']!r}"
             )
 
     _require_mapping(data["signals"], f"{ctx}.signals")

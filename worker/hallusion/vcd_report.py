@@ -95,12 +95,18 @@ def build_vcd_comparison_report(
     model_id = base_list[0]["model_id"]
     model_revision = base_list[0]["model_revision"]
     dataset_revision = base_list[0]["dataset_revision"]
+    baseline_run_id = base_list[0]["run_id"]
+    vcd_run_id = vcd_list[0]["run_id"]
     for rec in base_list:
+        if rec["run_id"] != baseline_run_id:
+            raise ValueError("baseline_records contain inconsistent run_id")
         if rec["model_id"] != model_id or rec["model_revision"] != model_revision:
             raise ValueError("baseline_records contain inconsistent model_id or model_revision")
         if rec["dataset_revision"] != dataset_revision:
             raise ValueError("baseline_records contain inconsistent dataset_revision")
     for rec in vcd_list:
+        if rec["run_id"] != vcd_run_id:
+            raise ValueError("vcd_records contain inconsistent run_id")
         if rec["model_id"] != model_id or rec["model_revision"] != model_revision:
             raise ValueError(
                 f"model_id/model_revision mismatch between baseline ({model_id}@{model_revision}) "
@@ -133,12 +139,11 @@ def build_vcd_comparison_report(
                 f"Inconsistent vcd_config hyperparameters across VCD records at {sid}: "
                 f"{actual_hyper} != {expected_hyper}"
             )
-        if b_rec["pair_key"] != v_rec["pair_key"]:
-            raise ValueError(
-                f"pair_key mismatch between baseline ({b_rec['pair_key']!r}) and VCD ({v_rec['pair_key']!r}) for {sid}"
-            )
-        if b_rec["visual_input"] != v_rec["visual_input"]:
-            raise ValueError(f"visual_input mismatch for sample_id {sid}")
+        for field in ("pair_key", "visual_input", "category", "subcategory", "difficulty", "figure_key", "set_id", "data_quality_flag"):
+            if b_rec[field] != v_rec[field]:
+                raise ValueError(
+                    f"{field} mismatch between baseline ({b_rec[field]!r}) and VCD ({v_rec[field]!r}) for {sid}"
+                )
         if b_rec["visual_input"] == 0:
             if cfg["applied"]:
                 raise ValueError(f"VCD must not be applied to v=0 sample {sid}")
@@ -174,17 +179,18 @@ def build_vcd_comparison_report(
         else:
             q_trans["both_wrong"] += 1
 
-    base_pairs: dict[str, bool | None] = {}
-    vcd_pairs: dict[str, bool | None] = {}
+    base_pairs: dict[str, tuple[str, bool | None]] = {}
+    vcd_pairs: dict[str, tuple[str, bool | None]] = {}
     for c in base_causes:
-        base_pairs.setdefault(c["pair_key"], c["pair_all_correct"])
+        base_pairs.setdefault(c["pair_key"], (c["pair_cause"], c["pair_all_correct"]))
     for c in vcd_causes:
-        vcd_pairs.setdefault(c["pair_key"], c["pair_all_correct"])
+        vcd_pairs.setdefault(c["pair_key"], (c["pair_cause"], c["pair_all_correct"]))
 
     p_trans = {"fixed_by_vcd": 0, "broken_by_vcd": 0, "both_correct": 0, "both_wrong": 0, "incomplete_or_error": 0}
     for pk in base_pairs:
-        bp, vp = base_pairs[pk], vcd_pairs[pk]
-        if bp is None or vp is None:
+        b_cause, bp = base_pairs[pk]
+        v_cause, vp = vcd_pairs[pk]
+        if b_cause in {"incomplete", "error"} or v_cause in {"incomplete", "error"} or bp is None or vp is None:
             p_trans["incomplete_or_error"] += 1
         elif bp and vp:
             p_trans["both_correct"] += 1
@@ -252,6 +258,7 @@ def build_vcd_comparison_report(
         "by_subcategory": _slice_compare(base_summary["by_subcategory"], vcd_summary["by_subcategory"]),
         "by_visual_input": _slice_compare(base_summary["by_visual_input"], vcd_summary["by_visual_input"]),
         "by_difficulty": _slice_compare(base_summary["by_difficulty"], vcd_summary["by_difficulty"]),
+        "by_split": _slice_compare(base_summary["by_split"], vcd_summary["by_split"]),
     }
 
 
@@ -318,7 +325,10 @@ def format_vcd_report_markdown(report: Mapping[str, Any]) -> str:
         "| Group | Baseline qAcc | VCD qAcc | Delta qAcc | Baseline aAcc | VCD aAcc |",
         "|---|---:|---:|---:|---:|---:|",
     ])
-    for section_name, section in (("Category", report["by_category"]), ("Subcategory", report["by_subcategory"])):
+    sections = [("Category", report["by_category"]), ("Subcategory", report["by_subcategory"])]
+    if report.get("by_split"):
+        sections.append(("Split", report["by_split"]))
+    for section_name, section in sections:
         for key, item in sorted(section.items()):
             lines.append(
                 f"| {section_name}: `{key}` | {pct(item['baseline']['qAcc'])} | {pct(item['vcd']['qAcc'])} | "

@@ -18,6 +18,7 @@ from .schemas import (
     read_jsonl,
     validate_contract_a_record,
     validate_contract_c_record,
+    validate_contract_d_record,
     write_jsonl,
 )
 from .splits import SplitAssignment, canonical_group_id, load_splits_json
@@ -46,10 +47,13 @@ def _normalize_gt(val: Any, sample_id: str) -> str:
     if hasattr(val, "reference"):
         val = getattr(val, "reference")
     elif isinstance(val, Mapping):
+        matched: Any = None
         for key in ("gt_answer", "reference", "reference_answer", "ground_truth", "label"):
-            if key in val and val[key] is not None:
-                val = val[key]
+            candidate = val.get(key)
+            if candidate is not None and not isinstance(candidate, bool) and str(candidate).strip():
+                matched = candidate
                 break
+        val = matched
     if val is None or isinstance(val, bool):
         raise ValueError(f"Missing ground-truth answer for sample {sample_id}")
     text = str(val).strip().lower()
@@ -85,18 +89,24 @@ def _eval_all_cause(category: str, visual_input: int | None, figure_id: str | No
     return "Mix"
 
 
+def _control_sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
+    fig = item["figure_id"]
+    rank = 0 if fig == "0" else (1 if fig is not None else 2)
+    return (rank, fig or "", item["sample_id"])
+
+
 def _select_control(pair_items: Sequence[dict[str, Any]], category: str) -> dict[str, Any] | None:
     if category == "VS":
         v0 = [item for item in pair_items if item["visual_input"] == 0]
         if not v0:
             return None
-        v0.sort(key=lambda x: ("" if x["figure_id"] == "0" else "1", x["figure_id"] or "", x["sample_id"]))
+        v0.sort(key=_control_sort_key)
         return v0[0]
     # VD: control is visual_input == 1, prioritizing figure_id == "0", then lexicographically smallest figure_id
     v1 = [item for item in pair_items if item["visual_input"] == 1]
     if not v1:
         return None
-    v1.sort(key=lambda x: (0 if x["figure_id"] == "0" else 1, x["figure_id"] or "", x["sample_id"]))
+    v1.sort(key=_control_sort_key)
     return v1[0]
 
 
@@ -212,7 +222,10 @@ def _classify_prepared(
 
     # First pass: classify each sample via Figure 3 decision tree
     for pair_key, pair_items in by_pair.items():
-        cat = pair_items[0]["category"]
+        cats = {item["category"] for item in pair_items}
+        if len(cats) != 1:
+            raise ValueError(f"Mixed categories {sorted(cats)} in pair_key {pair_key!r}")
+        cat = next(iter(cats))
         control = _select_control(pair_items, cat)
         control_valid = (
             control is not None
@@ -354,7 +367,14 @@ def classify_contract_a(
     seen: set[str] = set()
     prepared: list[dict[str, Any]] = []
     for raw in baseline_records:
-        rec = validate_contract_a_record(raw) if strict_contract_a else dict(raw)
+        if strict_contract_a:
+            rec = (
+                validate_contract_d_record(raw)
+                if raw.get("mode") == "vcd"
+                else validate_contract_a_record(raw)
+            )
+        else:
+            rec = dict(raw)
         sid = str(rec["sample_id"])
         if sid in seen:
             raise HallusionSchemaError(f"Duplicate sample_id in decision_tree input: {sid}")
@@ -501,7 +521,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--summary-out", type=Path, default=None, help="Optional summary JSON output")
     args = parser.parse_args(argv)
 
-    records = read_jsonl(args.baseline, validator=validate_contract_a_record)
+    records = read_jsonl(
+        args.baseline,
+        validator=lambda r: validate_contract_d_record(r) if r.get("mode") == "vcd" else validate_contract_a_record(r),
+    )
     eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
     splits = load_splits_json(args.splits) if args.splits is not None else None
     cause_records, summary = classify_contract_a(records, eval_map, split_assignment=splits)
