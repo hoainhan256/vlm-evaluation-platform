@@ -448,5 +448,93 @@ class HallusionSchemaTests(unittest.TestCase):
             })
 
 
+class HallusionSplitsTests(unittest.TestCase):
+    def _sample_rows(self) -> list[dict]:
+        rows = []
+        # Cross-subcategory set_id="0" collision + multi-group strata + n=1 stratum
+        spec = [
+            ("VD", "illusion", "0", 2),
+            ("VD", "illusion", "1", 2),
+            ("VD", "illusion", "2", 2),
+            ("VS", "chart", "0", 2),  # n=1 stratum sharing set_id="0" with VD-illusion-0
+            ("VS", "ocr", "0", 3),
+            ("VS", "ocr", "1", 3),
+            ("VS", "ocr", "2", 3),
+        ]
+        for cat, sub, set_id, count in spec:
+            for idx in range(count):
+                rows.append({
+                    "sample_id": f"hb-{cat}-{sub}-{set_id}-{idx}-0-v{idx if cat == 'VS' else idx + 1}",
+                    "category": cat,
+                    "subcategory": sub,
+                    "set_id": set_id,
+                    "figure_id": str(idx),
+                    "question_id": "0",
+                    "visual_input": idx if cat == "VS" else idx + 1,
+                    "question": f"Q {cat} {sub} {set_id} {idx}?",
+                    "gt_answer": "1",
+                    "filename": None if (cat == "VS" and idx == 0) else f"{cat}/{sub}/{set_id}_{idx}.png",
+                })
+        return rows
+
+    def test_stratified_group_split_prevents_collision_and_handles_single_group_stratum(self) -> None:
+        from worker.hallusion.splits import (
+            build_group_splits,
+            canonical_group_id,
+            verify_no_group_leakage,
+        )
+
+        rows = self._sample_rows()
+        self.assertEqual(canonical_group_id(rows[0]), "VD-illusion-0")
+        self.assertEqual(canonical_group_id(rows[6]), "VS-chart-0")
+
+        split = build_group_splits(rows, dev_ratio=0.30, seed=42)
+        self.assertTrue(set(split.dev_group_ids).isdisjoint(split.test_group_ids))
+        # Single-group stratum VS-chart goes to test
+        self.assertEqual(split.group_to_split["VS-chart-0"], "test")
+        # Multi-group strata (n=3) get 1 dev, 2 test
+        self.assertEqual(split.strata_summary["VD/illusion"], {"total_groups": 3, "dev_groups": 1, "test_groups": 2})
+        self.assertEqual(split.strata_summary["VS/ocr"], {"total_groups": 3, "dev_groups": 1, "test_groups": 2})
+
+        # Every sample in the same group_id gets the same split
+        for row in rows:
+            gid = canonical_group_id(row)
+            self.assertEqual(split.sample_to_split[row["sample_id"]], split.group_to_split[gid])
+
+        # Order invariance
+        reversed_split = build_group_splits(list(reversed(rows)), dev_ratio=0.30, seed=42)
+        self.assertEqual(split.group_to_split, reversed_split.group_to_split)
+        self.assertEqual(split.sample_to_split, reversed_split.sample_to_split)
+
+        # Leakage check passes on clean split and fails on overlap
+        dev_rows = [r for r in rows if split.sample_to_split[r["sample_id"]] == "dev"]
+        test_rows = [r for r in rows if split.sample_to_split[r["sample_id"]] == "test"]
+        stats = verify_no_group_leakage(dev_rows, test_rows)
+        self.assertEqual(stats["overlap_groups"], 0)
+        with self.assertRaises(ValueError):
+            verify_no_group_leakage(dev_rows, test_rows + [dev_rows[0]])
+
+    def test_splits_json_roundtrip_and_cli(self) -> None:
+        from worker.hallusion.splits import build_group_splits, load_splits_json, main, save_splits_json
+
+        rows = self._sample_rows()
+        split = build_group_splits(rows, dev_ratio=0.30, seed=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "splits_v1.json"
+            save_splits_json(split, out)
+            reloaded = load_splits_json(out)
+            self.assertEqual(reloaded.group_to_split, split.group_to_split)
+            self.assertEqual(reloaded.sample_to_split, split.sample_to_split)
+            self.assertEqual(reloaded.dev_group_ids, split.dev_group_ids)
+            self.assertEqual(reloaded.test_group_ids, split.test_group_ids)
+
+            ds_path = Path(tmp) / "hb.json"
+            cli_out = Path(tmp) / "cli_splits.json"
+            ds_path.write_text(json.dumps(rows), encoding="utf-8")
+            main(["--dataset", str(ds_path), "--output", str(cli_out), "--dev-ratio", "0.30", "--seed", "42"])
+            cli_reloaded = load_splits_json(cli_out)
+            self.assertEqual(cli_reloaded.group_to_split, split.group_to_split)
+
+
 if __name__ == "__main__":
     unittest.main()

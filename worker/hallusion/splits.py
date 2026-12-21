@@ -1,0 +1,286 @@
+"""Deterministic, leak-free Dev/Test splitting by canonical topic group_id for HallusionBench."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import tempfile
+from typing import Any
+
+from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter
+
+SPLITS_SCHEMA_VERSION = "1.0"
+
+
+@dataclass(frozen=True, slots=True)
+class SplitAssignment:
+    """Locked Dev/Test assignment at both topic-group (group_id) and sample_id levels."""
+
+    schema_version: str
+    seed: int
+    dev_ratio: float
+    group_to_split: dict[str, str]
+    sample_to_split: dict[str, str]
+    dev_group_ids: tuple[str, ...]
+    test_group_ids: tuple[str, ...]
+    strata_summary: dict[str, dict[str, int]]
+
+    def split_for_sample(self, sample_id: str) -> str | None:
+        return self.sample_to_split.get(sample_id)
+
+    def split_for_group(self, group_id: str) -> str | None:
+        return self.group_to_split.get(group_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "seed": self.seed,
+            "dev_ratio": self.dev_ratio,
+            "dev_group_ids": list(self.dev_group_ids),
+            "test_group_ids": list(self.test_group_ids),
+            "group_to_split": dict(sorted(self.group_to_split.items())),
+            "sample_to_split": dict(sorted(self.sample_to_split.items())),
+            "strata_summary": {k: dict(v) for k, v in sorted(self.strata_summary.items())},
+        }
+
+
+def _extract_fields(item: Any) -> tuple[str, str, str, str, str | None]:
+    if isinstance(item, Mapping):
+        meta = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
+        sample_id = str(item.get("sample_id") or "").strip()
+        category = str(item.get("category") or meta.get("category") or "").strip().upper()
+        raw_sub = item.get("subcategory")
+        if raw_sub is None:
+            raw_sub = meta.get("subcategory")
+        subcategory = str(raw_sub).strip() if raw_sub is not None and not isinstance(raw_sub, bool) else ""
+        raw_set = item.get("set_id")
+        if raw_set is None:
+            raw_set = meta.get("set_id")
+        set_id = str(raw_set).strip() if raw_set is not None and not isinstance(raw_set, bool) else ""
+        raw_gid = item.get("group_id")
+        if raw_gid is None:
+            raw_gid = meta.get("group_id")
+        group_id = str(raw_gid).strip() if raw_gid is not None and not isinstance(raw_gid, bool) and str(raw_gid).strip() else None
+        return sample_id, category, subcategory, set_id, group_id
+
+    # DatasetSample-like object
+    sample_id = str(getattr(item, "sample_id", "")).strip()
+    meta = getattr(item, "metadata", {}) or {}
+    category = str(meta.get("category") or "").strip().upper()
+    raw_sub = meta.get("subcategory")
+    subcategory = str(raw_sub).strip() if raw_sub is not None and not isinstance(raw_sub, bool) else ""
+    raw_set = meta.get("set_id")
+    set_id = str(raw_set).strip() if raw_set is not None and not isinstance(raw_set, bool) else ""
+    raw_gid = meta.get("group_id")
+    group_id = str(raw_gid).strip() if raw_gid is not None and not isinstance(raw_gid, bool) and str(raw_gid).strip() else None
+    return sample_id, category, subcategory, set_id, group_id
+
+
+def canonical_group_id(row: Any) -> str:
+    """Derive canonical topic-group identifier preventing set_id collisions across subcategories."""
+    _, category, subcategory, set_id, explicit_gid = _extract_fields(row)
+    if explicit_gid:
+        return explicit_gid
+    if not category or not set_id:
+        raise ValueError("Cannot derive canonical group_id without category and set_id")
+    return f"{category}-{subcategory}-{set_id}" if subcategory else f"{category}-{set_id}"
+
+
+def build_group_splits(
+    samples: Sequence[Any],
+    *,
+    dev_ratio: float = 0.30,
+    seed: int = 42,
+) -> SplitAssignment:
+    """Create a deterministic Dev/Test split stratified by (category, subcategory) over whole group_ids."""
+    if isinstance(dev_ratio, bool) or not isinstance(dev_ratio, (int, float)) or not (0.0 < float(dev_ratio) < 1.0):
+        raise ValueError(f"dev_ratio must be strictly between 0 and 1, got {dev_ratio!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    if not samples:
+        raise ValueError("Cannot build splits from an empty sample list")
+
+    seen_samples: set[str] = set()
+    sample_to_group: dict[str, str] = {}
+    group_to_stratum: dict[str, tuple[str, str]] = {}
+
+    for idx, item in enumerate(samples):
+        sample_id, category, subcategory, set_id, _ = _extract_fields(item)
+        if not sample_id:
+            raise ValueError(f"Sample at index {idx} has no sample_id")
+        if sample_id in seen_samples:
+            raise ValueError(f"Duplicate sample_id in split input: {sample_id}")
+        if not category:
+            raise ValueError(f"Sample {sample_id} is missing category")
+        seen_samples.add(sample_id)
+
+        gid = canonical_group_id(item)
+        stratum = (category, subcategory)
+        prev_stratum = group_to_stratum.get(gid)
+        if prev_stratum is not None and prev_stratum != stratum:
+            raise ValueError(
+                f"group_id {gid!r} spans multiple strata: {prev_stratum} vs {stratum}"
+            )
+        group_to_stratum[gid] = stratum
+        sample_to_group[sample_id] = gid
+
+    stratum_groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for gid, stratum in group_to_stratum.items():
+        stratum_groups[stratum].append(gid)
+
+    group_to_split: dict[str, str] = {}
+    strata_summary: dict[str, dict[str, int]] = {}
+    dev_groups: list[str] = []
+    test_groups: list[str] = []
+
+    for stratum in sorted(stratum_groups):
+        cat, sub = stratum
+        stratum_key = f"{cat}/{sub}" if sub else cat
+        groups = sorted(stratum_groups[stratum])
+        n = len(groups)
+        if n == 1:
+            n_dev = 0
+        else:
+            n_dev = max(1, min(n - 1, round(n * float(dev_ratio))))
+
+        stratum_seed = int.from_bytes(
+            hashlib.sha256(f"{seed}:{cat}:{sub}".encode("utf-8")).digest()[:8], "big"
+        )
+        rng = random.Random(stratum_seed)
+        shuffled = list(groups)
+        rng.shuffle(shuffled)
+
+        s_dev = shuffled[:n_dev]
+        s_test = shuffled[n_dev:]
+        for gid in s_dev:
+            group_to_split[gid] = "dev"
+            dev_groups.append(gid)
+        for gid in s_test:
+            group_to_split[gid] = "test"
+            test_groups.append(gid)
+        strata_summary[stratum_key] = {
+            "total_groups": n,
+            "dev_groups": len(s_dev),
+            "test_groups": len(s_test),
+        }
+
+    dev_sorted = tuple(sorted(dev_groups))
+    test_sorted = tuple(sorted(test_groups))
+    if not set(dev_sorted).isdisjoint(test_sorted):
+        raise AssertionError("Split leakage detected between dev and test groups")
+
+    sample_to_split = {sid: group_to_split[gid] for sid, gid in sorted(sample_to_group.items())}
+    return SplitAssignment(
+        schema_version=SPLITS_SCHEMA_VERSION,
+        seed=seed,
+        dev_ratio=float(dev_ratio),
+        group_to_split=dict(sorted(group_to_split.items())),
+        sample_to_split=sample_to_split,
+        dev_group_ids=dev_sorted,
+        test_group_ids=test_sorted,
+        strata_summary=strata_summary,
+    )
+
+
+def verify_no_group_leakage(
+    dev_records: Sequence[Any],
+    test_records: Sequence[Any],
+) -> dict[str, int]:
+    """Assert zero group_id and sample_id overlap between Dev and Test partitions."""
+    dev_groups = {canonical_group_id(r) for r in dev_records}
+    test_groups = {canonical_group_id(r) for r in test_records}
+    overlap_groups = sorted(dev_groups & test_groups)
+
+    dev_samples = {_extract_fields(r)[0] for r in dev_records}
+    test_samples = {_extract_fields(r)[0] for r in test_records}
+    overlap_samples = sorted(s for s in (dev_samples & test_samples) if s)
+
+    if overlap_groups or overlap_samples:
+        raise ValueError(
+            f"Split leakage detected: overlap_groups={overlap_groups}, overlap_samples={overlap_samples}"
+        )
+    return {
+        "dev_groups": len(dev_groups),
+        "test_groups": len(test_groups),
+        "overlap_groups": 0,
+        "dev_samples": len(dev_samples),
+        "test_samples": len(test_samples),
+        "overlap_samples": 0,
+    }
+
+
+def save_splits_json(assignment: SplitAssignment, path: Path) -> Path:
+    """Atomically write SplitAssignment to JSON."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_name = handle.name
+            json.dump(assignment.to_dict(), handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+        tmp_name = None
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+    return target
+
+
+def load_splits_json(path: Path) -> SplitAssignment:
+    """Load and verify a persisted SplitAssignment JSON file."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError("Splits JSON must be an object")
+    dev_ids = tuple(sorted(raw["dev_group_ids"]))
+    test_ids = tuple(sorted(raw["test_group_ids"]))
+    if not set(dev_ids).isdisjoint(test_ids):
+        raise ValueError("Persisted splits JSON contains overlapping dev/test groups")
+    return SplitAssignment(
+        schema_version=str(raw.get("schema_version", SPLITS_SCHEMA_VERSION)),
+        seed=int(raw["seed"]),
+        dev_ratio=float(raw["dev_ratio"]),
+        group_to_split=dict(raw["group_to_split"]),
+        sample_to_split=dict(raw["sample_to_split"]),
+        dev_group_ids=dev_ids,
+        test_group_ids=test_ids,
+        strata_summary={k: dict(v) for k, v in raw.get("strata_summary", {}).items()},
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path, required=True, help="Path to HallusionBench.json")
+    parser.add_argument("--output", type=Path, required=True, help="Output path for splits JSON")
+    parser.add_argument("--dev-ratio", type=float, default=0.30)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args(argv)
+
+    adapter = HallusionBenchDatasetAdapter()
+    loaded = adapter.load_dataset(args.dataset, require_images=False)
+    assignment = build_group_splits(loaded.samples, dev_ratio=args.dev_ratio, seed=args.seed)
+    save_splits_json(assignment, args.output)
+
+
+if __name__ == "__main__":
+    main()
