@@ -25,6 +25,114 @@ HALLUSIONBENCH_DESCRIPTOR = DatasetDescriptor(
     default_subpath="datasets/hallusionbench/HallusionBench.json",
 )
 
+KUROSHIO_CONFLICT_FLAG = "source_label_conflict"
+
+
+def is_kuroshio_conflict(
+    category: str,
+    subcategory: str,
+    set_id: str,
+    figure_id: str,
+    question_id: str,
+) -> bool:
+    """Identify the known source-label conflict sample (VS/map/set 10/figure 2/question 1)."""
+    return (
+        category.strip().upper() == "VS"
+        and subcategory.strip().lower() == "map"
+        and str(set_id).strip() == "10"
+        and str(figure_id).strip() == "2"
+        and str(question_id).strip() == "1"
+    )
+
+
+def derive_structural_difficulty(category: str, visual_input: int) -> str | None:
+    """Derive canonical HallusionBench structural difficulty when absent from source JSON."""
+    cat = category.strip().upper()
+    if cat == "VD":
+        if visual_input == 1:
+            return "easy"
+        if visual_input == 2:
+            return "hard"
+    elif cat == "VS":
+        if visual_input == 0:
+            return "easy"
+        if visual_input in {1, 2}:
+            return "hard"
+    return None
+
+
+def _resolve_hb_image_path(
+    relative_ref: str,
+    *,
+    root_dir: Path,
+    resolved_root: Path | None = None,
+    require_exists: bool = False,
+    _dir_cache: dict[Path, tuple[dict[tuple[str, str], list[Path]], dict[str, list[Path]]]] | None = None,
+) -> Path:
+    """Resolve image path with case-insensitive extension/name fallback for .png/.PNG files."""
+    base = Path(root_dir)
+    candidate = resolve_image_path(
+        relative_ref,
+        root_dir=base,
+        resolved_root=resolved_root,
+        require_exists=False,
+    )
+    root_real = resolved_root if resolved_root is not None else base.resolve()
+
+    if candidate.is_file():
+        if not candidate.resolve().is_relative_to(root_real):
+            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        return candidate
+
+    parent = candidate.parent
+    if _dir_cache is not None and parent in _dir_cache:
+        ext_map, name_map = _dir_cache[parent]
+        matches = ext_map.get((candidate.stem, candidate.suffix.lower())) or name_map.get(candidate.name.lower()) or []
+    elif parent.is_dir():
+        if not parent.resolve().is_relative_to(root_real):
+            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        if _dir_cache is not None:
+            ext_map: dict[tuple[str, str], list[Path]] = {}
+            name_map: dict[str, list[Path]] = {}
+            for entry in parent.iterdir():
+                if not entry.is_file():
+                    continue
+                ext_map.setdefault((entry.stem, entry.suffix.lower()), []).append(entry)
+                name_map.setdefault(entry.name.lower(), []).append(entry)
+            _dir_cache[parent] = (ext_map, name_map)
+            matches = ext_map.get((candidate.stem, candidate.suffix.lower())) or name_map.get(candidate.name.lower()) or []
+        else:
+            target_stem = candidate.stem
+            target_suffix_lower = candidate.suffix.lower()
+            target_name_lower = candidate.name.lower()
+            ext_matches: list[Path] = []
+            name_matches: list[Path] = []
+            for entry in parent.iterdir():
+                if entry.stem == target_stem and entry.suffix.lower() == target_suffix_lower:
+                    if entry.is_file():
+                        ext_matches.append(entry)
+                elif entry.name.lower() == target_name_lower:
+                    if entry.is_file():
+                        name_matches.append(entry)
+            matches = ext_matches if ext_matches else name_matches
+    else:
+        matches = []
+
+    if len(matches) == 1:
+        matched = matches[0]
+        if not matched.resolve().is_relative_to(root_real):
+            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        return matched
+    if len(matches) > 1:
+        raise DatasetValidationError(
+            f"Ambiguous case-insensitive image matches for {relative_ref!r}: "
+            f"{sorted(m.name for m in matches)}"
+        )
+
+    if require_exists:
+        raise DatasetValidationError(f"Required image file does not exist: {candidate}")
+    return candidate
+
 
 def _require_token(row: dict[str, Any], key: str, ctx: str) -> str:
     val = row.get(key)
@@ -172,15 +280,16 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
 
         has_visual = any(entry[3] > 0 for entry in selected)
         resolved_img_root: Path | None = None
-        if require_images and has_visual:
-            img_root = image_dir if image_dir is not None else artifact_root
-            if img_root is None:
-                raise DatasetValidationError(
-                    "require_images=True requires either artifact_root or image_dir for visual samples"
-                )
+        img_root = image_dir if image_dir is not None else artifact_root
+        if require_images and has_visual and img_root is None:
+            raise DatasetValidationError(
+                "require_images=True requires either artifact_root or image_dir for visual samples"
+            )
+        if img_root is not None:
             resolved_img_root = Path(img_root).resolve()
 
         samples: list[DatasetSample] = []
+        dir_cache: dict[Path, tuple[dict[tuple[str, str], list[Path]], dict[str, list[Path]]]] = {}
         for sid, category, subcategory, visual_input, set_id, figure_id, question_id, row in selected:
             question = row.get("question")
             if not isinstance(question, str) or not question.strip():
@@ -214,18 +323,20 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                 image_ref = f"datasets/hallusionbench/images/{rel_img}"
                 modality = "image_text"
                 if image_dir is not None:
-                    image_path = resolve_image_path(
+                    image_path = _resolve_hb_image_path(
                         rel_img,
                         root_dir=Path(image_dir),
                         resolved_root=resolved_img_root,
                         require_exists=require_images,
+                        _dir_cache=dir_cache,
                     )
                 elif artifact_root is not None:
-                    image_path = resolve_image_path(
+                    image_path = _resolve_hb_image_path(
                         image_ref,
                         root_dir=Path(artifact_root),
                         resolved_root=resolved_img_root,
                         require_exists=require_images,
+                        _dir_cache=dir_cache,
                     )
                 else:
                     image_path = None
@@ -250,11 +361,18 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                 figure_key = None
 
             raw_difficulty = row.get("difficulty")
-            difficulty = (
-                str(raw_difficulty).strip().lower()
-                if raw_difficulty is not None and not isinstance(raw_difficulty, bool) and str(raw_difficulty).strip()
-                else None
-            )
+            if raw_difficulty is not None and not isinstance(raw_difficulty, bool) and str(raw_difficulty).strip():
+                difficulty: str | None = str(raw_difficulty).strip().lower()
+            else:
+                difficulty = derive_structural_difficulty(category, visual_input)
+
+            raw_dq = row.get("data_quality_flag")
+            if raw_dq is not None and not isinstance(raw_dq, bool) and str(raw_dq).strip():
+                data_quality_flag: str | None = str(raw_dq).strip()
+            elif is_kuroshio_conflict(category, subcategory, set_id, figure_id, question_id):
+                data_quality_flag = KUROSHIO_CONFLICT_FLAG
+            else:
+                data_quality_flag = None
 
             metadata: dict[str, Any] = {
                 "group_id": group_id,
@@ -272,8 +390,12 @@ class HallusionBenchDatasetAdapter(BaseDatasetAdapter):
                 metadata["figure_key"] = figure_key
             if subcategory:
                 metadata["subcategory"] = subcategory
+                if subcategory.lower() == "video":
+                    metadata["media_kind"] = "video_montage"
             if difficulty is not None:
                 metadata["difficulty"] = difficulty
+            if data_quality_flag is not None:
+                metadata["data_quality_flag"] = data_quality_flag
 
             raw_details = row.get("gt_answer_details")
             reference_details = (

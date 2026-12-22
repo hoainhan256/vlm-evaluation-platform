@@ -117,7 +117,7 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
             errors.append({"sample_id": sid, "error_type": "technical_error", "status": raw_status})
         metadata = {
             key: source.get(key)
-            for key in ("category", "subcategory", "difficulty", "visual_input_raw", "set_id", "figure_id", "question_id", "figure_key", "pair_key")
+            for key in ("category", "subcategory", "difficulty", "visual_input_raw", "set_id", "figure_id", "question_id", "group_id", "figure_key", "pair_key", "data_quality_flag")
             if source.get(key) is not None
         }
         samples.append(make_sample(
@@ -136,6 +136,15 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
     def breakdown(field: str) -> dict[str, Any]:
         keys = sorted({row[field] for row in evaluated if row.get(field) is not None})
         return {key: _group_metrics([row for row in evaluated if row.get(field) == key]) for key in keys}
+
+    from worker.hallusion.decision_tree import summarize_rows_diagnostic
+
+    try:
+        diag_result = summarize_rows_diagnostic(rows)
+    except ValueError as exc:
+        raise EvaluationError(str(exc)) from exc
+    diagnostic_summary = diag_result[1] if diag_result is not None else None
+
     metrics = {
         "benchmark": "hallusionbench",
         "protocol_version": "unverified_draft_rule_based",
@@ -154,6 +163,7 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
         "by_difficulty": breakdown("difficulty"),
         "by_visual_input": breakdown("visual_input_raw"),
         "errors": errors,
+        "diagnostic": diagnostic_summary,
     }
     return samples, metrics
 
@@ -191,3 +201,25 @@ def score_hallusionbench_records(records: Sequence[EvaluationRecord]) -> tuple[l
         **dict(record.metadata),
     } for record in records]
     return score_hallusionbench_rows(rows)
+
+
+def score_hallusionbench_diagnostic(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    split_assignment: Any = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run the official Figure 3 decision tree on HallusionBench rows -> (Contract C records, summary)."""
+    from worker.hallusion.decision_tree import summarize_rows_diagnostic
+    from worker.hallusion.schemas import validate_contract_c_record
+
+    try:
+        result = summarize_rows_diagnostic(rows, split_assignment=split_assignment)
+        if result is None:
+            raise EvaluationError(
+                "HallusionBench diagnostic scoring requires category, visual_input, and valid ground-truth labels"
+            )
+        cause_records, summary = result
+        validated = [validate_contract_c_record(rec) for rec in cause_records]
+    except ValueError as exc:
+        raise EvaluationError(str(exc)) from exc
+    return validated, summary
