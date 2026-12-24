@@ -9,8 +9,11 @@ import inspect
 import json
 import math
 import random
+import struct
+import sys
 import tempfile
 import unittest
+import zlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -35,6 +38,46 @@ from worker.hallusion.splits import (
     save_splits_json,
     verify_no_group_leakage,
 )
+
+
+try:  # Pillow is optional: only the 2x upscale path needs it.
+    import PIL  # noqa: F401
+
+    _HAS_PIL = True
+except ImportError:  # pragma: no cover - exercised on CI runners without Pillow
+    _HAS_PIL = False
+
+
+def _png_bytes(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """Build a minimal solid-colour RGB PNG using only the standard library."""
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return (
+            len(payload).to_bytes(4, "big")
+            + tag
+            + payload
+            + zlib.crc32(tag + payload).to_bytes(4, "big")
+        )
+
+    scanlines = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(scanlines, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _write_png(path: Path, *, size: int, rgb: tuple[int, int, int]) -> None:
+    """Write a real PNG file without importing any imaging library."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_png_bytes(size, size, rgb))
+
+
+def _token_rgb(token: str) -> tuple[int, int, int]:
+    digest = hashlib.sha256(token.encode("utf-8")).digest()[:3]
+    return (digest[0], digest[1], digest[2])
 
 
 class _ModuleContractMixin:
@@ -518,16 +561,11 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         root: Path,
         relative_path: str,
         *,
-        size: int = 20,
+        size: int = 400,
         content_token: str | None = None,
     ) -> str:
-        from PIL import Image
-
         target = root / relative_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        token = content_token or relative_path
-        color = hashlib.sha256(token.encode("utf-8")).digest()[:3]
-        Image.new("RGB", (size, size), color=tuple(color)).save(target, format="PNG")
+        _write_png(target, size=size, rgb=_token_rgb(content_token or relative_path))
         return hashlib.sha256(target.read_bytes()).hexdigest()
 
     def _record(
@@ -539,6 +577,7 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         response: str,
         relative_path: str,
         content_token: str | None = None,
+        size: int = 400,
     ) -> dict[str, Any]:
         record = copy.deepcopy(self.by_id[sample_id])
         record.update(
@@ -551,6 +590,7 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
                     root,
                     relative_path,
                     content_token=content_token,
+                    size=size,
                 ),
             }
         )
@@ -789,6 +829,86 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(missing_result["verdict"], "uncertain")
         self.assertEqual(missing_result["reasons"], ["comparison_operands_not_found"])
 
+    def test_large_images_are_read_without_requiring_pillow(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign read 'H2O'?",
+                response="Yes",
+                relative_path="large.png",
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            with mock.patch.dict(sys.modules, {"PIL": None}):
+                result = module.detect_ocr(
+                    [record], backend, Path(tmp) / "cache", image_root=root
+                )[0]
+
+        self.assertEqual(result["verdict"], "supported")
+        self.assertEqual(result["cache_status"], "miss")
+        self.assertEqual(len(backend.calls), 1)
+        self.assertTrue(backend.calls[0].endswith("large.png"))
+
+    def test_small_images_without_pillow_raise_a_clear_dependency_error(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "OcrLine",
+            "detect_ocr",
+            "OcrDependencyError",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign read 'H2O'?",
+                response="Yes",
+                relative_path="small.png",
+                size=20,
+            )
+            backend = _FakeOcrBackend([])
+
+            with mock.patch.dict(sys.modules, {"PIL": None}):
+                with self.assertRaises(module.OcrDependencyError):
+                    module.detect_ocr(
+                        [record], backend, Path(tmp) / "cache", image_root=root
+                    )
+
+        self.assertEqual(backend.calls, [])
+
+    @unittest.skipUnless(_HAS_PIL, "Pillow is required to exercise the 2x upscale path")
+    def test_small_images_are_upscaled_when_pillow_is_available(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            cache_dir = Path(tmp) / "cache"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign read 'H2O'?",
+                response="Yes",
+                relative_path="small.png",
+                size=20,
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            result = module.detect_ocr(
+                [record], backend, cache_dir, image_root=root
+            )[0]
+            processed = cache_dir / "processed" / f"{record['image_sha256']}_2x.png"
+            processed_exists = processed.is_file()
+
+        self.assertEqual(result["verdict"], "supported")
+        self.assertTrue(processed_exists)
+        self.assertEqual(backend.calls, [str(processed)])
+
     def test_cache_is_shared_by_image_content_and_corruption_is_refreshed(self) -> None:
         module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
         with tempfile.TemporaryDirectory() as tmp:
@@ -847,9 +967,7 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
             )
             mismatched["image_sha256"] = "0" * 64
             outside = root.parent / "outside.png"
-            from PIL import Image
-
-            Image.new("RGB", (20, 20), color=(255, 255, 255)).save(outside, format="PNG")
+            _write_png(outside, size=400, rgb=(255, 255, 255))
             escaping = copy.deepcopy(self.by_id["hb-VS-ocr-1-2-0-v2"])
             escaping.update(
                 {
@@ -2009,14 +2127,11 @@ class HallusionIsolationTests(_ModuleContractMixin, unittest.TestCase):
 
         fixture_a = build_fixture_contract_a()
         with tempfile.TemporaryDirectory() as tmp:
-            from PIL import Image
-
             root = Path(tmp) / "images"
             for record in fixture_a:
                 if record["subcategory"] in {"ocr", "table"} and record["visual_input"] in {1, 2}:
                     target = root / record["image_ref"]
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    Image.new("RGB", (20, 20), color=(255, 255, 255)).save(target, format="PNG")
+                    _write_png(target, size=400, rgb=(255, 255, 255))
                     record["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
             normal_backend = _FakeOcrBackend([])
             guarded_backend = _FakeOcrBackend([])
@@ -2146,13 +2261,10 @@ class HallusionCliTests(_ModuleContractMixin, unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             image_root = root / "images"
-            from PIL import Image
-
             for record in records_a:
                 if record["subcategory"] in {"ocr", "table"} and record["visual_input"] in {1, 2}:
                     target = image_root / record["image_ref"]
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    Image.new("RGB", (20, 20), color=(255, 255, 255)).save(target, format="PNG")
+                    _write_png(target, size=400, rgb=(255, 255, 255))
                     record["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
             baseline = root / "baseline.jsonl"
             output = root / "ocr.jsonl"
@@ -2311,8 +2423,6 @@ class HallusionSampleEndToEndTests(_ModuleContractMixin, unittest.TestCase):
     """
 
     def test_sample_end_to_end_flow(self) -> None:
-        from PIL import Image
-
         tier1 = self.require_module("worker.hallusion.tier1", "analyze_records")
         d1 = self.require_module("worker.hallusion.d1_invariance", "detect_d1")
         d2 = self.require_module("worker.hallusion.d2_sensitivity", "detect_d2")
@@ -2339,8 +2449,7 @@ class HallusionSampleEndToEndTests(_ModuleContractMixin, unittest.TestCase):
             for record in data.records_a:
                 if record["subcategory"] in {"ocr", "table"} and record["visual_input"] in {1, 2}:
                     target = image_root / record["image_ref"]
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    Image.new("RGB", (20, 20), color=(255, 255, 255)).save(target, format="PNG")
+                    _write_png(target, size=400, rgb=(255, 255, 255))
                     record["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
 
             # V1 - Tier 1 normalisation, V2 - D1 invariance, V2 - D2 sensitivity.

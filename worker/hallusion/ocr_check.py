@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 from typing import Any, Protocol
 
@@ -217,8 +218,25 @@ def _resolve_image(image_ref: str, image_root: Path) -> Path:
     return candidate
 
 
+def _png_short_side(image_path: Path) -> int | None:
+    """Read PNG dimensions from the IHDR chunk without any third-party library."""
+    try:
+        with Path(image_path).open("rb") as handle:
+            header = handle.read(24)
+    except OSError:
+        return None
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", header[16:24])
+    return min(width, height)
+
+
 def _prepare_image(image_path: Path, cache_dir: Path, image_sha256: str) -> Path:
     """Upscale small images 2x with Lanczos without mutating the source image."""
+    short_side = _png_short_side(image_path)
+    if short_side is not None and short_side >= MIN_SHORT_SIDE:
+        # Large PNGs need no preprocessing, so Pillow is never imported for them.
+        return image_path
     try:
         from PIL import Image
     except ImportError as exc:
