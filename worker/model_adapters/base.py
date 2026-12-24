@@ -1,16 +1,16 @@
-"""Model-only requests and results shared by local and future API adapters."""
+from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 
 class ModelAdapterError(RuntimeError):
-    """Expected adapter failure that the caller can record for a job or sample."""
+    pass
 
 
 class ModelInputError(ModelAdapterError):
-    """The request or its media does not meet the adapter requirements."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,11 +43,10 @@ class GenerationResult:
     generated_tokens: int | None = None
     finish_reason: Literal["stop", "length", "unknown"] = "unknown"
     prompt: str | None = None
+    yes_no_probs: dict[str, Any] | None = None
 
 
 class ModelAdapter(Protocol):
-    """One adapter instance handles a series of independent generation requests."""
-
     @property
     def identity(self) -> ModelIdentity: ...
 
