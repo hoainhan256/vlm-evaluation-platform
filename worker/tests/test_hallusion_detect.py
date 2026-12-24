@@ -513,6 +513,19 @@ class HallusionD2Tests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(set(strict_all), {"dev", "test", "overall", "thresholds"})
         self.assertEqual(set(strict_all["thresholds"]), {"score_gray", "score_swap", "score_comb", "score_conf_weighted"})
 
+    def test_d2_reports_missing_probabilities_instead_of_crashing(self) -> None:
+        module = self.require_module("worker.hallusion.d2_sensitivity", "compute_d2_signals")
+        sample_id = "hb-VS-ocr-1-1-0-v1"
+        record = copy.deepcopy(self.by_id_a[sample_id])
+        record["yes_no_probs"] = None
+
+        result = module.compute_d2_signals(record, self.by_id_b[sample_id])
+
+        self.assertFalse(result["available"])
+        self.assertEqual(result["unavailable_reasons"], ["missing_yes_no_probs"])
+        for field in ("conf_orig", "delta_p_gray", "delta_p_swap", "score_comb"):
+            self.assertIsNone(result[field], field)
+
     def test_d2_evaluation_rejects_malformed_contract_c(self) -> None:
         module = self.require_module(
             "worker.hallusion.d2_sensitivity",
@@ -633,6 +646,124 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
             {"kind": "comparison", "left": "1000", "operator": "==", "right": "999"},
         )
 
+    def test_number_targets_require_token_boundaries(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "extract_question_targets")
+
+        self.assertEqual(
+            module.extract_question_targets("Does the formula in the image read E=mc^2?"),
+            [],
+        )
+        self.assertEqual(module.extract_question_targets("Does the sign show H2O?"), [])
+        self.assertEqual(module.extract_question_targets("Does the sign show Q3?"), [])
+        self.assertEqual(module.extract_question_targets("Does the sign show 50x?"), [])
+        self.assertEqual(module.extract_question_targets("Does the sign show 50?"), ["50"])
+        self.assertEqual(module.extract_question_targets("Does the price show 1,234?"), ["1234"])
+
+    def test_negated_questions_never_produce_a_claim(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "OcrLine",
+            "detect_ocr",
+            "extract_question_claim",
+        )
+        self.assertIsNone(module.extract_question_claim("Does the sign not read 'H2O'?"))
+        self.assertIsNone(module.extract_question_claim("Does the image show no 'H2O'?"))
+        self.assertIsNone(module.extract_question_claim("Is the label different from 'H2O'?"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign not read 'H2O'?",
+                response="Yes",
+                relative_path="negated.png",
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["reasons"], ["negated_question"])
+        self.assertEqual(backend.calls, [])
+
+    def test_numeric_targets_match_by_token_not_substring(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+
+        def run(question: str, response: str, line_text: str, name: str) -> dict[str, Any]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "images"
+                record = self._record(
+                    root,
+                    sample_id="hb-VS-table-3-1-0-v1",
+                    question=question,
+                    response=response,
+                    relative_path=f"{name}.png",
+                )
+                backend = _FakeOcrBackend(
+                    [module.OcrLine(line_text, 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+                )
+                return module.detect_ocr(
+                    [record], backend, Path(tmp) / "cache", image_root=root
+                )[0]
+
+        substring = run("Does the price show 5?", "Yes", "50", "substring")
+        spaced = run("Does the price show 1,234?", "No", "1 234", "spaced")
+        comma = run("Does the price show 1,234?", "No", "1,234", "comma")
+
+        # "5" must not match inside "50": the target is absent, so "Yes" is contradicted.
+        self.assertEqual(substring["verdict"], "contradicted")
+        self.assertEqual(substring["ocr_conflict_signal"], 1)
+
+        # A space-separated number is ambiguous, so no verdict may be claimed.
+        self.assertEqual(spaced["status"], "uncertain")
+        self.assertEqual(spaced["verdict"], "uncertain")
+        self.assertEqual(spaced["reasons"], ["numeric_match_ambiguous"])
+
+        # A comma-separated number is an unambiguous match.
+        self.assertEqual(comma["verdict"], "contradicted")
+        self.assertEqual(comma["ocr_conflict_signal"], 1)
+
+    def test_comparison_operands_keep_their_whitespace(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question="Is 100 larger than 50?",
+                response="Yes",
+                relative_path="spaced-row.png",
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("City A  100  50", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+            hyphen_record = self._record(
+                root,
+                sample_id="hb-VS-table-3-2-0-v2",
+                question="Is 100 larger than 50?",
+                response="Yes",
+                relative_path="hyphen-row.png",
+            )
+            hyphen_backend = _FakeOcrBackend(
+                [module.OcrLine("100", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]]),
+                 module.OcrLine("A - 50", 0.93, [[0, 8], [8, 8], [8, 12], [0, 12]])]
+            )
+            hyphen_result = module.detect_ocr(
+                [hyphen_record], hyphen_backend, Path(tmp) / "cache2", image_root=root
+            )[0]
+
+        self.assertEqual(result["verdict"], "supported")
+        self.assertEqual(hyphen_result["verdict"], "supported")
+
     def test_rapid_backend_parses_engine_output_without_importing_at_construction(self) -> None:
         module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "RapidOcrBackend")
         engine = _FakeRapidEngine(
@@ -669,10 +800,19 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
 
         by_id = {result["sample_id"]: result for result in results}
         self.assertEqual(len(results), 24)
-        # Four OCR rows contain an explicit numeric target; the two table rows do not.
-        self.assertEqual(len(backend.calls), 4)
-        self.assertEqual(by_id["hb-VS-table-3-1-0-v1"]["status"], "uncertain")
-        self.assertEqual(by_id["hb-VS-table-3-1-0-v1"]["reasons"], ["no_explicit_target"])
+        # The fixture questions cite E=mc^2 and H2O without quotes, so no token-bounded
+        # target exists and the backend is never called for them.
+        self.assertEqual(len(backend.calls), 0)
+        for sample_id in (
+            "hb-VS-ocr-1-1-0-v1",
+            "hb-VS-ocr-1-2-0-v2",
+            "hb-VS-ocr-2-1-0-v1",
+            "hb-VS-ocr-2-2-0-v2",
+            "hb-VS-table-3-1-0-v1",
+            "hb-VS-table-3-2-0-v2",
+        ):
+            self.assertEqual(by_id[sample_id]["status"], "uncertain", sample_id)
+            self.assertEqual(by_id[sample_id]["reasons"], ["no_explicit_target"], sample_id)
         self.assertEqual(by_id["hb-VD-chart-1-0-0-v1"]["status"], "skipped")
         self.assertEqual(
             by_id["hb-VD-chart-1-0-0-v1"]["skip_reason"],
@@ -684,7 +824,6 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
             "visual_input_out_of_scope",
         )
         self.assertEqual(by_id["hb-VD-illusion-1-0-0-v1"]["status"], "skipped")
-        self.assertEqual(by_id["hb-VS-ocr-1-1-0-v1"]["status"], "uncertain")
 
     def test_direct_ocr_evidence_supports_or_contradicts_only_when_unambiguous(self) -> None:
         module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
@@ -752,7 +891,7 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
                 [low_confidence], low_backend, cache_dir, image_root=root
             )[0]
             numeric_backend = _FakeOcrBackend(
-                [module.OcrLine("1 234", 0.88, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+                [module.OcrLine("1,234", 0.88, [[0, 0], [10, 0], [10, 5], [0, 5]])]
             )
             numeric_result = module.detect_ocr(
                 [numeric], numeric_backend, cache_dir, image_root=root
@@ -908,6 +1047,57 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(result["verdict"], "supported")
         self.assertTrue(processed_exists)
         self.assertEqual(backend.calls, [str(processed)])
+
+    def test_image_refs_resolve_adapter_prefixes_and_uppercase_extensions(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            # The file on disk uses the uppercase extension seen on Linux/Kaggle.
+            target = root / "VS" / "ocr" / "1_1.PNG"
+            _write_png(target, size=400, rgb=(255, 255, 255))
+            record = copy.deepcopy(self.by_id["hb-VS-ocr-1-1-0-v1"])
+            record.update(
+                {
+                    "question": "Does the sign read 'H2O'?",
+                    "raw_response": "Yes",
+                    "image_ref": "datasets/hallusionbench/images/VS/ocr/1_1.png",
+                    "image_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                }
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["verdict"], "supported")
+        self.assertEqual(len(backend.calls), 1)
+        self.assertTrue(backend.calls[0].endswith("1_1.PNG"), backend.calls)
+
+    def test_missing_image_ref_is_reported_as_uncertain(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            record = copy.deepcopy(self.by_id["hb-VS-ocr-1-1-0-v1"])
+            record.update(
+                {
+                    "question": "Does the sign read 'H2O'?",
+                    "raw_response": "Yes",
+                    "image_ref": None,
+                    "image_sha256": None,
+                }
+            )
+            backend = _FakeOcrBackend([])
+
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=Path(tmp) / "images"
+            )[0]
+
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["reasons"], ["image_missing"])
+        self.assertEqual(backend.calls, [])
 
     def test_cache_is_shared_by_image_content_and_corruption_is_refreshed(self) -> None:
         module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
@@ -1420,6 +1610,249 @@ class HallusionProbabilityDetectorTests(_ModuleContractMixin, unittest.TestCase)
             test_total,
         )
 
+    def test_evaluation_excludes_incomplete_control_pairs(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.prob_detector",
+            "fit_prob_detector",
+            "predict_prob_detector",
+            "evaluate_prob_detector",
+        )
+        model = module.fit_prob_detector(
+            self.data.records_a,
+            self.data.records_b,
+            self.data.records_c,
+            self.data.splits,
+            detector_mode="single_sample",
+        )
+        predictions = module.predict_prob_detector(
+            self.data.records_a,
+            self.data.records_b,
+            model,
+            self.data.splits,
+        )
+        test_prediction = next(item for item in predictions if item["split"] == "test")
+        cause = copy.deepcopy(
+            next(
+                record
+                for record in self.data.records_c
+                if record["sample_id"] == test_prediction["sample_id"]
+            )
+        )
+        cause["incomplete_control_pair"] = True
+
+        report = module.evaluate_prob_detector([test_prediction], [cause])
+
+        self.assertEqual(report["counts"]["scored"], 0)
+        self.assertEqual(report["counts"]["excluded"], 1)
+        self.assertEqual(report["excluded_counts"]["incomplete_control_pair"], 1)
+
+    def test_evaluation_excludes_cause_rows_that_are_not_scored_classes(self) -> None:
+        module = self.require_module("worker.hallusion.prob_detector", "evaluate_prob_detector")
+        causes, _ = build_fixture_contract_c()
+        by_id = {record["sample_id"]: record for record in causes}
+        template = next(
+            row
+            for row in build_fixture_contract_e()
+            if row["split"] == "test" and row["risk_band"] != "excluded"
+        )
+        # A foreign Contract E row that forgot to mark the technical error as excluded.
+        error_cause = next(
+            record
+            for record in causes
+            if record["is_technical_error"] and record["split"] == "test"
+        )
+        prediction = copy.deepcopy(template)
+        prediction.update(
+            {
+                "sample_id": error_cause["sample_id"],
+                "run_id": error_cause["run_id"],
+                "split": "test",
+                "is_technical_error": False,
+                "is_format_violation": False,
+                "data_quality_flag": None,
+                "risk_band": "medium",
+                "verdict": "uncertain",
+                "predicted_cause": "uncertain",
+                "p_hallucination": 0.5,
+                "p_language_hallucination": 0.2,
+                "signals": {"p_language_hallucination_inclusive": 0.3},
+                "findings": [],
+            }
+        )
+        self.assertIn(error_cause["cause"], {"technical_error", "format_violation"})
+        self.assertNotIn(error_cause["cause"], set(module.CLASSES))
+
+        report = module.evaluate_prob_detector([prediction], [error_cause])
+
+        self.assertEqual(report["counts"]["scored"], 0)
+        self.assertEqual(report["excluded_counts"]["technical_error"], 1)
+        self.assertEqual(by_id[error_cause["sample_id"]]["cause"], error_cause["cause"])
+
+    def test_evaluation_falls_back_when_the_inclusive_signal_is_missing(self) -> None:
+        module = self.require_module("worker.hallusion.prob_detector", "evaluate_prob_detector")
+        causes, _ = build_fixture_contract_c()
+        by_id = {record["sample_id"]: record for record in causes}
+        row = next(
+            item
+            for item in build_fixture_contract_e()
+            if item["split"] == "test"
+            and item["risk_band"] != "excluded"
+            and by_id.get(item["sample_id"], {}).get("cause")
+            in {"Correct", "LH", "VI", "Mix"}
+        )
+        prediction = copy.deepcopy(row)
+        prediction["run_id"] = by_id[row["sample_id"]]["run_id"]
+        self.assertNotIn("p_language_hallucination_inclusive", prediction["signals"])
+
+        report = module.evaluate_prob_detector([prediction], [by_id[row["sample_id"]]])
+
+        self.assertEqual(report["counts"]["scored"], 1)
+        self.assertEqual(report["inclusive_signal_fallbacks"], 1)
+
+    def test_probability_inputs_from_another_run_are_rejected(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.prob_detector",
+            "fit_prob_detector",
+            "predict_prob_detector",
+            "ProbabilityModelError",
+        )
+        model = module.fit_prob_detector(
+            self.data.records_a,
+            self.data.records_b,
+            self.data.records_c,
+            self.data.splits,
+            detector_mode="single_sample",
+        )
+        sample_id = self.data.records_a[0]["sample_id"]
+        foreign_ocr = [
+            {
+                "run_id": "another-run",
+                "sample_id": sample_id,
+                "status": "evaluated",
+                "ocr_conflict_signal": 1,
+                "finding": None,
+            }
+        ]
+        foreign_d1 = [
+            {
+                "run_id": "another-run",
+                "pair_key": "VS-ocr-foreign",
+                "sample_ids": [sample_id],
+                "invariant_flag": 1,
+                "finding": {
+                    "detector_id": "hb-d1-edit-invariance",
+                    "claim": "foreign",
+                    "verdict": "contradicted",
+                    "evidence": "foreign",
+                },
+            }
+        ]
+
+        for kwargs in ({"ocr_records": foreign_ocr}, {"d1_results": foreign_d1}):
+            with self.assertRaisesRegex(module.ProbabilityModelError, "run_id"):
+                module.predict_prob_detector(
+                    self.data.records_a,
+                    self.data.records_b,
+                    model,
+                    self.data.splits,
+                    **kwargs,
+                )
+
+    def test_newton_failures_fall_back_to_gradient_descent(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.prob_detector",
+            "_fit_multinomial",
+            "_standardize",
+            "_NewtonFailure",
+        )
+        rng = random.Random(5)
+        matrix = [[rng.gauss(0.0, 1.0) for _ in range(4)] for _ in range(12)]
+        labels = [index % 4 for index in range(12)]
+        standardized, _means, _scales = module._standardize(matrix)
+
+        with mock.patch.object(
+            module,
+            "_newton_optimize",
+            side_effect=module._NewtonFailure("Newton optimizer did not converge"),
+        ):
+            weights, intercepts, diagnostics = module._fit_multinomial(standardized, labels)
+
+        self.assertEqual(len(weights), 4)
+        self.assertEqual(len(intercepts), 4)
+        self.assertTrue(diagnostics["converged"])
+        self.assertEqual(diagnostics["name"], "full_batch_gradient_descent_backtracking")
+
+    def test_fit_error_reports_per_class_counts(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.prob_detector",
+            "fit_prob_detector",
+            "ProbabilityModelError",
+        )
+        records_c = copy.deepcopy(self.data.records_c)
+        dev_lh = [
+            record
+            for record in records_c
+            if record["split"] == "dev" and record["cause"] == "LH"
+        ]
+        self.assertGreaterEqual(len(dev_lh), 2)
+        dev_lh[0]["cause"] = "Correct"
+        dev_lh[0]["eval_all_cause"] = "Correct"
+        dev_lh[0]["is_correct"] = True
+        dev_lh[0]["is_hallucination"] = False
+        dev_lh[0]["is_lh_strict"] = False
+        dev_lh[0]["is_lh_inclusive"] = False
+        dev_lh[0]["parsed_pred"] = dev_lh[0]["gt_answer"]
+
+        with self.assertRaisesRegex(module.ProbabilityModelError, "per_class"):
+            module.fit_prob_detector(
+                self.data.records_a,
+                self.data.records_b,
+                records_c,
+                self.data.splits,
+                detector_mode="single_sample",
+            )
+
+    def test_ocr_technical_error_never_sets_both_contract_e_error_flags(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.prob_detector",
+            "fit_prob_detector",
+            "predict_prob_detector",
+        )
+        model = module.fit_prob_detector(
+            self.data.records_a,
+            self.data.records_b,
+            self.data.records_c,
+            self.data.splits,
+            detector_mode="single_sample",
+        )
+        records_a = build_fixture_contract_a()
+        records_b = build_fixture_contract_b()
+        splits = build_group_splits(records_a, dev_ratio=0.30, seed=42)
+        sample_id = "hb-VD-chart-1-0-0-v1"
+        ocr_records = [
+            {
+                "run_id": records_a[0]["run_id"],
+                "sample_id": sample_id,
+                "status": "technical_error",
+                "ocr_conflict_signal": 0,
+                "finding": None,
+            }
+        ]
+
+        predictions = module.predict_prob_detector(
+            records_a,
+            records_b,
+            model,
+            splits,
+            ocr_records=ocr_records,
+        )
+        prediction = next(item for item in predictions if item["sample_id"] == sample_id)
+
+        self.assertTrue(prediction["is_technical_error"])
+        self.assertFalse(prediction["is_format_violation"])
+        self.assertEqual(prediction["predicted_cause"], "technical_error")
+        self.assertEqual(prediction["risk_band"], "excluded")
+
     def test_predictions_are_contract_e_and_probabilities_remain_coherent(self) -> None:
         module = self.require_module(
             "worker.hallusion.prob_detector",
@@ -1918,6 +2351,221 @@ class HallusionReviewPackTests(_ModuleContractMixin, unittest.TestCase):
                 )
             self.assertFalse((root / "compare" / "reviewer_agreement.json").exists())
 
+    def test_review_labels_are_normalized_and_unknown_labels_are_rejected(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "score_against_gold",
+            "_outcome",
+        )
+        predictions = [
+            validate_contract_e_record(
+                {
+                    "run_id": "hb-fixture-smolvlm2-001",
+                    "sample_id": sample_id,
+                    "set_id": "1",
+                    "split": "test",
+                    "detector_mode": "single_sample",
+                    "is_technical_error": False,
+                    "is_format_violation": False,
+                    "data_quality_flag": None,
+                    "p_hallucination": 0.1,
+                    "p_language_hallucination": 0.05,
+                    "predicted_cause": "Correct",
+                    "risk_band": "low",
+                    "verdict": "supported",
+                    "signals": {},
+                    "findings": [],
+                }
+            )
+            for sample_id in ("s1", "s2")
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review_path = root / "final_review.csv"
+            review_path.write_text(
+                "sample_id,label,reason,evidence,annotator_id\n"
+                "s1,Correct ,r,e,trung\n"
+                "s2,   ,r,e,trung\n",
+                encoding="utf-8",
+            )
+            result = module.score_against_gold(review_path, predictions, root / "score")
+
+        # "Correct " must behave like "correct", and a blank cell is an unlabelled row.
+        self.assertEqual(result["report"]["outcomes"]["true_negative"], 1)
+        self.assertEqual(result["report"]["counts"]["missing_gold_label"], 1)
+        self.assertEqual(result["report"]["counts"]["scored"], 1)
+
+        with self.assertRaisesRegex(ValueError, "gold label"):
+            module._outcome("maybe", "correct")
+        with self.assertRaisesRegex(ValueError, "detector label"):
+            module._outcome("correct", "maybe")
+
+    def test_review_pack_rejects_predictions_from_another_run(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "build_review_pack")
+        records_a, predictions = HallusionReviewPackTests._review_records()
+        foreign = copy.deepcopy(predictions[0])
+        foreign["run_id"] = "another-run"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "run_id"):
+                module.build_review_pack(records_a, [foreign, *predictions[1:]], Path(tmp))
+
+    def test_review_pack_handles_contract_a_without_group_id(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "build_review_pack")
+        records_a, predictions = HallusionReviewPackTests._review_records()
+        for record in records_a:
+            record.pop("group_id", None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = module.build_review_pack(records_a, predictions, Path(tmp))
+
+        self.assertTrue(result["selected_sample_ids"])
+        self.assertTrue(all("group_id" not in record for record in records_a))
+
+    def test_gold_scoring_excludes_rows_that_are_not_hallucination_candidates(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "score_against_gold")
+
+        def prediction(sample_id: str, **overrides: Any) -> dict[str, Any]:
+            base = {
+                "run_id": "hb-fixture-smolvlm2-001",
+                "sample_id": sample_id,
+                "set_id": "1",
+                "split": "test",
+                "detector_mode": "single_sample",
+                "is_technical_error": False,
+                "is_format_violation": False,
+                "data_quality_flag": None,
+                "p_hallucination": 0.1,
+                "p_language_hallucination": 0.05,
+                "predicted_cause": "Correct",
+                "risk_band": "low",
+                "verdict": "supported",
+                "signals": {},
+                "findings": [],
+            }
+            base.update(overrides)
+            return validate_contract_e_record(base)
+
+        predictions = [
+            prediction("s1"),
+            prediction(
+                "s2",
+                is_format_violation=True,
+                p_hallucination=None,
+                p_language_hallucination=None,
+                predicted_cause="format_violation",
+                risk_band="excluded",
+                verdict="uncertain",
+            ),
+            prediction(
+                "s3",
+                data_quality_flag="source_label_conflict",
+                p_hallucination=None,
+                p_language_hallucination=None,
+                predicted_cause="uncertain",
+                risk_band="excluded",
+                verdict="uncertain",
+            ),
+            prediction(
+                "s4",
+                p_hallucination=None,
+                p_language_hallucination=None,
+                predicted_cause="uncertain",
+                risk_band="excluded",
+                verdict="uncertain",
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review_path = root / "final_review.csv"
+            review_path.write_text(
+                "sample_id,label,reason,evidence,annotator_id\n"
+                "s1,correct,r,e,trung\n"
+                "s2,correct,r,e,trung\n"
+                "s3,correct,r,e,trung\n"
+                "s4,correct,r,e,trung\n",
+                encoding="utf-8",
+            )
+            result = module.score_against_gold(review_path, predictions, root / "score")
+
+        counts = result["report"]["counts"]
+        self.assertEqual(result["report"]["outcomes"], {"true_negative": 1})
+        self.assertEqual(counts["format_violation"], 1)
+        self.assertEqual(counts["dataset_issue"], 1)
+        self.assertEqual(counts["excluded_missing_evidence"], 1)
+        self.assertEqual(counts["scored"], 1)
+
+    def test_selection_respects_the_maximum_across_both_subcategories(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "_select_groups")
+
+        def group(group_id: str, subcategory: str, size: int) -> dict[str, Any]:
+            return {
+                "group_id": group_id,
+                "subcategory": subcategory,
+                "size": size,
+                "rows": [],
+                "risk_counts": {"medium": size},
+                "visual_counts": {"1": size},
+                "flagged_rows": 0,
+            }
+
+        groups = [group(f"ocr-{index}", "ocr", 6) for index in range(5)] + [
+            group(f"table-{index}", "table", 2) for index in range(5)
+        ]
+
+        selected = module._select_groups(
+            groups, target=10, minimum=8, maximum=10, seed=42
+        )
+        total = sum(item["size"] for item in selected)
+        by_subcategory: dict[str, int] = {}
+        for item in selected:
+            by_subcategory[item["subcategory"]] = (
+                by_subcategory.get(item["subcategory"], 0) + item["size"]
+            )
+
+        self.assertLessEqual(total, 10)
+        self.assertEqual(total, 10)
+        # The budget must not be consumed by one subcategory alone.
+        self.assertEqual(set(by_subcategory), {"ocr", "table"})
+
+    def test_gold_scoring_ignores_rows_whose_run_id_differs(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "score_against_gold")
+        prediction = validate_contract_e_record(
+            {
+                "run_id": "hb-fixture-smolvlm2-001",
+                "sample_id": "s1",
+                "set_id": "1",
+                "split": "test",
+                "detector_mode": "single_sample",
+                "is_technical_error": False,
+                "is_format_violation": False,
+                "data_quality_flag": None,
+                "p_hallucination": 0.1,
+                "p_language_hallucination": 0.05,
+                "predicted_cause": "Correct",
+                "risk_band": "low",
+                "verdict": "supported",
+                "signals": {},
+                "findings": [],
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review_path = root / "final_review.csv"
+            review_path.write_text(
+                "sample_id,run_id,label,reason,evidence,annotator_id\n"
+                "s1,another-run,correct,r,e,trung\n",
+                encoding="utf-8",
+            )
+            result = module.score_against_gold(review_path, [prediction], root / "score")
+
+        self.assertEqual(result["report"]["counts"]["missing_prediction"], 1)
+        self.assertEqual(result["report"]["counts"]["scored"], 0)
+        self.assertEqual(result["report"]["outcomes"], {})
+
     def test_gold_scoring_maps_verdicts_and_selects_evidence_examples(self) -> None:
         module = self.require_module("worker.hallusion.review_pack", "score_against_gold")
         review_rows = [
@@ -2266,6 +2914,13 @@ class HallusionCliTests(_ModuleContractMixin, unittest.TestCase):
                     target = image_root / record["image_ref"]
                     _write_png(target, size=400, rgb=(255, 255, 255))
                     record["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+            # Quote one OCR question so the injected backend is actually exercised.
+            quoted = next(
+                record
+                for record in records_a
+                if record["subcategory"] == "ocr" and record["visual_input"] in {1, 2}
+            )
+            quoted["question"] = "Does the sign read 'H2O'?"
             baseline = root / "baseline.jsonl"
             output = root / "ocr.jsonl"
             write_jsonl(baseline, records_a)
@@ -2451,6 +3106,13 @@ class HallusionSampleEndToEndTests(_ModuleContractMixin, unittest.TestCase):
                     target = image_root / record["image_ref"]
                     _write_png(target, size=400, rgb=(255, 255, 255))
                     record["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+            # Quote one OCR question so the sample exercises a real OCR evidence call.
+            quoted = next(
+                record
+                for record in data.records_a
+                if record["subcategory"] == "ocr" and record["visual_input"] in {1, 2}
+            )
+            quoted["question"] = "Does the sign read 'H2O'?"
 
             # V1 - Tier 1 normalisation, V2 - D1 invariance, V2 - D2 sensitivity.
             tier1_rows = tier1.analyze_records(data.records_a)

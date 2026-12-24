@@ -76,14 +76,19 @@ def compute_d2_signals(
 
     assert perturb is not None
     original_probs = baseline["yes_no_probs"]
+    if original_probs is None:
+        return _empty_result(baseline, ["missing_yes_no_probs"])
     gray = perturb["gray"]
     swap = perturb["swap"]
-    p_orig = float(original_probs["p_yes"])
-    p_gray = float(gray["p_yes"])
-    p_swap = float(swap["p_yes"])
-    margin_orig = float(original_probs["margin"])
-    margin_gray = float(gray["margin"])
-    margin_swap = float(swap["margin"])
+    try:
+        p_orig = float(original_probs["p_yes"])
+        p_gray = float(gray["p_yes"])
+        p_swap = float(swap["p_yes"])
+        margin_orig = float(original_probs["margin"])
+        margin_gray = float(gray["margin"])
+        margin_swap = float(swap["margin"])
+    except (KeyError, TypeError, ValueError):
+        return _empty_result(baseline, ["missing_perturb_probabilities"])
 
     delta_p_gray = abs(p_orig - p_gray)
     delta_p_swap = abs(p_orig - p_swap)

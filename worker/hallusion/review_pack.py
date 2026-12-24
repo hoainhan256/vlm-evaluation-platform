@@ -135,9 +135,25 @@ def _select_groups(
 ) -> list[dict[str, Any]]:
     remaining = {group["group_id"]: group for group in groups}
     selected: dict[str, dict[str, Any]] = {}
+    quota_per_subcategory = target // len(REVIEW_SUBCATEGORIES)
+
+    def total() -> int:
+        return sum(group["size"] for group in selected.values())
+
+    def subcategory_counts() -> Counter[str]:
+        return Counter(item["subcategory"] for item in selected.values())
+
+    def over_quota_subcategory() -> str | None:
+        counts = subcategory_counts()
+        over = [
+            name for name in REVIEW_SUBCATEGORIES if counts.get(name, 0) > quota_per_subcategory
+        ]
+        if not over:
+            return None
+        return max(over, key=lambda name: (counts[name], name))
 
     for subcategory_index, subcategory in enumerate(REVIEW_SUBCATEGORIES):
-        quota = target // len(REVIEW_SUBCATEGORIES)
+        quota = quota_per_subcategory
         if subcategory_index < target % len(REVIEW_SUBCATEGORIES):
             quota += 1
         current_risk: Counter[str] = Counter()
@@ -145,11 +161,13 @@ def _select_groups(
         current_flagged = 0
         current_size = 0
         while current_size < quota:
+            selected_total = total()
             candidates = [
                 group
                 for group in remaining.values()
                 if group["subcategory"] == subcategory
-                and current_size + group["size"] <= maximum
+                # The cap applies to the combined selection, not one subcategory.
+                and selected_total + group["size"] <= maximum
             ]
             if not candidates:
                 break
@@ -172,18 +190,21 @@ def _select_groups(
             current_flagged += group["flagged_rows"]
             current_size += group["size"]
 
-    def total() -> int:
-        return sum(group["size"] for group in selected.values())
-
     while total() > maximum:
+        over = over_quota_subcategory()
         removable = sorted(
             selected.values(),
-            key=lambda group: (-group["size"], _stable_key(seed, group["group_id"])),
+            key=lambda group: (
+                0 if over is not None and group["subcategory"] == over else 1,
+                -group["size"],
+                _stable_key(seed, group["group_id"]),
+            ),
         )
         selected.pop(removable[0]["group_id"])
 
     while total() > target:
         current_total = total()
+        over = over_quota_subcategory()
         candidates = [
             group
             for group in selected.values()
@@ -195,6 +216,7 @@ def _select_groups(
         group = min(
             candidates,
             key=lambda item: (
+                0 if over is not None and item["subcategory"] == over else 1,
                 abs(current_total - item["size"] - target),
                 _stable_key(seed, item["group_id"]),
             ),
@@ -304,6 +326,12 @@ def build_review_pack(
         if prediction is None:
             skipped["missing_prediction"] += 1
             continue
+        prediction_run_id = str(prediction.get("run_id") or "")
+        if prediction_run_id != validated["run_id"]:
+            raise ValueError(
+                f"Prediction run_id {prediction_run_id!r} does not match Contract A "
+                f"run_id {validated['run_id']!r} for sample_id {sample_id}"
+            )
         if prediction["split"] != "test":
             skipped["not_test"] += 1
             continue
@@ -333,7 +361,9 @@ def build_review_pack(
         for group in selected_groups
         for row in sorted(group["rows"], key=lambda item: item["record"]["sample_id"])
     ]
-    selected_rows.sort(key=lambda row: (row["record"]["group_id"], row["record"]["sample_id"]))
+    selected_rows.sort(
+        key=lambda row: (canonical_group_id(row["record"]), row["record"]["sample_id"])
+    )
     reviewer_rows = [_review_row(row["record"]) for row in selected_rows]
 
     by_subcategory = Counter(row["record"]["subcategory"] for row in selected_rows)
@@ -410,10 +440,13 @@ def _read_review_csv(path: Path) -> dict[str, dict[str, str]]:
                 raise ValueError(f"Review CSV {path} contains a blank sample_id")
             if sample_id in rows:
                 raise ValueError(f"Review CSV {path} contains duplicate sample_id {sample_id}")
-            label = (row.get("label") or "").strip()
+            label = (row.get("label") or "").strip().lower()
             if label and label not in VALID_REVIEW_LABELS:
                 raise ValueError(f"Review CSV {path} has invalid label {label!r} for {sample_id}")
-            rows[sample_id] = {key: (value or "") for key, value in row.items()}
+            # Store trimmed values so spreadsheet padding cannot change the outcome.
+            cleaned = {key: (value or "").strip() for key, value in row.items()}
+            cleaned["label"] = label
+            rows[sample_id] = cleaned
     return rows
 
 
@@ -497,24 +530,33 @@ def compare_reviewers(
     return {"report": report, "report_path": report_path, "disagreements": disagreements_path}
 
 
-def _outcome(gold_label: str, detector_label: str) -> str:
-    if gold_label == "false_premise":
-        return {
-            "false_premise": "true_positive",
-            "correct": "false_negative",
-            "unclear": "uncertain_on_false_premise",
-        }[detector_label]
-    if gold_label == "correct":
-        return {
-            "false_premise": "false_positive",
-            "correct": "true_negative",
-            "unclear": "uncertain_on_correct",
-        }[detector_label]
-    return {
+_OUTCOME_TABLE = {
+    "false_premise": {
+        "false_premise": "true_positive",
+        "correct": "false_negative",
+        "unclear": "uncertain_on_false_premise",
+    },
+    "correct": {
+        "false_premise": "false_positive",
+        "correct": "true_negative",
+        "unclear": "uncertain_on_correct",
+    },
+    "unclear": {
         "false_premise": "false_positive_on_unclear",
         "correct": "correct_on_unclear",
         "unclear": "unclear_matched",
-    }[detector_label]
+    },
+}
+
+
+def _outcome(gold_label: str, detector_label: str) -> str:
+    row = _OUTCOME_TABLE.get(gold_label)
+    if row is None:
+        raise ValueError(f"Unsupported gold label: {gold_label!r}")
+    outcome = row.get(detector_label)
+    if outcome is None:
+        raise ValueError(f"Unsupported detector label: {detector_label!r}")
+    return outcome
 
 
 def _metrics(outcomes: Counter[str]) -> dict[str, float | None]:
@@ -563,6 +605,11 @@ def score_against_gold(
         if prediction is None:
             counts["missing_prediction"] += 1
             continue
+        review_run_id = review.get("run_id", "")
+        prediction_run_id = str(prediction.get("run_id") or "")
+        if review_run_id and prediction_run_id and review_run_id != prediction_run_id:
+            counts["missing_prediction"] += 1
+            continue
         findings = list(prediction["findings"])
         finding = next(
             (
@@ -575,6 +622,15 @@ def score_against_gold(
         if prediction["is_technical_error"]:
             outcome = "technical_error"
             counts["technical_error"] += 1
+        elif prediction["is_format_violation"]:
+            outcome = "format_violation"
+            counts["format_violation"] += 1
+        elif prediction["data_quality_flag"] is not None:
+            outcome = "dataset_issue"
+            counts["dataset_issue"] += 1
+        elif prediction["risk_band"] == "excluded":
+            outcome = "excluded_missing_evidence"
+            counts["excluded_missing_evidence"] += 1
         else:
             detector_label = VERDICT_TO_LABEL[prediction["verdict"]]
             outcome = _outcome(review["label"], detector_label)
@@ -615,6 +671,9 @@ def score_against_gold(
             "reviewed": len(review_rows),
             "scored": sum(outcomes.values()),
             "technical_error": counts["technical_error"],
+            "format_violation": counts["format_violation"],
+            "dataset_issue": counts["dataset_issue"],
+            "excluded_missing_evidence": counts["excluded_missing_evidence"],
             "missing_gold_label": counts["missing_gold_label"],
             "missing_prediction": counts["missing_prediction"],
         },

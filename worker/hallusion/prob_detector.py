@@ -61,6 +61,10 @@ class _SingularHessian(ProbabilityModelError):
     """Internal signal that a Newton step is unavailable and a fallback is required."""
 
 
+class _NewtonFailure(ProbabilityModelError):
+    """Internal signal that Newton could not converge or find a descent step."""
+
+
 def _feature_names(detector_mode: str) -> tuple[str, ...]:
     if detector_mode == "single_sample":
         return SINGLE_SAMPLE_FEATURES
@@ -97,14 +101,19 @@ def _index_records(
 def _d1_context(
     d1_results: Sequence[Mapping[str, Any]] | None,
     allowed_samples: set[str],
+    run_id: str,
 ) -> tuple[dict[str, int | None], dict[str, dict[str, str]]]:
     if d1_results is None:
         return {}, {}
-    filtered = [
-        result
-        for result in d1_results
-        if any(str(sample_id) in allowed_samples for sample_id in result["sample_ids"])
-    ]
+    filtered = []
+    for result in d1_results:
+        result_run_id = str(result.get("run_id") or "")
+        if result_run_id != run_id:
+            raise ProbabilityModelError(
+                f"D1 result run_id {result_run_id!r} does not match Contract A run_id {run_id!r}"
+            )
+        if any(str(sample_id) in allowed_samples for sample_id in result["sample_ids"]):
+            filtered.append(result)
     flags = d1_flags_by_sample(filtered)
     findings: dict[str, dict[str, str]] = {}
     for result in filtered:
@@ -120,11 +129,17 @@ def _d1_context(
 def _ocr_context(
     ocr_records: Sequence[Mapping[str, Any]] | None,
     allowed_samples: set[str],
+    run_id: str,
 ) -> dict[str, Mapping[str, Any]]:
     if ocr_records is None:
         return {}
     indexed: dict[str, Mapping[str, Any]] = {}
     for record in ocr_records:
+        record_run_id = str(record.get("run_id") or "")
+        if record_run_id != run_id:
+            raise ProbabilityModelError(
+                f"OCR record run_id {record_run_id!r} does not match Contract A run_id {run_id!r}"
+            )
         sample_id = str(record["sample_id"])
         if sample_id not in allowed_samples:
             continue
@@ -438,10 +453,10 @@ def _newton_optimize(
                 break
             step /= 2.0
         if not accepted:
-            raise ProbabilityModelError("Newton optimizer could not find a descent step")
+            raise _NewtonFailure("Newton optimizer could not find a descent step")
         loss, gradient, hessian = _newton_system(matrix, labels, weights, intercepts)
         iterations = iteration
-    raise ProbabilityModelError(
+    raise _NewtonFailure(
         f"Newton optimizer did not converge within {NEWTON_MAX_ITERATIONS} iterations"
     )
 
@@ -515,7 +530,7 @@ def _fit_multinomial(
 ) -> tuple[list[list[float]], list[float], dict[str, Any]]:
     try:
         return _newton_optimize(matrix, labels)
-    except _SingularHessian:
+    except (_SingularHessian, _NewtonFailure):
         return _gradient_descent_optimize(matrix, labels)
 
 
@@ -663,6 +678,7 @@ def fit_prob_detector(
     run_ids = {record["run_id"] for record in dev_records_a}
     if len(run_ids) != 1:
         raise ProbabilityModelError("Probability fitting requires exactly one baseline run")
+    run_id = next(iter(run_ids))
     dev_keys = {(record["run_id"], record["sample_id"]) for record in dev_records_a}
     if len(dev_keys) != len(dev_records_a):
         raise ProbabilityModelError("Duplicate Dev Contract A sample in probability fitting")
@@ -680,8 +696,8 @@ def fit_prob_detector(
         label="Contract C",
     )
     dev_samples = {record["sample_id"] for record in dev_records_a}
-    ocr_by_sample = _ocr_context(ocr_records, dev_samples)
-    d1_flags, _d1_findings = _d1_context(d1_results, dev_samples)
+    ocr_by_sample = _ocr_context(ocr_records, dev_samples, run_id)
+    d1_flags, _d1_findings = _d1_context(d1_results, dev_samples, run_id)
 
     matrix: list[list[float]] = []
     labels: list[int] = []
@@ -736,7 +752,9 @@ def fit_prob_detector(
     if missing_or_small:
         raise ProbabilityModelError(
             f"Probability fitting requires at least {MIN_CLASS_SAMPLES} Dev samples per class; "
-            f"insufficient classes: {missing_or_small}"
+            f"insufficient classes: {missing_or_small}; "
+            f"per_class={dict(sorted(class_counts.items()))}; "
+            "collect more Dev samples for these causes before fitting."
         )
 
     standardized, means, scales = _standardize(matrix)
@@ -882,14 +900,15 @@ def predict_prob_detector(
     run_ids = {record["run_id"] for record in validated_a}
     if len(run_ids) != 1:
         raise ProbabilityModelError("Probability prediction requires exactly one baseline run")
+    run_id = next(iter(run_ids))
     perturb = _index_records(
         records_b,
         validator=validate_contract_b_record,
         label="Contract B",
     )
     samples = {record["sample_id"] for record in validated_a}
-    ocr_by_sample = _ocr_context(ocr_records, samples)
-    d1_flags, d1_findings = _d1_context(d1_results, samples)
+    ocr_by_sample = _ocr_context(ocr_records, samples, run_id)
+    d1_flags, d1_findings = _d1_context(d1_results, samples, run_id)
 
     predictions: list[dict[str, Any]] = []
     for record_a in validated_a:
@@ -923,7 +942,8 @@ def predict_prob_detector(
             extra_findings.append(dict(context["ocr_finding"]))
 
         is_technical_error = tier1["is_technical_error"] or context["ocr_status"] == "technical_error"
-        is_format_violation = tier1["is_format_violation"]
+        # Contract E forbids both error flags at once, so technical wins.
+        is_format_violation = tier1["is_format_violation"] and not is_technical_error
         if is_technical_error or is_format_violation or tier1["is_dataset_issue"]:
             reasons = list(tier1["exclusion_reasons"])
             if context["ocr_status"] == "technical_error":
@@ -1084,15 +1104,24 @@ def evaluate_prob_detector(
         if cause is None:
             excluded_counts["missing_cause_label"] += 1
             continue
-        if prediction["risk_band"] == "excluded":
-            if prediction["is_technical_error"]:
-                excluded_counts["technical_error"] += 1
-            elif prediction["is_format_violation"]:
-                excluded_counts["format_violation"] += 1
-            elif prediction["data_quality_flag"] is not None:
-                excluded_counts["dataset_issue"] += 1
-            else:
-                excluded_counts["missing_evidence"] += 1
+        exclusion_reason: str | None = None
+        if prediction["is_technical_error"] or cause["is_technical_error"]:
+            exclusion_reason = "technical_error"
+        elif prediction["is_format_violation"] or cause["is_format_violation"]:
+            exclusion_reason = "format_violation"
+        elif (
+            prediction["data_quality_flag"] is not None
+            or cause["data_quality_flag"] is not None
+        ):
+            exclusion_reason = "dataset_issue"
+        elif cause["incomplete_control_pair"]:
+            exclusion_reason = "incomplete_control_pair"
+        elif cause["cause"] not in CLASSES:
+            exclusion_reason = "unsupported_cause"
+        elif prediction["risk_band"] == "excluded":
+            exclusion_reason = "missing_evidence"
+        if exclusion_reason is not None:
+            excluded_counts[exclusion_reason] += 1
             continue
         scored.append((prediction, cause))
 
@@ -1101,10 +1130,15 @@ def evaluate_prob_detector(
     labels_inclusive = [int(cause["cause"] in {"LH", "Mix"}) for _prediction, cause in scored]
     p_hallucination = [float(prediction["p_hallucination"]) for prediction, _cause in scored]
     p_language = [float(prediction["p_language_hallucination"]) for prediction, _cause in scored]
-    p_language_inclusive = [
-        float(prediction["signals"]["p_language_hallucination_inclusive"])
-        for prediction, _cause in scored
-    ]
+    p_language_inclusive: list[float] = []
+    inclusive_fallbacks = 0
+    for prediction, _cause in scored:
+        signals = prediction.get("signals") or {}
+        inclusive_value = signals.get("p_language_hallucination_inclusive")
+        if inclusive_value is None:
+            inclusive_fallbacks += 1
+            inclusive_value = prediction["p_language_hallucination"]
+        p_language_inclusive.append(float(inclusive_value))
     cause_counts = Counter(cause["cause"] for _prediction, cause in scored)
     predicted_counts = Counter(prediction["predicted_cause"] for prediction, _cause in scored)
     return {
@@ -1115,6 +1149,7 @@ def evaluate_prob_detector(
             "excluded": len(test_predictions) - len(scored),
         },
         "excluded_counts": dict(sorted(excluded_counts.items())),
+        "inclusive_signal_fallbacks": inclusive_fallbacks,
         "cause_counts": {cause: cause_counts.get(cause, 0) for cause in CLASSES},
         "predicted_cause_counts": dict(sorted(predicted_counts.items())),
         "p_hallucination": evaluate_binary_scores(labels_hallucination, p_hallucination),

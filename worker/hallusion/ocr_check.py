@@ -42,23 +42,28 @@ _QUOTED_PATTERNS = (
     re.compile(r"(?<!\w)‘([^’\r\n]{1,200})’(?!\w)"),
 )
 _NUMBER_PATTERN = r"[-+]?\d[\d,]*(?:\.\d+)?"
-_NUMBER_RE = re.compile(_NUMBER_PATTERN)
+_NUMBER_TOKEN = rf"(?<![A-Za-z0-9_.^]){_NUMBER_PATTERN}(?![A-Za-z0-9_])"
+_NUMBER_RE = re.compile(_NUMBER_TOKEN)
 _DIRECT_NUMBER_RE = re.compile(
     r"\b(?:read|say|says|show|shows|display|displays|contain|contains|equal|equals)\b"
-    rf"[^?]{{0,40}}?({_NUMBER_PATTERN})",
+    rf"[^?]{{0,40}}?({_NUMBER_TOKEN})",
     re.IGNORECASE,
 )
 _DESCRIPTOR_NUMBER_RE = re.compile(
     r"\b(?:is|are|equals?)\s+(?:the\s+)?(?:number|value|price|total|amount)\s*"
-    rf"({_NUMBER_PATTERN})",
+    rf"({_NUMBER_TOKEN})",
+    re.IGNORECASE,
+)
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|without|missing|absent|different|neither|nor)\b|n't\b",
     re.IGNORECASE,
 )
 _COMPARISON_PATTERNS = (
     (
         re.compile(
-            rf"\bis\s+({_NUMBER_PATTERN})\s+"
+            rf"\bis\s+({_NUMBER_TOKEN})\s+"
             r"(larger|greater|bigger|higher|smaller|less|lower)\s+than\s+"
-            rf"({_NUMBER_PATTERN})\b",
+            rf"({_NUMBER_TOKEN})",
             re.IGNORECASE,
         ),
         {
@@ -73,7 +78,7 @@ _COMPARISON_PATTERNS = (
     ),
     (
         re.compile(
-            rf"\bare\s+({_NUMBER_PATTERN})\s+and\s+({_NUMBER_PATTERN})\s+equal\b",
+            rf"\bare\s+({_NUMBER_TOKEN})\s+and\s+({_NUMBER_TOKEN})\s+equal\b",
             re.IGNORECASE,
         ),
         {},
@@ -155,6 +160,40 @@ def normalize_ocr_text(text: Any) -> str:
     return re.sub(r"\s+", "", normalized)
 
 
+def _normalize_for_numbers(text: Any) -> str:
+    """Normalize exponents and thousands separators while keeping whitespace."""
+    normalized = str(text).casefold().translate(_SUPERSCRIPT_TRANSLATION)
+    normalized = re.sub(r"\^\s*([23])", r"\1", normalized)
+    return _THOUSANDS_SEPARATOR_RE.sub("", normalized)
+
+
+def _numbers_in_text(text: Any, *, collapse_whitespace: bool) -> set[Decimal]:
+    normalized = _normalize_for_numbers(text)
+    if collapse_whitespace:
+        normalized = re.sub(r"\s+", "", normalized)
+    values: set[Decimal] = set()
+    for token in _NUMBER_RE.findall(normalized):
+        parsed = _decimal(token)
+        if parsed is not None:
+            values.add(parsed)
+    return values
+
+
+def _strict_numbers(text: Any) -> set[Decimal]:
+    """Numbers separated by whitespace stay separate, so '100  50' is never '10050'."""
+    return _numbers_in_text(text, collapse_whitespace=False)
+
+
+def _collapsed_numbers(text: Any) -> set[Decimal]:
+    """Numbers after whitespace removal, used only to detect ambiguous matches."""
+    return _numbers_in_text(text, collapse_whitespace=True)
+
+
+def question_is_negated(question: str) -> bool:
+    """Report whether a question uses negation or contrast wording."""
+    return _NEGATION_RE.search(str(question)) is not None
+
+
 def _comparison_claim(question: str) -> dict[str, str] | None:
     for pattern, operators in _COMPARISON_PATTERNS:
         match = pattern.search(str(question))
@@ -189,6 +228,8 @@ def extract_question_targets(question: str) -> list[str]:
 
 def extract_question_claim(question: str) -> dict[str, Any] | None:
     """Return one conservative OCR-checkable claim, or None when evidence is too implicit."""
+    if question_is_negated(question):
+        return None
     comparison = _comparison_claim(question)
     if comparison is not None:
         return comparison
@@ -208,14 +249,46 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _resolve_image(image_ref: str, image_root: Path) -> Path:
-    root = Path(image_root).resolve()
-    candidate = (root / image_ref).resolve()
-    if not candidate.is_relative_to(root):
-        raise ValueError("image_path_escapes_root")
-    if not candidate.is_file():
+_IMAGE_REF_PREFIXES = (
+    "datasets/hallusionbench/images/",
+    "hallusionbench/images/",
+    "images/",
+)
+_IMAGE_SUFFIX_FALLBACKS = (".png", ".PNG")
+
+
+def _candidate_image_refs(image_ref: str) -> list[str]:
+    """Return the reference as written plus versions without known dataset prefixes."""
+    normalized = image_ref.replace("\\", "/").lstrip("/")
+    candidates = [normalized]
+    lowered = normalized.lower()
+    for prefix in _IMAGE_REF_PREFIXES:
+        if lowered.startswith(prefix):
+            candidates.append(normalized[len(prefix) :])
+    return candidates
+
+
+def _resolve_image(image_ref: Any, image_root: Path) -> Path:
+    """Resolve an image reference under root, tolerating prefixes and .png/.PNG case."""
+    if not isinstance(image_ref, str) or not image_ref.strip():
         raise ValueError("image_missing")
-    return candidate
+    root = Path(image_root).resolve()
+    for candidate_ref in _candidate_image_refs(image_ref):
+        candidate = (root / candidate_ref).resolve()
+        if not candidate.is_relative_to(root):
+            raise ValueError("image_path_escapes_root")
+        if candidate.is_file():
+            return candidate
+        for suffix in _IMAGE_SUFFIX_FALLBACKS:
+            alternative = candidate.with_suffix(suffix)
+            if alternative == candidate:
+                continue
+            resolved_alternative = alternative.resolve()
+            if not resolved_alternative.is_relative_to(root):
+                raise ValueError("image_path_escapes_root")
+            if resolved_alternative.is_file():
+                return resolved_alternative
+    raise ValueError("image_missing")
 
 
 def _png_short_side(image_path: Path) -> int | None:
@@ -407,11 +480,7 @@ def _evaluate_comparison(
     left_lines: list[OcrLine] = []
     right_lines: list[OcrLine] = []
     for line in lines:
-        numbers = {
-            parsed
-            for token in _NUMBER_RE.findall(normalize_ocr_text(line.text))
-            if (parsed := _decimal(token)) is not None
-        }
+        numbers = _strict_numbers(line.text)
         if left in numbers:
             left_lines.append(line)
         if right in numbers:
@@ -470,6 +539,11 @@ def detect_ocr(
         tier1 = analyze_record(validated)
         if not tier1["eligible"]:
             result.update(status="excluded", reasons=list(tier1["exclusion_reasons"]))
+            results.append(result)
+            continue
+
+        if question_is_negated(validated["question"]):
+            result["reasons"] = ["negated_question"]
             results.append(result)
             continue
 
@@ -546,12 +620,29 @@ def detect_ocr(
             )
         else:
             target = claim["target"]
-            matched = [
-                line for line in confident if target in normalize_ocr_text(line.text)
-            ]
+            target_value = _decimal(target)
+            if target_value is not None:
+                matched = [
+                    line for line in confident if target_value in _strict_numbers(line.text)
+                ]
+                if not matched:
+                    ambiguous = [
+                        line
+                        for line in confident
+                        if target_value in _collapsed_numbers(line.text)
+                    ]
+                    if ambiguous:
+                        result["reasons"] = ["numeric_match_ambiguous"]
+                        results.append(result)
+                        continue
+                claim_text = f"explicit numeric target {target!r}"
+            else:
+                matched = [
+                    line for line in confident if target in normalize_ocr_text(line.text)
+                ]
+                claim_text = f"explicit target {target!r}"
             evidence_lines = matched if matched else confident
             claim_truth = bool(matched)
-            claim_text = f"explicit target {target!r}"
 
         prediction = tier1["parsed_pred"]
         claim_supported = claim_truth == (prediction == "yes")
