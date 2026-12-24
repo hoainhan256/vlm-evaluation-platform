@@ -4,14 +4,14 @@ import random
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image
-
 GRAY_PIXEL_VALUE = 128
 SWAP_SEED = 42
 VISUAL_INPUTS = frozenset({1, 2})
 
 
 def make_gray_image(image: Image.Image | str | Path) -> Image.Image:
+    from PIL import Image
+
     if isinstance(image, Image.Image):
         source = image
     else:
