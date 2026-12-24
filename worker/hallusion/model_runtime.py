@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Callable
+from typing import Any
 
-from worker.model_adapters import GenerationRequest, ModelAdapterError, ModelInputError
+from worker.model_adapters import GenerationRequest, GenerationResult, ModelAdapterError, ModelInputError
 from worker.model_adapters.mmhal_models import MMHalModel, MMHalModelAdapter
 from worker.model_adapters.smolvlm2 import SmolVLM2Adapter, SmolVLM2Config
 
@@ -18,6 +19,25 @@ from .vcd import (
     VCDLogitsProcessor,
     add_diffusion_noise,
 )
+
+_VCD_IMAGE_KEYS = (
+    "pixel_values",
+    "pixel_values_videos",
+    "pixel_attention_mask",
+    "pixel_mask",
+    "input_image_embeds",
+    "image_pixel_values",
+    "image_attention_mask",
+    "image_sizes",
+    "image_grid_thw",
+    "video_grid_thw",
+    "input_features",
+    "input_features_mask",
+    "audio_input_features",
+    "audio_embed_sizes",
+    "audio_attention_mask",
+)
+_VCD_IMAGE_INPUT_CANDIDATES = ("input_image_embeds", "pixel_values", "image_pixel_values")
 
 
 def _move_inputs(inputs: Any, device: Any, dtype: Any = None) -> dict[str, Any]:
@@ -47,6 +67,120 @@ def _resize_longest(image: Any, longest_side: int) -> Any:
     return image.resize(size, Image.Resampling.LANCZOS)
 
 
+def _prepare_vcd_inputs(
+    model: Any,
+    input_ids: Any,
+    *,
+    past_key_values: Any,
+    attention_mask: Any,
+    position_ids: Any,
+    cache_position: Any,
+    extra: dict[str, Any],
+    first_step: bool,
+    use_cache: bool,
+    style: str,
+    accepted: set[str] | None,
+    has_var_kw: bool,
+) -> dict[str, Any]:
+    call_extra = dict(extra)
+    if not first_step and use_cache:
+        for key in _VCD_IMAGE_KEYS:
+            call_extra.pop(key, None)
+    for reserved in (
+        "input_ids",
+        "attention_mask",
+        "past_key_values",
+        "position_ids",
+        "cache_position",
+        "use_cache",
+        "next_sequence_length",
+        "is_first_iteration",
+        "decoder_attention_mask",
+        "decoder_position_ids",
+    ):
+        call_extra.pop(reserved, None)
+    prepare = getattr(model, "prepare_inputs_for_generation", None)
+    if not callable(prepare):
+        prepared = dict(call_extra)
+        prepared["input_ids"] = input_ids
+        prepared["use_cache"] = use_cache
+        if past_key_values is not None:
+            prepared["past_key_values"] = past_key_values
+        if attention_mask is not None:
+            prepared["attention_mask"] = attention_mask
+        if position_ids is not None:
+            prepared["position_ids"] = position_ids
+        if cache_position is not None:
+            prepared["cache_position"] = cache_position
+        return prepared
+
+    def allowed(name: str) -> bool:
+        return has_var_kw or accepted is None or name in accepted
+
+    call_kwargs: dict[str, Any] = {}
+    if style == "v5":
+        if allowed("next_sequence_length"):
+            call_kwargs["next_sequence_length"] = 1 if (use_cache and not first_step) else None
+        if allowed("past_key_values"):
+            call_kwargs["past_key_values"] = None if first_step else past_key_values
+        if allowed("attention_mask") and attention_mask is not None:
+            call_kwargs["attention_mask"] = attention_mask
+        if allowed("position_ids") and position_ids is not None:
+            call_kwargs["position_ids"] = position_ids
+        if allowed("is_first_iteration"):
+            call_kwargs["is_first_iteration"] = first_step
+        if allowed("use_cache"):
+            call_kwargs["use_cache"] = use_cache
+        for key, value in call_extra.items():
+            if allowed(key):
+                call_kwargs[key] = value
+    else:
+        if allowed("past_key_values"):
+            call_kwargs["past_key_values"] = past_key_values
+        if allowed("attention_mask") and attention_mask is not None:
+            call_kwargs["attention_mask"] = attention_mask
+        if allowed("position_ids") and position_ids is not None:
+            call_kwargs["position_ids"] = position_ids
+        if cache_position is not None and (
+            accepted is None
+            or "cache_position" in accepted
+            or (has_var_kw and style == "legacy")
+        ):
+            call_kwargs["cache_position"] = cache_position
+        if allowed("use_cache"):
+            call_kwargs["use_cache"] = use_cache
+        for key, value in call_extra.items():
+            if allowed(key):
+                call_kwargs[key] = value
+    prepared = prepare(input_ids, **call_kwargs)
+    if isinstance(prepared, dict):
+        return prepared
+    return dict(prepared)
+
+
+def _advance_vcd_kwargs(mapping: dict[str, Any], torch: Any) -> None:
+    mask = mapping.get("attention_mask")
+    if mask is not None and hasattr(mask, "shape"):
+        ones = torch.ones((mask.shape[0], 1), dtype=mask.dtype, device=mask.device)
+        mapping["attention_mask"] = torch.cat([mask, ones], dim=-1)
+    token_types = mapping.get("token_type_ids")
+    if token_types is not None and hasattr(token_types, "shape"):
+        mapping["token_type_ids"] = torch.cat([token_types, token_types[:, -1:]], dim=-1)
+    mm_types = mapping.get("mm_token_type_ids")
+    if mm_types is not None and hasattr(mm_types, "shape"):
+        mapping["mm_token_type_ids"] = torch.cat(
+            [mm_types, mm_types.new_zeros((mm_types.shape[0], 1))], dim=-1
+        )
+    position_ids = mapping.get("position_ids")
+    if position_ids is not None and hasattr(position_ids, "shape"):
+        required_dim = [1] * (position_ids.dim() - 1) + [-1]
+        next_pos = (
+            torch.arange(1, 2, dtype=position_ids.dtype, device=position_ids.device).view(*required_dim)
+            + position_ids[..., -1:]
+        )
+        mapping["position_ids"] = torch.cat([position_ids, next_pos], dim=-1)
+
+
 class _AutoHFAdapter:
     def __init__(
         self,
@@ -66,6 +200,7 @@ class _AutoHFAdapter:
         self._processor = None
         self._torch = None
         self._dtype = None
+        self._generation_config = None
 
     def load(self) -> None:
         if self._model is not None:
@@ -136,17 +271,25 @@ class _AutoHFAdapter:
                 pad_token_id=model.generation_config.pad_token_id,
                 use_cache=True,
             )
+            generate_kwargs: dict[str, bool] = {}
+            if request.output_scores:
+                generate_kwargs["return_dict_in_generate"] = True
+                generate_kwargs["output_scores"] = True
             with torch.inference_mode():
                 outputs = model.generate(
                     **inputs,
                     generation_config=generation,
-                    return_dict_in_generate=True,
-                    output_scores=True,
+                    **generate_kwargs,
                 )
-            sequence = outputs.sequences
+            sequence = outputs.sequences if hasattr(outputs, "sequences") else outputs
             tokens = sequence[0, inputs["input_ids"].shape[-1]:].tolist()
             answer = processor.decode(tokens, skip_special_tokens=True)
-            probs = extract_yes_no_probs(outputs.scores[0], self._tokenizer())
+            probs = None
+            if request.output_scores:
+                scores = getattr(outputs, "scores", None)
+                if not scores:
+                    raise ModelAdapterError(f"{self.spec['repo_id']} generate returned no scores")
+                probs = extract_yes_no_probs(scores[0], self._tokenizer())
         except (OSError, ValueError, RuntimeError) as exc:
             raise ModelAdapterError(f"{self.spec['repo_id']} generation failed: {exc}") from exc
         if not answer.strip():
@@ -236,7 +379,7 @@ class HallusionModelRuntime:
                 processor_revision=self.spec["revision"],
                 device=self.device,
                 local_files_only=self.local_files_only,
-                portable=self.device == "cpu",
+                portable=self.device == "cpu" or self.env == "kaggle" or self.dtype_name == "float16",
                 model_id=self.spec["repo_id"],
             )
             return SmolVLM2Adapter(config)
@@ -255,6 +398,7 @@ class HallusionModelRuntime:
                 device=self.device,
                 cache_dir=self.cache_dir,
                 local_files_only=self.local_files_only,
+                allow_float16_fallback=True,
             )
         if kind == "auto_hf":
             return _AutoHFAdapter(
@@ -368,6 +512,8 @@ class HallusionModelRuntime:
             question=prompt_text,
             image_path=Path(image_path) if image_path is not None else None,
             max_new_tokens=self.generation_defaults["max_new_tokens"],
+            allow_text_only=True,
+            output_scores=True,
         )
         result = self._adapter.generate(request)
         return {
@@ -388,6 +534,20 @@ class HallusionModelRuntime:
             outputs = model(**inputs, use_cache=False)
         logits = outputs.logits[:, -1, :]
         return extract_yes_no_probs(logits[0], self._tokenizer())
+
+    def _is_oom_error(self, exc: BaseException) -> bool:
+        torch = self._torch
+        if torch is not None:
+            candidates = [
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None),
+            ]
+            for candidate in candidates:
+                if isinstance(candidate, type) and isinstance(exc, candidate):
+                    return True
+        if type(exc).__name__ == "OutOfMemoryError":
+            return True
+        return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
     def vcd_generate(
         self,
@@ -410,7 +570,9 @@ class HallusionModelRuntime:
             generated, first_probs, finish_reason = self._greedy_vcd(
                 prompt_text, image_path, alpha, beta, noise_step, seed, sample_id, max_tokens, use_cache=True
             )
-        except (TypeError, ValueError, RuntimeError):
+        except (TypeError, ValueError, RuntimeError) as exc:
+            if isinstance(exc, ModelAdapterError) or self._is_oom_error(exc):
+                raise
             generated, first_probs, finish_reason = self._greedy_vcd(
                 prompt_text, image_path, alpha, beta, noise_step, seed, sample_id, max_tokens, use_cache=False
             )
@@ -443,11 +605,16 @@ class HallusionModelRuntime:
         model = self._adapter._model
         tokenizer = self._tokenizer()
         base = self._prepare_inputs(prompt_text, image_path)
-        if base.get("pixel_values") is None:
-            raise ModelInputError("VCD model inputs contain no pixel_values")
+        image_key = None
+        for candidate in _VCD_IMAGE_INPUT_CANDIDATES:
+            if base.get(candidate) is not None:
+                image_key = candidate
+                break
+        if image_key is None:
+            raise ModelInputError("VCD model inputs contain no image tensor")
         noisy_base = dict(base)
-        noisy_base["pixel_values"] = add_diffusion_noise(
-            base["pixel_values"], noise_step, seed=seed, sample_id=sample_id
+        noisy_base[image_key] = add_diffusion_noise(
+            base[image_key], noise_step, seed=seed, sample_id=sample_id
         )
         logits_processor = VCDLogitsProcessor(alpha=alpha, beta=beta)
         eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
@@ -456,8 +623,49 @@ class HallusionModelRuntime:
             eos_ids.update(int(value) for value in eos if isinstance(value, int) and not isinstance(value, bool))
         elif isinstance(eos, int) and not isinstance(eos, bool):
             eos_ids.add(eos)
-        dtype = base["input_ids"].dtype
-        device = base["input_ids"].device
+        initial_ids = base["input_ids"]
+        noisy_initial_ids = noisy_base["input_ids"]
+        dtype = initial_ids.dtype
+        device = initial_ids.device
+        prompt_len = int(initial_ids.shape[-1])
+        orig_kwargs = {key: value for key, value in base.items() if key != "input_ids"}
+        noisy_kwargs = {key: value for key, value in noisy_base.items() if key != "input_ids"}
+        prepare = getattr(model, "prepare_inputs_for_generation", None)
+        accepted: set[str] | None = None
+        has_var_kw = True
+        style = "legacy"
+        if callable(prepare):
+            try:
+                signature = inspect.signature(prepare)
+            except (TypeError, ValueError):
+                signature = None
+            if signature is not None:
+                params = signature.parameters
+                accepted = set(params)
+                has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+                if "next_sequence_length" in accepted or "is_first_iteration" in accepted:
+                    style = "v5"
+        if (
+            "position_ids" not in orig_kwargs
+            and style == "v5"
+            and hasattr(model, "_prepare_position_ids_for_generation")
+        ):
+            try:
+                prepared_positions = model._prepare_position_ids_for_generation(initial_ids, orig_kwargs)
+                if prepared_positions is not None:
+                    orig_kwargs["position_ids"] = prepared_positions
+                    noisy_kwargs["position_ids"] = (
+                        prepared_positions.clone() if hasattr(prepared_positions, "clone") else prepared_positions
+                    )
+            except Exception:
+                pass
+        if "position_ids" not in orig_kwargs:
+            attention_mask = orig_kwargs.get("attention_mask")
+            if attention_mask is not None and hasattr(attention_mask, "shape") and attention_mask.dim() == 2:
+                inferred = attention_mask.long().cumsum(-1) - 1
+                inferred = inferred.masked_fill(attention_mask == 0, 1)
+                orig_kwargs["position_ids"] = inferred
+                noisy_kwargs["position_ids"] = inferred.clone() if hasattr(inferred, "clone") else inferred
         generated: list[int] = []
         past_orig = None
         past_noisy = None
@@ -465,33 +673,73 @@ class HallusionModelRuntime:
         finish_reason = "length"
         with torch.inference_mode():
             for step in range(max_new_tokens):
+                first_step = step == 0
+                if generated:
+                    gen_tensor = torch.tensor([generated], dtype=dtype, device=device)
+                    full_ids = torch.cat([initial_ids, gen_tensor], dim=1)
+                    full_noisy_ids = torch.cat([noisy_initial_ids, gen_tensor], dim=1)
+                else:
+                    full_ids = initial_ids
+                    full_noisy_ids = noisy_initial_ids
+                seq_before = prompt_len + len(generated)
                 if use_cache:
-                    if past_orig is None:
-                        out_orig = model(**base, use_cache=True)
-                        out_noisy = model(**noisy_base, use_cache=True)
+                    if first_step:
+                        cache_position = torch.arange(prompt_len, dtype=torch.long, device=device)
                     else:
-                        last = torch.tensor([[generated[-1]]], dtype=dtype, device=device)
-                        out_orig = model(input_ids=last, past_key_values=past_orig, use_cache=True)
-                        out_noisy = model(input_ids=last, past_key_values=past_noisy, use_cache=True)
+                        cache_position = torch.tensor([seq_before - 1], dtype=torch.long, device=device)
+                    if style == "v5":
+                        ids_orig = full_ids
+                        ids_noisy = full_noisy_ids
+                    else:
+                        ids_orig = full_ids if first_step else full_ids[:, -1:]
+                        ids_noisy = full_noisy_ids if first_step else full_noisy_ids[:, -1:]
+                else:
+                    cache_position = torch.arange(seq_before, dtype=torch.long, device=device)
+                    ids_orig = full_ids
+                    ids_noisy = full_noisy_ids
+                orig_inputs = _prepare_vcd_inputs(
+                    model,
+                    ids_orig,
+                    past_key_values=past_orig if use_cache else None,
+                    attention_mask=orig_kwargs.get("attention_mask"),
+                    position_ids=orig_kwargs.get("position_ids"),
+                    cache_position=cache_position,
+                    extra=orig_kwargs,
+                    first_step=first_step,
+                    use_cache=use_cache,
+                    style=style,
+                    accepted=accepted,
+                    has_var_kw=has_var_kw,
+                )
+                noisy_inputs = _prepare_vcd_inputs(
+                    model,
+                    ids_noisy,
+                    past_key_values=past_noisy if use_cache else None,
+                    attention_mask=noisy_kwargs.get("attention_mask"),
+                    position_ids=noisy_kwargs.get("position_ids"),
+                    cache_position=cache_position,
+                    extra=noisy_kwargs,
+                    first_step=first_step,
+                    use_cache=use_cache,
+                    style=style,
+                    accepted=accepted,
+                    has_var_kw=has_var_kw,
+                )
+                out_orig = model(**orig_inputs)
+                out_noisy = model(**noisy_inputs)
+                if use_cache:
                     past_orig = getattr(out_orig, "past_key_values", None)
                     past_noisy = getattr(out_noisy, "past_key_values", None)
                     if past_orig is None or past_noisy is None:
                         raise RuntimeError("VCD model returned no KV cache")
-                else:
-                    full_orig = dict(base)
-                    full_noisy = dict(noisy_base)
-                    if generated:
-                        gen = torch.tensor([generated], dtype=dtype, device=device)
-                        full_orig["input_ids"] = torch.cat([base["input_ids"], gen], dim=1)
-                        full_noisy["input_ids"] = torch.cat([noisy_base["input_ids"], gen], dim=1)
-                        if full_orig.get("attention_mask") is not None and full_noisy.get("attention_mask") is not None:
-                            ones = torch.ones_like(gen)
-                            full_orig["attention_mask"] = torch.cat([base["attention_mask"], ones], dim=1)
-                            full_noisy["attention_mask"] = torch.cat([noisy_base["attention_mask"], ones], dim=1)
-                    out_orig = model(**full_orig, use_cache=False)
-                    out_noisy = model(**full_noisy, use_cache=False)
+                if first_step and use_cache:
+                    for key in _VCD_IMAGE_KEYS:
+                        orig_kwargs.pop(key, None)
+                        noisy_kwargs.pop(key, None)
+                _advance_vcd_kwargs(orig_kwargs, torch)
+                _advance_vcd_kwargs(noisy_kwargs, torch)
                 vcd_logits = logits_processor(out_orig.logits[:, -1, :], out_noisy.logits[:, -1, :])
-                if step == 0:
+                if first_step:
                     first_probs = extract_yes_no_probs(vcd_logits[0], tokenizer)
                 next_id = int(torch.argmax(vcd_logits, dim=-1)[0].item())
                 generated.append(next_id)

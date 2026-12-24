@@ -1,13 +1,22 @@
+import contextlib
+import copy
 import hashlib
 import json
 import math
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
-from worker.hallusion.model_runtime import HallusionModelRuntime
+from worker.hallusion.fixtures import build_fixture_contract_d
+from worker.hallusion.model_runtime import HallusionModelRuntime, _AutoHFAdapter
 from worker.hallusion.perturb import GRAY_PIXEL_VALUE, SWAP_SEED, build_swap_map, make_gray_image
 from worker.hallusion.probs import (
     NO_TOKEN_VARIANTS,
@@ -28,6 +37,7 @@ from worker.hallusion.schemas import (
     validate_contract_a_record,
     validate_contract_b_record,
     validate_contract_d_record,
+    write_jsonl,
 )
 from worker.hallusion.vcd import (
     VCD_DEFAULT_ALPHA,
@@ -39,9 +49,11 @@ from worker.hallusion.vcd import (
     build_sigmoid_schedule,
     noise_seed,
 )
-from worker.model_adapters import GenerationResult, ModelAdapterError
+from worker.model_adapters import GenerationRequest, GenerationResult, ModelAdapterError, ModelInputError
+from worker.model_adapters.mmhal_models import MMHAL_MODELS, MMHalModel, MMHalModelAdapter
 from worker.model_adapters.smolvlm2 import MODEL_REVISION as SMOLVLM2_REVISION
 from worker.model_adapters.smolvlm2 import MODEL_ID as SMOLVLM2_MODEL_ID
+from worker.model_adapters.smolvlm2 import SmolVLM2Adapter, SmolVLM2Config
 
 try:
     import torch
@@ -248,6 +260,33 @@ class FakeTokenizer:
         return [self.unk_token_id]
 
 
+class FakeBPETokenizer:
+    def __init__(self):
+        self.vocab = {
+            "Yes": 11,
+            "yes": 12,
+            " Yes": 15,
+            " yes": 16,
+            "YES": 17,
+            "No": 14,
+            "no": 18,
+            " No": 19,
+            " no": 20,
+            "NO": 21,
+        }
+        self.unk_token_id = 0
+
+    def convert_tokens_to_ids(self, token):
+        if token.startswith(" "):
+            return None
+        return self.vocab.get(token, self.unk_token_id)
+
+    def encode(self, text, add_special_tokens=False):
+        if text in self.vocab:
+            return [self.vocab[text]]
+        return [self.unk_token_id]
+
+
 class ProbsTests(unittest.TestCase):
     @unittest.skipUnless(torch is not None, "torch is not installed")
     def test_extract_yes_no_probs_normalizes_and_matches_margin(self):
@@ -306,6 +345,48 @@ class ProbsTests(unittest.TestCase):
             extract_yes_no_probs(torch.zeros(30), empty_tokenizer)
         self.assertEqual(find_single_token_ids(empty_tokenizer, YES_TOKEN_VARIANTS), [])
 
+    def test_find_single_token_ids_uses_bpe_encode_for_leading_space_variants(self):
+        tokenizer = FakeBPETokenizer()
+        yes_ids = find_single_token_ids(tokenizer, YES_TOKEN_VARIANTS)
+        no_ids = find_single_token_ids(tokenizer, NO_TOKEN_VARIANTS)
+        self.assertEqual(yes_ids, [11, 12, 15, 16, 17])
+        self.assertEqual(no_ids, [14, 18, 19, 20, 21])
+        self.assertIn(15, yes_ids)
+        self.assertIn(16, yes_ids)
+        self.assertIn(19, no_ids)
+        self.assertIn(20, no_ids)
+
+    @unittest.skipUnless(torch is not None, "torch is not installed")
+    def test_extract_includes_leading_space_bpe_tokens(self):
+        tokenizer = FakeBPETokenizer()
+        logits = torch.zeros(30)
+        logits[15] = 3.0
+        logits[19] = 1.0
+        probs = extract_yes_no_probs(logits, tokenizer)
+        self.assertEqual(probs["yes_token_ids"], [11, 12, 15, 16, 17])
+        self.assertEqual(probs["no_token_ids"], [14, 18, 19, 20, 21])
+        expected = torch.log_softmax(logits.float(), dim=-1)
+        yes_log = torch.logsumexp(expected[[11, 12, 15, 16, 17]], dim=-1)
+        no_log = torch.logsumexp(expected[[14, 18, 19, 20, 21]], dim=-1)
+        self.assertAlmostEqual(probs["p_yes"], float(torch.sigmoid(yes_log - no_log).item()), places=6)
+
+    @unittest.skipUnless(torch is not None, "torch is not installed")
+    def test_masked_vcd_logits_with_multiple_survivors_pass_contract_d(self):
+        tokenizer = FakeTokenizer()
+        logits = torch.full((30,), float("-inf"))
+        logits[11] = 0.0
+        logits[12] = 0.4
+        logits[20] = 0.0
+        probs = extract_yes_no_probs(logits, tokenizer)
+        self.assertAlmostEqual(probs["logit_no"], -100.0, places=6)
+        self.assertGreater(probs["p_yes"], 0.99)
+        self.assertAlmostEqual(probs["margin"], probs["logit_yes"] - probs["logit_no"], places=9)
+        record = copy.deepcopy(build_fixture_contract_d()[0])
+        record["yes_no_probs"] = probs
+        validated = validate_contract_d_record(record)
+        self.assertAlmostEqual(validated["yes_no_probs"]["margin"], probs["margin"], places=9)
+        self.assertEqual(validated["yes_no_probs"]["yes_token_ids"], [11, 12, 15])
+
 
 class VcdScheduleTests(unittest.TestCase):
     @unittest.skipUnless(torch is not None, "torch is not installed")
@@ -354,6 +435,7 @@ class VcdScheduleTests(unittest.TestCase):
         self.assertEqual(VCD_SCHEDULE_NAME, "sigmoid")
 
 
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class PerturbUnitTests(unittest.TestCase):
     def test_make_gray_image_keeps_size_and_fills_mid_gray(self):
         source = Image.new("RGB", (9, 7), (1, 2, 3))
@@ -398,6 +480,7 @@ class PerturbUnitTests(unittest.TestCase):
                 build_swap_map(visual[:1], seed=42)
 
 
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class RunnerBaselineTests(unittest.TestCase):
     def test_baseline_writes_contract_a_without_reference_keys(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -509,6 +592,7 @@ class RunnerBaselineTests(unittest.TestCase):
             self.assertTrue(failed[0]["error"])
 
 
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class RunnerPerturbTests(unittest.TestCase):
     def test_perturb_writes_contract_b_for_visual_samples_only(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -571,6 +655,7 @@ class RunnerPerturbTests(unittest.TestCase):
             self.assertTrue(failed[0]["error"])
 
 
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class RunnerVcdTests(unittest.TestCase):
     def test_vcd_contract_d_copies_v0_baseline_and_marks_visual_applied(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -645,6 +730,120 @@ class RunnerVcdTests(unittest.TestCase):
                 )
 
 
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class RunnerSafetyTests(unittest.TestCase):
+    def test_run_inference_rejects_output_equal_to_baseline_and_dataset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=baseline_output,
+                    mode="vcd",
+                    baseline_path=baseline_output,
+                )
+            with self.assertRaises(ValueError):
+                run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=src, mode="baseline")
+
+    def test_vcd_rejects_baseline_with_mismatched_model_or_revision(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            original = read_jsonl(baseline_output, validator=validate_contract_a_record)
+            for field, value in (
+                ("model_id", "other/model"),
+                ("model_revision", "0" * 40),
+                ("dataset_revision", "sha256:deadbeef"),
+            ):
+                tampered = copy.deepcopy(original)
+                for record in tampered:
+                    record[field] = value
+                write_jsonl(baseline_output, tampered, validator=validate_contract_a_record)
+                with self.assertRaises(ValueError):
+                    run_inference(
+                        FakeRuntime(),
+                        dataset_path=src,
+                        image_dir=img_dir,
+                        output_path=root / "vcd.jsonl",
+                        mode="vcd",
+                        baseline_path=baseline_output,
+                    )
+
+    def test_resume_rejects_mismatched_metadata_and_vcd_hyperparameters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            original = read_jsonl(baseline_output, validator=validate_contract_a_record)
+            tampered = copy.deepcopy(original)
+            for record in tampered:
+                record["run_id"] = "hb-other-run"
+            write_jsonl(baseline_output, tampered, validator=validate_contract_a_record)
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=baseline_output,
+                    mode="baseline",
+                    resume=True,
+                )
+            tampered = copy.deepcopy(original)
+            for record in tampered:
+                record["model_revision"] = "1" * 40
+            write_jsonl(baseline_output, tampered, validator=validate_contract_a_record)
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=baseline_output,
+                    mode="baseline",
+                    resume=True,
+                )
+            write_jsonl(baseline_output, original, validator=validate_contract_a_record)
+            vcd_output = root / "vcd.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+            )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=vcd_output,
+                    mode="vcd",
+                    baseline_path=baseline_output,
+                    resume=True,
+                    alpha=0.5,
+                )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=vcd_output,
+                    mode="vcd",
+                    baseline_path=baseline_output,
+                    resume=True,
+                    seed=7,
+                )
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class MergeTests(unittest.TestCase):
     def test_merge_validates_shards_and_reports_missing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -703,7 +902,54 @@ class MergeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 merge_jsonl([shard], shard)
 
+    def test_merge_rejects_mismatched_vcd_hyperparameters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            shard_one = root / "vcd_one.jsonl"
+            shard_two = root / "vcd_two.jsonl"
+            merged = root / "merged.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=shard_one,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=1.0,
+                limit=2,
+            )
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=shard_two,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.5,
+                offset=2,
+            )
+            with self.assertRaises(ValueError):
+                merge_jsonl([shard_one, shard_two], merged)
+            shard_two_records = read_jsonl(shard_two, validator=validate_contract_d_record)
+            for field, value in (
+                ("alpha", 0.5),
+                ("beta", 0.2),
+                ("noise_step", 400),
+                ("seed", 9),
+            ):
+                tampered = copy.deepcopy(shard_two_records)
+                for record in tampered:
+                    record["vcd_config"][field] = value
+                tampered_path = root / f"tampered_{field}.jsonl"
+                write_jsonl(tampered_path, tampered, validator=validate_contract_d_record)
+                with self.assertRaises(ValueError):
+                    merge_jsonl([shard_one, tampered_path], merged)
 
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
 class KaggleNotebookTests(unittest.TestCase):
     def test_write_kaggle_notebook_generates_valid_json(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -736,6 +982,23 @@ class KaggleNotebookTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 runner_main(["merge", "--inputs", str(shard), "--output", str(merged), "--expected-total", "9", "--strict"])
 
+    def test_notebook_uses_mode_glob_dynamic_baseline_and_validates_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for mode in ("baseline", "vcd"):
+                target = root / f"{mode}.ipynb"
+                write_kaggle_notebook(target, model_slug="smolvlm2-2.2b-instruct", mode=mode, offset=0, limit=300)
+                payload = json.loads(target.read_text(encoding="utf-8"))
+                sources = ["".join(cell["source"]) for cell in payload["cells"]]
+                setup, run_cell, merge_cell = sources[1], sources[2], sources[3]
+                self.assertIn("{MODE}_shard_*.jsonl", merge_cell)
+                self.assertIn("BASELINE_ARG", setup)
+                self.assertIn('if MODE == "vcd"', setup)
+                self.assertIn("{BASELINE_ARG}", run_cell)
+                self.assertNotIn("--baseline {BASE}", run_cell)
+            with self.assertRaises(HallusionSchemaError):
+                write_kaggle_notebook(root / "bad.ipynb", model_slug="missing-model-slug")
+
 
 class ModelRuntimeConfigTests(unittest.TestCase):
     def test_runtime_reads_shared_models_config_without_loading_torch(self):
@@ -754,11 +1017,615 @@ class ModelRuntimeConfigTests(unittest.TestCase):
         with self.assertRaises(HallusionSchemaError):
             HallusionModelRuntime("missing-model-slug")
 
+    def test_runtime_c5_configures_portable_and_float16_fallback_adapters(self):
+        smol_cases = (
+            ("kaggle", "cuda:0", None, True),
+            ("local", "cuda:0", "float16", True),
+            ("local", "cpu", None, True),
+            ("local", "cuda:0", None, False),
+        )
+        for env, device, dtype, expected_portable in smol_cases:
+            with self.subTest(env=env, device=device, dtype=dtype):
+                runtime = HallusionModelRuntime(
+                    "smolvlm2-2.2b-instruct",
+                    env=env,
+                    device=device,
+                    dtype=dtype,
+                )
+                adapter = runtime._create_adapter()
+                self.assertIsInstance(adapter, SmolVLM2Adapter)
+                self.assertEqual(adapter.config.portable, expected_portable)
+        qwen_runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="kaggle", device="cuda:0")
+        qwen_adapter = qwen_runtime._create_adapter()
+        self.assertIsInstance(qwen_adapter, MMHalModelAdapter)
+        self.assertTrue(qwen_adapter.allow_float16_fallback)
+        phi_runtime = HallusionModelRuntime("phi4-multimodal-instruct", env="kaggle", device="cuda:0")
+        phi_adapter = phi_runtime._create_adapter()
+        self.assertIsInstance(phi_adapter, MMHalModelAdapter)
+        self.assertTrue(phi_adapter.allow_float16_fallback)
+        direct = MMHalModelAdapter(MMHAL_MODELS["qwen3-vl-4b-instruct"], device="cuda:0")
+        self.assertFalse(direct.allow_float16_fallback)
+
     def test_generation_result_exposes_optional_yes_no_probs(self):
         result = GenerationResult(sample_id="s1", raw_response="Yes", elapsed_ms=1.0)
         self.assertIsNone(result.yes_no_probs)
         with_probs = GenerationResult(sample_id="s1", raw_response="Yes", elapsed_ms=1.0, yes_no_probs={"p_yes": 0.9})
         self.assertEqual(with_probs.yes_no_probs, {"p_yes": 0.9})
+
+
+class StubTokenizer:
+    def __init__(self):
+        self.vocab = {
+            "Yes": 11,
+            "yes": 12,
+            " Yes": 15,
+            " yes": 16,
+            "YES": 17,
+            "No": 14,
+            "no": 18,
+            " No": 19,
+            " no": 20,
+            "NO": 21,
+        }
+        self.unk_token_id = 0
+
+    def encode(self, text, add_special_tokens=False):
+        if text in self.vocab:
+            return [self.vocab[text]]
+        return [self.unk_token_id]
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return "Yes"
+
+
+class CallableStubTokenizer(StubTokenizer):
+    def __init__(self):
+        super().__init__()
+        self.call_args = []
+
+    def __call__(self, *args, **kwargs):
+        self.call_args.append((args, kwargs))
+        return RejectingBatch(
+            {
+                "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+                "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+            }
+        )
+
+
+class RejectingBatch(dict):
+    def __init__(self, data):
+        super().__init__(data)
+        self.to_calls = []
+
+    def to(self, *args, **kwargs):
+        self.to_calls.append((args, kwargs))
+        raise TypeError("BatchEncoding.to only accepts a device")
+
+
+class StubAutoProcessor:
+    def __init__(self, image_key="pixel_values", fail_text=False):
+        self.image_key = image_key
+        self.fail_text = fail_text
+        self.tokenizer = StubTokenizer()
+        self.calls = []
+
+    def apply_chat_template(self, messages, add_generation_prompt=True, tokenize=False):
+        parts = []
+        for item in messages[0]["content"]:
+            if item.get("type") == "text":
+                parts.append(item["text"])
+        return "\n".join(parts)
+
+    def __call__(self, text=None, images=None, return_tensors="pt", **kwargs):
+        self.calls.append({"text": text, "images": images, "return_tensors": return_tensors})
+        if images is None and self.fail_text:
+            raise TypeError("text-only processor unsupported")
+        data = {
+            "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+            "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+        }
+        if images is not None:
+            data[self.image_key] = torch.full((1, 2, 2, 2), 0.5, dtype=torch.float32)
+        return RejectingBatch(data)
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return "Yes"
+
+
+class StubGenerationConfig:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.eos_token_id = kwargs.get("eos_token_id")
+
+
+class StubGenerateModel:
+    def __init__(self):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(bos_token_id=1, eos_token_id=2, pad_token_id=0)
+        self.calls = []
+
+    def generate(self, **kwargs):
+        self.calls.append(kwargs)
+        input_ids = kwargs["input_ids"]
+        input_len = input_ids.shape[-1]
+        prompt = torch.full((1, input_len), 5, dtype=torch.long)
+        tokens = torch.tensor([[11, 2]], dtype=torch.long)
+        sequence = torch.cat([prompt, tokens], dim=1)
+        if kwargs.get("return_dict_in_generate"):
+            scores = torch.full((1, 30), -1.0, dtype=torch.float32)
+            scores[0, 11] = 4.0
+            scores[0, 14] = 1.0
+            return types.SimpleNamespace(sequences=sequence, scores=(scores,))
+        return sequence
+
+
+class StubScoreModel:
+    def __init__(self):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.calls = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 30, dtype=torch.float32)
+        logits[0, -1, 11] = 4.0
+        logits[0, -1, 15] = 3.5
+        logits[0, -1, 14] = 1.0
+        return types.SimpleNamespace(logits=logits)
+
+
+class StubCache:
+    def __init__(self, index):
+        self.index = index
+
+
+class StubVcdModel:
+    def __init__(self, image_key):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.image_key = image_key
+        self.prepare_calls = []
+        self.forward_calls = []
+        self._calls = 0
+
+    def prepare_inputs_for_generation(
+        self,
+        input_ids,
+        next_sequence_length=None,
+        past_key_values=None,
+        attention_mask=None,
+        position_ids=None,
+        is_first_iteration=False,
+        **kwargs,
+    ):
+        self.prepare_calls.append(
+            {
+                "input_ids_shape": tuple(input_ids.shape),
+                "next_sequence_length": next_sequence_length,
+                "past_key_values": past_key_values,
+                "attention_mask_shape": tuple(attention_mask.shape) if attention_mask is not None else None,
+                "position_ids_shape": tuple(position_ids.shape) if position_ids is not None else None,
+                "position_ids_last": position_ids[..., -1].tolist() if position_ids is not None else None,
+                "is_first_iteration": is_first_iteration,
+                "has_image_key": kwargs.get(self.image_key) is not None,
+                "image_kwargs": [
+                    key
+                    for key in kwargs
+                    if key in ("pixel_values", "input_image_embeds", "image_pixel_values", "image_sizes")
+                ],
+                "use_cache": kwargs.get("use_cache"),
+            }
+        )
+        if next_sequence_length is not None:
+            input_ids = input_ids[:, -next_sequence_length:]
+        prepared = {
+            "input_ids": input_ids,
+            "use_cache": kwargs.get("use_cache", True),
+            "past_key_values": past_key_values,
+        }
+        if attention_mask is not None:
+            prepared["attention_mask"] = attention_mask
+        if position_ids is not None:
+            if position_ids.shape[-1] != input_ids.shape[-1]:
+                position_ids = position_ids[..., -input_ids.shape[-1]:]
+            prepared["position_ids"] = position_ids
+        for key, value in kwargs.items():
+            if key == "use_cache":
+                continue
+            if (
+                not is_first_iteration
+                and kwargs.get("use_cache", True)
+                and key in ("pixel_values", "input_image_embeds", "image_pixel_values", "image_sizes", "image_grid_thw")
+            ):
+                continue
+            prepared[key] = value
+        return prepared
+
+    def __call__(self, **kwargs):
+        call_index = self._calls
+        self._calls += 1
+        step = call_index // 2
+        branch = "orig" if call_index % 2 == 0 else "noisy"
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 30, dtype=torch.float32)
+        if step == 0:
+            if branch == "orig":
+                logits[:, -1, 11] = 4.0
+                logits[:, -1, 12] = 4.0
+                logits[:, -1, 14] = 3.0
+            else:
+                logits[:, -1, 14] = 1.0
+        else:
+            logits[:, -1, 2] = 5.0
+            logits[:, -1, 11] = 1.0
+        cache = StubCache(call_index)
+        self.forward_calls.append(
+            {
+                "keys": sorted(kwargs.keys()),
+                "input_ids_shape": tuple(kwargs["input_ids"].shape),
+                "attention_mask_shape": tuple(kwargs["attention_mask"].shape)
+                if kwargs.get("attention_mask") is not None
+                else None,
+                "position_ids_last": kwargs["position_ids"][..., -1].tolist()
+                if kwargs.get("position_ids") is not None
+                else None,
+                "past_key_values": kwargs.get("past_key_values"),
+                "has_image_key": kwargs.get(self.image_key) is not None,
+                "returned_past": cache,
+            }
+        )
+        return types.SimpleNamespace(logits=logits, past_key_values=cache)
+
+
+class StubMMHalProcessor:
+    def __init__(self, fail_text=True):
+        self.fail_text = fail_text
+        self.tokenizer = CallableStubTokenizer()
+        self.calls = []
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
+        return "prompt"
+
+    def __call__(self, text=None, images=None, padding=True, return_tensors="pt", **kwargs):
+        self.calls.append({"text": text, "images": images})
+        if images is None and self.fail_text:
+            raise TypeError("processor text-only unsupported")
+        data = {
+            "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+            "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+        }
+        if images is not None:
+            data["pixel_values"] = torch.full((1, 2, 2, 2), 0.5, dtype=torch.float32)
+        return RejectingBatch(data)
+
+    def batch_decode(self, tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False):
+        return ["Yes"]
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class StubAdapterRuntimeTests(unittest.TestCase):
+    def _make_runtime(self, processor, model):
+        runtime = HallusionModelRuntime("smolvlm2-2.2b-instruct", env="local", device="cpu")
+        runtime._adapter = types.SimpleNamespace(
+            _processor=processor,
+            _model=model,
+            _dtype=torch.float32,
+        )
+        runtime._torch = torch
+        return runtime
+
+    def _write_image(self, root):
+        path = Path(root) / "in.png"
+        Image.new("RGB", (6, 4), (10, 20, 30)).save(path)
+        return path
+
+    def test_auto_hf_generate_uses_generation_result_and_opt_in_scores(self):
+        for image_key in ("pixel_values", "input_image_embeds"):
+            with self.subTest(image_key=image_key), tempfile.TemporaryDirectory() as folder:
+                image_path = self._write_image(folder)
+                processor = StubAutoProcessor(image_key=image_key)
+                model = StubGenerateModel()
+                adapter = _AutoHFAdapter(
+                    {"repo_id": "fake/repo"},
+                    device="cpu",
+                    cache_dir=None,
+                    local_files_only=True,
+                    dtype_name="float32",
+                )
+                adapter._torch = torch
+                adapter._dtype = torch.float32
+                adapter._generation_config = StubGenerationConfig
+                adapter._processor = processor
+                adapter._model = model
+                plain = adapter.generate(
+                    GenerationRequest(
+                        sample_id="s1",
+                        question="Is it yes?",
+                        image_path=image_path,
+                        max_new_tokens=2,
+                    )
+                )
+                self.assertEqual(plain.sample_id, "s1")
+                self.assertEqual(plain.raw_response, "Yes")
+                self.assertIsNone(plain.yes_no_probs)
+                self.assertNotIn("return_dict_in_generate", model.calls[-1])
+                self.assertNotIn("output_scores", model.calls[-1])
+                self.assertIn(image_key, model.calls[-1])
+                scored = adapter.generate(
+                    GenerationRequest(
+                        sample_id="s2",
+                        question="Is it yes?",
+                        image_path=image_path,
+                        max_new_tokens=2,
+                        output_scores=True,
+                    )
+                )
+                self.assertEqual(scored.raw_response, "Yes")
+                self.assertIsNotNone(scored.yes_no_probs)
+                self.assertGreater(scored.yes_no_probs["p_yes"], 0.5)
+                self.assertTrue(model.calls[-1]["return_dict_in_generate"])
+                self.assertTrue(model.calls[-1]["output_scores"])
+
+    def test_score_yesno_runs_stub_model_with_image_keys(self):
+        for image_key in ("pixel_values", "input_image_embeds"):
+            with self.subTest(image_key=image_key), tempfile.TemporaryDirectory() as folder:
+                image_path = self._write_image(folder)
+                model = StubScoreModel()
+                processor = StubAutoProcessor(image_key=image_key)
+                runtime = self._make_runtime(processor, model)
+                probs = runtime.score_yesno("Is it yes?", image_path)
+                self.assertGreater(probs["p_yes"], 0.5)
+                self.assertIn(image_key, model.calls[-1])
+                self.assertEqual(model.calls[-1]["use_cache"], False)
+                self.assertEqual(tuple(model.calls[-1]["attention_mask"].shape), (1, 3))
+
+    def test_greedy_vcd_prepares_each_branch_and_drops_images_after_first_step(self):
+        for image_key in ("pixel_values", "input_image_embeds", "image_pixel_values"):
+            with self.subTest(image_key=image_key), tempfile.TemporaryDirectory() as folder:
+                image_path = self._write_image(folder)
+                model = StubVcdModel(image_key)
+                processor = StubAutoProcessor(image_key=image_key)
+                runtime = self._make_runtime(processor, model)
+                result = runtime.vcd_generate(
+                    "Is it yes?",
+                    image_path,
+                    max_new_tokens=2,
+                    sample_id="s1",
+                )
+                self.assertEqual(result["raw_response"], "Yes")
+                self.assertEqual(result["finish_reason"], "stop")
+                self.assertEqual(result["generated_tokens"], 2)
+                self.assertIsNotNone(result["yes_no_probs"])
+                self.assertEqual(len(model.prepare_calls), 4)
+                self.assertEqual(len(model.forward_calls), 4)
+                first = model.prepare_calls[0]
+                self.assertIsNone(first["next_sequence_length"])
+                self.assertTrue(first["is_first_iteration"])
+                self.assertTrue(first["has_image_key"])
+                self.assertEqual(first["input_ids_shape"], (1, 3))
+                self.assertEqual(first["attention_mask_shape"], (1, 3))
+                self.assertEqual(first["position_ids_shape"], (1, 3))
+                self.assertEqual(first["position_ids_last"], [2])
+                second = model.prepare_calls[2]
+                self.assertEqual(second["next_sequence_length"], 1)
+                self.assertFalse(second["is_first_iteration"])
+                self.assertFalse(second["has_image_key"])
+                self.assertEqual(second["image_kwargs"], [])
+                self.assertEqual(second["input_ids_shape"], (1, 4))
+                self.assertEqual(second["attention_mask_shape"], (1, 4))
+                self.assertEqual(second["position_ids_shape"], (1, 4))
+                self.assertEqual(second["position_ids_last"], [3])
+                self.assertEqual(model.forward_calls[0]["input_ids_shape"], (1, 3))
+                self.assertEqual(model.forward_calls[2]["input_ids_shape"], (1, 1))
+                self.assertEqual(model.forward_calls[0]["position_ids_last"], [2])
+                self.assertEqual(model.forward_calls[2]["position_ids_last"], [3])
+                self.assertEqual(model.forward_calls[2]["attention_mask_shape"], (1, 4))
+                self.assertTrue(model.forward_calls[0]["has_image_key"])
+                self.assertTrue(model.forward_calls[1]["has_image_key"])
+                self.assertFalse(model.forward_calls[2]["has_image_key"])
+                self.assertFalse(model.forward_calls[3]["has_image_key"])
+                self.assertIsNone(model.forward_calls[0]["past_key_values"])
+                self.assertIsNone(model.forward_calls[1]["past_key_values"])
+                self.assertIs(model.forward_calls[2]["past_key_values"], model.forward_calls[0]["returned_past"])
+                self.assertIs(model.forward_calls[3]["past_key_values"], model.forward_calls[1]["returned_past"])
+                self.assertIsNot(
+                    model.forward_calls[2]["past_key_values"],
+                    model.forward_calls[3]["past_key_values"],
+                )
+
+    def test_vcd_generate_propagates_oom_without_cache_fallback(self):
+        errors = [RuntimeError("CUDA out of memory during VCD")]
+        oom_type = getattr(torch, "OutOfMemoryError", None)
+        if isinstance(oom_type, type):
+            errors.append(oom_type("out of memory"))
+        cuda_oom_type = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+        if isinstance(cuda_oom_type, type) and cuda_oom_type is not oom_type:
+            errors.append(cuda_oom_type("out of memory"))
+        named = type("OutOfMemoryError", (RuntimeError,), {})
+        errors.append(named("synthetic"))
+        for error in errors:
+            with self.subTest(error=type(error).__name__ + ":" + str(error)):
+                runtime = HallusionModelRuntime("smolvlm2-2.2b-instruct", env="local", device="cpu")
+                runtime._adapter = types.SimpleNamespace(_processor=object(), _model=object(), _dtype=torch.float32)
+                runtime._torch = torch
+                calls = []
+
+                def fake_greedy(*args, **kwargs):
+                    calls.append(kwargs.get("use_cache"))
+                    raise error
+
+                runtime._greedy_vcd = fake_greedy
+                with self.assertRaises(type(error)):
+                    runtime.vcd_generate("prompt", Path("dummy.png"), max_new_tokens=1, sample_id="s1")
+                self.assertEqual(calls, [True])
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class AdapterTextOnlyAndScoreFlagTests(unittest.TestCase):
+    def test_smolvlm2_gating_text_only_fallback_and_opt_in_scores(self):
+        config = SmolVLM2Config(device="cuda:0", portable=True)
+        adapter = SmolVLM2Adapter(config)
+        adapter._torch = torch
+        adapter._dtype = torch.float32
+        adapter._image = Image
+        adapter._generation_config = StubGenerationConfig
+        adapter._model = StubGenerateModel()
+        processor = StubAutoProcessor(fail_text=True)
+        fallback = CallableStubTokenizer()
+        processor.tokenizer = fallback
+        adapter._processor = processor
+        with self.assertRaises(ModelInputError):
+            adapter.generate(GenerationRequest(sample_id="s0", question="Is it yes?"))
+        result = adapter.generate(
+            GenerationRequest(
+                sample_id="s1",
+                question="Is it yes?",
+                max_new_tokens=2,
+                allow_text_only=True,
+            )
+        )
+        self.assertEqual(result.raw_response, "Yes")
+        self.assertIsNone(result.yes_no_probs)
+        self.assertEqual(len(fallback.call_args), 1)
+        self.assertNotIn("return_dict_in_generate", adapter._model.calls[-1])
+        self.assertNotIn("output_scores", adapter._model.calls[-1])
+        scored = adapter.generate(
+            GenerationRequest(
+                sample_id="s2",
+                question="Is it yes?",
+                max_new_tokens=2,
+                allow_text_only=True,
+                output_scores=True,
+            )
+        )
+        self.assertIsNotNone(scored.yes_no_probs)
+        self.assertGreater(scored.yes_no_probs["p_yes"], 0.5)
+        self.assertTrue(adapter._model.calls[-1]["return_dict_in_generate"])
+        self.assertTrue(adapter._model.calls[-1]["output_scores"])
+        self.assertIs(adapter._model.calls[-1]["input_ids"].dtype, torch.long)
+
+    def test_mmhal_qwen3_gating_text_only_fallback_and_opt_in_scores(self):
+        adapter = MMHalModelAdapter(
+            MMHAL_MODELS["qwen3-vl-4b-instruct"],
+            device="cpu",
+            cache_dir=None,
+            local_files_only=True,
+        )
+        adapter._torch = torch
+        adapter._model = StubGenerateModel()
+        processor = StubMMHalProcessor(fail_text=True)
+        adapter._processor = processor
+        with self.assertRaises(ModelInputError):
+            adapter.generate(GenerationRequest(sample_id="s0", question="Is it yes?"))
+        result = adapter.generate(
+            GenerationRequest(
+                sample_id="s1",
+                question="Is it yes?",
+                max_new_tokens=2,
+                allow_text_only=True,
+            )
+        )
+        self.assertEqual(result.raw_response, "Yes")
+        self.assertIsNone(result.yes_no_probs)
+        self.assertEqual(len(processor.tokenizer.call_args), 1)
+        self.assertNotIn("return_dict_in_generate", adapter._model.calls[-1])
+        self.assertNotIn("output_scores", adapter._model.calls[-1])
+        scored = adapter.generate(
+            GenerationRequest(
+                sample_id="s2",
+                question="Is it yes?",
+                max_new_tokens=2,
+                allow_text_only=True,
+                output_scores=True,
+            )
+        )
+        self.assertIsNotNone(scored.yes_no_probs)
+        self.assertGreater(scored.yes_no_probs["p_yes"], 0.5)
+        self.assertTrue(adapter._model.calls[-1]["return_dict_in_generate"])
+        self.assertTrue(adapter._model.calls[-1]["output_scores"])
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = Path(folder) / "in.png"
+            Image.new("RGB", (6, 4), (10, 20, 30)).save(image_path)
+            processor.fail_text = False
+            imaged = adapter.generate(
+                GenerationRequest(
+                    sample_id="s3",
+                    question="Is it yes?",
+                    image_path=image_path,
+                    max_new_tokens=2,
+                )
+            )
+            self.assertEqual(imaged.raw_response, "Yes")
+            self.assertIsNone(imaged.yes_no_probs)
+            self.assertTrue(processor.calls[-1]["images"])
+
+
+@unittest.skipUnless(torch is not None, "torch is required")
+class Qwen3FallbackTests(unittest.TestCase):
+    def test_qwen3_requires_bf16_by_default_and_allows_float16_fallback(self):
+        loaded = []
+
+        class FakeQwen3:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                loaded.append(kwargs)
+                model = cls()
+                model.repo = repo
+                return model
+
+            def eval(self):
+                return self
+
+        class FakeAutoModelForCausalLM:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                raise AssertionError("Phi4 path should not be used")
+
+        class FakeProcessor:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                return types.SimpleNamespace(repo=repo)
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.AutoModelForCausalLM = FakeAutoModelForCausalLM
+        fake_transformers.AutoProcessor = FakeProcessor
+        fake_transformers.Qwen3VLForConditionalGeneration = FakeQwen3
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}), mock.patch.object(
+            torch.cuda, "is_available", return_value=True
+        ), mock.patch.object(
+            torch.cuda, "device", return_value=contextlib.nullcontext()
+        ), mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(8 * 1024 ** 3, 8 * 1024 ** 3)
+        ), mock.patch.object(
+            torch.cuda, "is_bf16_supported", return_value=False
+        ), mock.patch.object(
+            torch.cuda, "empty_cache"
+        ):
+            strict = MMHalModelAdapter(
+                MMHAL_MODELS["qwen3-vl-4b-instruct"],
+                device="cuda:0",
+                cache_dir=None,
+                local_files_only=True,
+            )
+            with self.assertRaises(ModelAdapterError):
+                strict.load()
+            self.assertEqual(loaded, [])
+            strict.close()
+            fallback = MMHalModelAdapter(
+                MMHAL_MODELS["qwen3-vl-4b-instruct"],
+                device="cuda:0",
+                cache_dir=None,
+                local_files_only=True,
+                allow_float16_fallback=True,
+            )
+            fallback.load()
+            self.assertIsNotNone(fallback._model)
+            self.assertEqual(len(loaded), 1)
+            self.assertIs(loaded[0]["dtype"], torch.float16)
+            self.assertEqual(loaded[0]["device_map"], "auto")
+            fallback.close()
 
 
 if __name__ == "__main__":

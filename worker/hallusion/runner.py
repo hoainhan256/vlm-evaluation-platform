@@ -16,6 +16,7 @@ from .model_runtime import HallusionModelRuntime
 from .perturb import SWAP_SEED, build_swap_map, make_gray_image
 from .schemas import (
     HallusionSchemaError,
+    get_model_spec,
     guard_distinct_paths,
     read_jsonl,
     validate_contract_a_record,
@@ -301,6 +302,61 @@ def _load_existing_records(path: Path, validator: Any) -> dict[str, dict[str, An
     return records
 
 
+def _validate_baseline_matches(
+    baseline_records: Sequence[Mapping[str, Any]],
+    runtime: Any,
+    dataset_revision: str,
+) -> None:
+    for record in baseline_records:
+        sample_id = record["sample_id"]
+        if record["model_id"] != runtime.spec["repo_id"] or record["model_revision"] != runtime.spec["revision"]:
+            raise ValueError(
+                f"Baseline record {sample_id} model_id/model_revision does not match runtime"
+            )
+        if record["dataset_revision"] != dataset_revision:
+            raise ValueError(
+                f"Baseline record {sample_id} dataset_revision does not match dataset"
+            )
+
+
+def _validate_resume_records(
+    mode: str,
+    records: Sequence[Mapping[str, Any]],
+    runtime: Any,
+    run_id: str,
+    dataset_revision: str,
+    *,
+    alpha: float,
+    beta: float,
+    noise_step: int,
+    seed: int,
+) -> None:
+    for record in records:
+        sample_id = record["sample_id"]
+        if record["run_id"] != run_id:
+            raise ValueError(f"Resume record {sample_id} run_id does not match {run_id}")
+        if mode == "perturb":
+            continue
+        if record["model_id"] != runtime.spec["repo_id"] or record["model_revision"] != runtime.spec["revision"]:
+            raise ValueError(f"Resume record {sample_id} model_id/model_revision does not match runtime")
+        if record["dataset_revision"] != dataset_revision:
+            raise ValueError(f"Resume record {sample_id} dataset_revision does not match dataset")
+        if record["mode"] != mode:
+            raise ValueError(f"Resume record {sample_id} mode does not match {mode}")
+        if mode == "vcd":
+            config = record["vcd_config"]
+            actual = (
+                config["alpha"],
+                config["beta"],
+                config["noise_step"],
+                config["schedule"],
+                config["seed"],
+            )
+            expected = (float(alpha), float(beta), int(noise_step), VCD_SCHEDULE_NAME, int(seed))
+            if actual != expected:
+                raise ValueError(f"Resume record {sample_id} vcd_config does not match requested hyperparameters")
+
+
 def run_inference(
     runtime: Any,
     *,
@@ -326,7 +382,9 @@ def run_inference(
         raise ValueError("limit must be a non-negative integer or None")
     dataset_path = Path(dataset_path)
     output_path = Path(output_path)
+    baseline_input = Path(baseline_path) if baseline_path is not None else None
     image_root = Path(image_dir) if image_dir is not None else None
+    guard_distinct_paths([dataset_path, baseline_input], [output_path])
     if output_path.exists() and output_path.is_dir():
         raise ValueError(f"Output path is a directory: {output_path}")
     adapter = get_dataset_adapter("hallusionbench")
@@ -348,9 +406,10 @@ def run_inference(
         samples = loaded.samples
     baseline_by_id: dict[str, dict[str, Any]] = {}
     if mode == "vcd":
-        if baseline_path is None:
+        if baseline_input is None:
             raise ValueError("vcd mode requires baseline_path with Contract A records")
-        baseline_records = read_jsonl(Path(baseline_path), validator=validate_contract_a_record)
+        baseline_records = read_jsonl(baseline_input, validator=validate_contract_a_record)
+        _validate_baseline_matches(baseline_records, runtime, dataset_revision)
         baseline_by_id = {record["sample_id"]: record for record in baseline_records}
         missing_baseline = [
             sample.sample_id
@@ -365,6 +424,17 @@ def run_inference(
     completed_ids: set[str] = set()
     if resume and output_path.exists():
         existing = _load_existing_records(output_path, validator)
+        _validate_resume_records(
+            mode,
+            list(existing.values()),
+            runtime,
+            run_id,
+            dataset_revision,
+            alpha=alpha,
+            beta=beta,
+            noise_step=noise_step,
+            seed=seed,
+        )
         retained = [record for record in existing.values() if record["status"] == "completed"]
         completed_ids = {record["sample_id"] for record in retained}
         write_jsonl(output_path, retained, validator=validator)
@@ -431,6 +501,12 @@ def _validate_merge_consistency(mode: str, records: Sequence[Mapping[str, Any]])
     revision = records[0]["model_revision"]
     dataset_revision = records[0]["dataset_revision"]
     expected_mode = records[0]["mode"]
+    vcd_cfg = records[0]["vcd_config"] if mode == "vcd" else None
+    expected_vcd = (
+        (vcd_cfg["alpha"], vcd_cfg["beta"], vcd_cfg["noise_step"], vcd_cfg["schedule"], vcd_cfg["seed"])
+        if vcd_cfg is not None
+        else None
+    )
     for record in records:
         if record["run_id"] != run_id:
             raise ValueError(f"Inconsistent run_id between merged inputs: {record['sample_id']}")
@@ -442,6 +518,13 @@ def _validate_merge_consistency(mode: str, records: Sequence[Mapping[str, Any]])
             raise ValueError(f"dataset_revision mismatch in merged inputs at {record['sample_id']}")
         if record["mode"] != expected_mode:
             raise ValueError(f"mode mismatch in merged inputs at {record['sample_id']}")
+        if mode == "vcd":
+            cfg = record["vcd_config"]
+            actual = (cfg["alpha"], cfg["beta"], cfg["noise_step"], cfg["schedule"], cfg["seed"])
+            if actual != expected_vcd:
+                raise ValueError(
+                    f"Inconsistent vcd_config hyperparameters in merged inputs at {record['sample_id']}"
+                )
 
 
 def merge_jsonl(
@@ -522,6 +605,7 @@ def write_kaggle_notebook(
 ) -> Path:
     if mode not in _MODE_VALIDATORS:
         raise ValueError(f"Unsupported mode: {mode!r}")
+    get_model_spec(model_slug)
     target = Path(output_path)
     setup_cell = [
         f'MODEL_SLUG = "{model_slug}"\n',
@@ -532,25 +616,18 @@ def write_kaggle_notebook(
         'IMAGE_DIR = "/kaggle/input/hallusionbench/data"\n',
         'OUTPUT = f"/kaggle/working/artifacts/hallusion/{MODEL_SLUG}/{MODE}_shard_{OFFSET}_{LIMIT}.jsonl"\n',
         'BASE = "/kaggle/input/hallusionbench-baseline/baseline_records.jsonl"\n',
+        'BASELINE_ARG = f"--baseline {BASE}" if MODE == "vcd" else ""\n',
     ]
     run_cell = [
         "!pip install -q -r worker/requirements-smolvlm2.txt\n",
         "!python -m worker.hallusion.runner run \\\n",
         "  --model {MODEL_SLUG} --mode {MODE} --env kaggle \\\n",
         "  --dataset {DATASET} --image-dir {IMAGE_DIR} \\\n",
+        "  --output {OUTPUT} --offset {OFFSET} --limit {LIMIT} --resume {BASELINE_ARG}\n",
     ]
-    if mode == "vcd":
-        run_cell.extend(
-            [
-                "  --output {OUTPUT} --offset {OFFSET} --limit {LIMIT} --resume \\\n",
-                "  --baseline {BASE}\n",
-            ]
-        )
-    else:
-        run_cell.append("  --output {OUTPUT} --offset {OFFSET} --limit {LIMIT} --resume\n")
     merge_cell = [
         "!python -m worker.hallusion.runner merge \\\n",
-        "  --inputs /kaggle/working/artifacts/hallusion/{MODEL_SLUG}/*.jsonl \\\n",
+        "  --inputs /kaggle/working/artifacts/hallusion/{MODEL_SLUG}/{MODE}_shard_*.jsonl \\\n",
         "  --output /kaggle/working/artifacts/hallusion/{MODEL_SLUG}/{MODE}_records.jsonl \\\n",
         "  --dataset {DATASET}\n",
     ]
