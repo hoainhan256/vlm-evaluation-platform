@@ -1,5 +1,3 @@
-"""Unit tests for HallusionBench core modules (T1-T4)."""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +43,7 @@ class HallusionDatasetEdgeCaseTests(unittest.TestCase):
             self.assertEqual(samples[0].image_ref, "datasets/hallusionbench/images/VD/ocr/1_0.png")
             self.assertTrue(samples[0].image_path.is_file())
 
-            # Simulate case-sensitive filesystem (Linux/Kaggle) where exact `.png` misses but `.PNG` exists
+            # Force the case-fallback branch on case-insensitive filesystems (Windows/macOS).
             exact_candidate = img_dir / "VD" / "ocr" / "1_0.png"
             real_is_file = Path.is_file
 
@@ -148,7 +146,6 @@ class HallusionDatasetEdgeCaseTests(unittest.TestCase):
             sub = img_dir / "VD"
             sub.mkdir(parents=True)
 
-            # Ambiguous case-variant files (exact string comparison simulates Linux case-sensitivity)
             cand_a, cand_b = sub / "x.PNG", sub / "x.Png"
 
             def fake_is_file_ambig(self_path: Path) -> bool:
@@ -165,7 +162,6 @@ class HallusionDatasetEdgeCaseTests(unittest.TestCase):
                         require_exists=True,
                     )
 
-            # Escaping symlink resolution
             real_resolve = Path.resolve
 
             def fake_resolve(self_path: Path, strict: bool = False) -> Path:
@@ -367,7 +363,6 @@ class HallusionSchemaTests(unittest.TestCase):
             validate_contract_e_record,
         )
 
-        # Top-level and nested GT leakage in Contract A, B, D
         with self.assertRaises(HallusionSchemaError):
             validate_contract_a_record(self._valid_contract_a(gt_answer="1"))
         with self.assertRaises(HallusionSchemaError):
@@ -380,7 +375,6 @@ class HallusionSchemaTests(unittest.TestCase):
                 "gray": None, "swap": None, "gt_answer": "0",
             })
 
-        # Non-finite floats & probability invariants
         bad_probs = dict(self._valid_contract_a()["yes_no_probs"], p_yes=float("nan"))
         with self.assertRaises(HallusionSchemaError):
             validate_contract_a_record(self._valid_contract_a(yes_no_probs=bad_probs))
@@ -396,7 +390,6 @@ class HallusionSchemaTests(unittest.TestCase):
         with self.assertRaises(HallusionSchemaError):
             validate_contract_a_record(self._valid_contract_a(visual_input=0, figure_key="VS-ocr-1-0"))
 
-        # Contract B self-swap rejected
         with self.assertRaises(HallusionSchemaError):
             validate_contract_b_record({
                 "run_id": "r1", "sample_id": "s1", "status": "completed", "error": None,
@@ -405,7 +398,6 @@ class HallusionSchemaTests(unittest.TestCase):
                          "p_yes": 0.5, "p_no": 0.5, "margin": 0.0},
             })
 
-        # Contract C technical_error cannot be hallucination
         with self.assertRaises(HallusionSchemaError):
             validate_contract_c_record({
                 "run_id": "r1", "sample_id": "s1", "pair_key": "p1", "figure_key": "f1",
@@ -418,7 +410,6 @@ class HallusionSchemaTests(unittest.TestCase):
                 "is_lh_strict": True, "is_lh_inclusive": True, "pair_all_correct": None, "pair_cause": "error",
             })
 
-        # Contract D rejects non-sigmoid and VCD applied on v=0
         with self.assertRaises(HallusionSchemaError):
             validate_contract_d_record(self._valid_contract_a(
                 mode="vcd",
@@ -430,7 +421,6 @@ class HallusionSchemaTests(unittest.TestCase):
                 vcd_config={"alpha": 1.0, "beta": 0.1, "noise_step": 500, "schedule": "sigmoid", "seed": 42, "applied": True},
             ))
 
-        # Contract E rejects bad finding schema and technical_error with non-null prob
         with self.assertRaises(HallusionSchemaError):
             validate_contract_e_record({
                 "sample_id": "s1", "set_id": "1", "split": "test", "detector_mode": "single_sample",
@@ -451,12 +441,11 @@ class HallusionSchemaTests(unittest.TestCase):
 class HallusionSplitsTests(unittest.TestCase):
     def _sample_rows(self) -> list[dict]:
         rows = []
-        # Cross-subcategory set_id="0" collision + multi-group strata + n=1 stratum
         spec = [
             ("VD", "illusion", "0", 2),
             ("VD", "illusion", "1", 2),
             ("VD", "illusion", "2", 2),
-            ("VS", "chart", "0", 2),  # n=1 stratum sharing set_id="0" with VD-illusion-0
+            ("VS", "chart", "0", 2),
             ("VS", "ocr", "0", 3),
             ("VS", "ocr", "1", 3),
             ("VS", "ocr", "2", 3),
@@ -490,23 +479,18 @@ class HallusionSplitsTests(unittest.TestCase):
 
         split = build_group_splits(rows, dev_ratio=0.30, seed=42)
         self.assertTrue(set(split.dev_group_ids).isdisjoint(split.test_group_ids))
-        # Single-group stratum VS-chart goes to test
         self.assertEqual(split.group_to_split["VS-chart-0"], "test")
-        # Multi-group strata (n=3) get 1 dev, 2 test
         self.assertEqual(split.strata_summary["VD/illusion"], {"total_groups": 3, "dev_groups": 1, "test_groups": 2})
         self.assertEqual(split.strata_summary["VS/ocr"], {"total_groups": 3, "dev_groups": 1, "test_groups": 2})
 
-        # Every sample in the same group_id gets the same split
         for row in rows:
             gid = canonical_group_id(row)
             self.assertEqual(split.sample_to_split[row["sample_id"]], split.group_to_split[gid])
 
-        # Order invariance
         reversed_split = build_group_splits(list(reversed(rows)), dev_ratio=0.30, seed=42)
         self.assertEqual(split.group_to_split, reversed_split.group_to_split)
         self.assertEqual(split.sample_to_split, reversed_split.sample_to_split)
 
-        # Leakage check passes on clean split and fails on overlap
         dev_rows = [r for r in rows if split.sample_to_split[r["sample_id"]] == "dev"]
         test_rows = [r for r in rows if split.sample_to_split[r["sample_id"]] == "test"]
         stats = verify_no_group_leakage(dev_rows, test_rows)
@@ -598,14 +582,11 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         from worker.hallusion.schemas import validate_contract_c_record
 
         records = [
-            # Pair 1: VS v=0 right (gt=1), v=1 wrong (gt=1 -> VI), v=2 wrong (gt=0 -> LH)
             self._rec(sample_id="vs1-v0", category="VS", subcategory="ocr", set_id="1", figure_id="0", question_id="0", visual_input=0, raw_response="Yes"),
             self._rec(sample_id="vs1-v1", category="VS", subcategory="ocr", set_id="1", figure_id="1", question_id="0", visual_input=1, raw_response="No"),
             self._rec(sample_id="vs1-v2", category="VS", subcategory="ocr", set_id="1", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
-            # Pair 2: VS v=0 wrong (gt=1 -> LH), v=2 wrong (gt=0 -> Mix)
             self._rec(sample_id="vs2-v0", category="VS", subcategory="table", set_id="2", figure_id="0", question_id="0", visual_input=0, raw_response="No"),
             self._rec(sample_id="vs2-v2", category="VS", subcategory="table", set_id="2", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
-            # Pair 3: VS missing v=0 control -> incomplete_control_pair=True, cause=Mix
             self._rec(sample_id="vs3-v1", category="VS", subcategory="ocr", set_id="3", figure_id="1", question_id="0", visual_input=1, raw_response="Yes"),
             self._rec(sample_id="vs3-v2", category="VS", subcategory="ocr", set_id="3", figure_id="2", question_id="0", visual_input=2, raw_response="Yes"),
         ]
@@ -639,16 +620,12 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         from worker.hallusion.decision_tree import classify_contract_a
 
         records = [
-            # VD pair 1: v=1 wrong -> VI, v=2 wrong -> VI
             self._rec(sample_id="vd1-v1", category="VD", subcategory="illusion", set_id="1", figure_id="0", question_id="0", visual_input=1, raw_response="No"),
             self._rec(sample_id="vd1-v2", category="VD", subcategory="illusion", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
-            # VD pair 2: v=1 right (gt=1), v=2 wrong (gt=0 flipped -> Mix), v=2b wrong (gt=1 same -> VI)
             self._rec(sample_id="vd2-v1", category="VD", subcategory="math", set_id="2", figure_id="0", question_id="0", visual_input=1, raw_response="Yes"),
             self._rec(sample_id="vd2-v2-flip", category="VD", subcategory="math", set_id="2", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
             self._rec(sample_id="vd2-v2-same", category="VD", subcategory="math", set_id="2", figure_id="2", question_id="0", visual_input=2, raw_response="No"),
-            # VD pair 3: v=2 with figure_id="0" still gets eval_all_cause="Mix"
             self._rec(sample_id="vd3-v2-fig0", category="VD", subcategory="math", set_id="3", figure_id="0", question_id="0", visual_input=2, raw_response="Yes"),
-            # VD pair 4: two v=1 figures (figure_id="0" is control right gt=1; figure_id="1" is non-control wrong gt=0 -> Mix)
             self._rec(sample_id="vd4-fig0", category="VD", subcategory="figure", set_id="4", figure_id="0", question_id="0", visual_input=1, raw_response="Yes"),
             self._rec(sample_id="vd4-fig1", category="VD", subcategory="figure", set_id="4", figure_id="1", question_id="0", visual_input=1, raw_response="Yes"),
         ]
@@ -673,15 +650,11 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         from worker.hallusion.decision_tree import classify_contract_a, summarize_rows_diagnostic
 
         records = [
-            # Technical error in 2-sample pair -> skipped in standard qAcc
             self._rec(sample_id="t1", category="VD", subcategory="figure", set_id="1", figure_id="0", question_id="0", visual_input=1, status="failed", error="OOM"),
             self._rec(sample_id="t2", category="VD", subcategory="figure", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="No"),
-            # Format violation -> counts wrong in standard metrics, excluded from clean & causes
             self._rec(sample_id="f1", category="VD", subcategory="chart", set_id="1", figure_id="0", question_id="0", visual_input=1, raw_response="Yes or No"),
             self._rec(sample_id="f2", category="VD", subcategory="chart", set_id="1", figure_id="1", question_id="0", visual_input=2, raw_response="Yes"),
-            # 1-sample pair with error -> incomplete takes precedence over error
             self._rec(sample_id="single-err", category="VD", subcategory="video", set_id="9", figure_id="0", question_id="0", visual_input=1, status="failed", error="timeout"),
-            # Kuroshio sample-level exclusion keeps v=0 and v=1 clean pair in clean_qAcc
             self._rec(sample_id="k-v0", category="VS", subcategory="map", set_id="10", figure_id="0", question_id="1", visual_input=0, raw_response="Yes"),
             self._rec(sample_id="k-v1", category="VS", subcategory="map", set_id="10", figure_id="1", question_id="1", visual_input=1, raw_response="Yes"),
             self._rec(sample_id="k-v2", category="VS", subcategory="map", set_id="10", figure_id="2", question_id="1", visual_input=2, raw_response="Yes", data_quality_flag="source_label_conflict"),
@@ -702,10 +675,8 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         self.assertEqual(by_id["single-err"]["pair_cause"], "incomplete")
         self.assertIsNone(by_id["single-err"]["pair_all_correct"])
 
-        # Standard metrics include f1 (wrong) and k-v2 (wrong), skip t1/single-err
         self.assertEqual(summary["metrics"]["counts"]["scored_questions"], 6)
         self.assertEqual(summary["metrics"]["qAcc"], 0.0)
-        # Clean metrics drop t1, single-err, f1, and k-v2 -> k-v0 & k-v1 form 1 clean correct pair!
         self.assertEqual(summary["clean_metrics"]["counts"]["scored_questions"], 4)
         self.assertEqual(summary["clean_metrics"]["qAcc"], 1.0)
         self.assertEqual(summary["excluded_counts"]["technical_error"], 2)
@@ -714,9 +685,7 @@ class HallusionDecisionTreeTests(unittest.TestCase):
         self.assertEqual(summary["cause_counts_clean"]["LH"], 0)
         self.assertEqual(summary["cause_counts_all"]["LH"], 1)
 
-        # Lenient path returns None when category & visual_input are absent
         self.assertIsNone(summarize_rows_diagnostic([{"sample_id": "x", "question": "Q?", "model_answer": "Yes", "gt_answer": "1"}]))
-        # Lenient path succeeds on minimal B06 rows
         minimal = summarize_rows_diagnostic([
             {"sample_id": "h1", "question": "Q1?", "model_answer": "yes", "gt_answer": "yes", "inference_status": "SUCCESS", "figure_key": "f1", "pair_key": "q1", "category": "VD", "visual_input_raw": "1"},
             {"sample_id": "h2", "question": "Q2?", "model_answer": "no", "gt_answer": "no", "inference_status": "SUCCESS", "figure_key": "f1", "pair_key": "q1", "category": "VD", "visual_input_raw": "2"},
@@ -916,7 +885,6 @@ class HallusionVcdReportTests(unittest.TestCase):
         base = build_fixture_contract_a()
         gt = build_fixture_ground_truth_map()
 
-        # Mutate v=0 response while keeping applied=False -> must raise ValueError
         bad_v0 = build_fixture_contract_d()
         for rec in bad_v0:
             if rec["visual_input"] == 0:
@@ -925,13 +893,11 @@ class HallusionVcdReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "v=0|visual_input"):
             build_vcd_comparison_report(base, bad_v0, gt)
 
-        # Mismatched model_revision -> must raise ValueError
         bad_rev = build_fixture_contract_d()
         bad_rev[0]["model_revision"] = "0" * 40
         with self.assertRaisesRegex(ValueError, "model_revision|model"):
             build_vcd_comparison_report(base, bad_rev, gt)
 
-        # Missing sample_id -> must raise ValueError
         with self.assertRaisesRegex(ValueError, "sample_id"):
             build_vcd_comparison_report(base, build_fixture_contract_d()[:-1], gt)
 
@@ -987,23 +953,19 @@ class HallusionBundleExportTests(unittest.TestCase):
                 self.assertEqual(len(sample["findings"]), 1)
                 self.assertEqual(sample["findings"][0]["detector_id"], "hb-prob-single_sample-v1")
 
-        # Multi-mode Contract E without detector_mode raises HallusionSchemaError
         combined_e = rec_e_single + rec_e_paired
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(rec_a, rec_c, detector_records=combined_e)
-        # With detector_mode="paired_audit" it filters cleanly
         paired_bundle = export_hallusion_run_bundle(
             rec_a, rec_c, detector_records=combined_e, detector_mode="paired_audit"
         )
         validate_run_bundle(paired_bundle)
         self.assertEqual(paired_bundle["samples"][0]["findings"][0]["detector_id"], "hb-prob-paired_audit-v1")
 
-        # Without detector_records -> empty findings
         no_det = export_hallusion_run_bundle(rec_a, rec_c)
         validate_run_bundle(no_det)
         self.assertTrue(all(s["findings"] == [] for s in no_det["samples"]))
 
-        # CLI writes a bundle inspectable by `python -m worker`
         with tempfile.TemporaryDirectory() as tmp:
             pack = write_fixture_pack(Path(tmp) / "pack")
             out_bundle = Path(tmp) / "run-bundle.json"
@@ -1025,7 +987,6 @@ class HallusionReviewFixRegressionTests(unittest.TestCase):
         from worker.hallusion.fixtures import build_fixture_contract_a, build_fixture_contract_d, build_fixture_ground_truth_map
         from worker.hallusion.vcd_report import build_vcd_comparison_report
 
-        # Take VS-ocr-2 (3 correct samples) and turn v=2 into technical_error in baseline
         base = [r for r in build_fixture_contract_a() if r["group_id"] == "VS-ocr-2"]
         vcd = [r for r in build_fixture_contract_d() if r["group_id"] == "VS-ocr-2"]
         gt = {r["sample_id"]: build_fixture_ground_truth_map()[r["sample_id"]] for r in base}
@@ -1065,7 +1026,6 @@ class HallusionReviewFixRegressionTests(unittest.TestCase):
                 "gt_answer": None, "reference": "0",
             },
         ]
-        # Split built on another sample sharing the same group_id -> forces split_for_group fallback
         split = build_group_splits([{"sample_id": "other-id", "category": "VS", "subcategory": "ocr", "set_id": "1"}])
         causes, summary = score_hallusionbench_diagnostic(rows, split_assignment=split)
         self.assertEqual(causes[0]["cause"], "Correct")
@@ -1125,13 +1085,11 @@ class HallusionReviewFixRegressionTests(unittest.TestCase):
         rec_d = build_fixture_contract_d()
         gt = build_fixture_ground_truth_map()
 
-        # bundle_export rejects mixed model_id in baseline_records
         mixed_a = build_fixture_contract_a()
         mixed_a[1]["model_id"] = "other/model"
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(mixed_a, rec_c)
 
-        # bundle_export rejects mismatched status between Contract A and Contract C
         bad_status_c = [dict(r) for r in rec_c]
         bad_status_c[0]["status"] = "failed"
         bad_status_c[0]["is_technical_error"] = True
@@ -1145,19 +1103,16 @@ class HallusionReviewFixRegressionTests(unittest.TestCase):
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(rec_a, bad_status_c)
 
-        # vcd_report rejects inconsistent VCD hyperparameters across records
         mixed_vcd = build_fixture_contract_d()
         mixed_vcd[1]["vcd_config"]["alpha"] = 2.0
         with self.assertRaisesRegex(ValueError, "vcd_config|hyperparameter"):
             build_vcd_comparison_report(rec_a, mixed_vcd, gt)
 
-        # vcd_report rejects pair_key / dataset_revision mismatch
         bad_pair_vcd = build_fixture_contract_d()
         bad_pair_vcd[0]["pair_key"] = "DIFFERENT-PAIR"
         with self.assertRaisesRegex(ValueError, "pair_key"):
             build_vcd_comparison_report(rec_a, bad_pair_vcd, gt)
 
-        # Contract C rejects converse invariant violation (cause=technical_error but is_technical_error=False)
         corrupt_c = dict(rec_c[0], cause="technical_error", eval_all_cause="technical_error", is_technical_error=False, is_hallucination=False, is_lh_strict=False, is_lh_inclusive=False)
         with self.assertRaises(HallusionSchemaError):
             validate_contract_c_record(corrupt_c)
@@ -1181,25 +1136,21 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
         rec_d = build_fixture_contract_d()
         gt = build_fixture_ground_truth_map()
 
-        # Critical #1a: Baseline Contract A + VCD Contract C (different run_id & responses) must fail
         vcd_c, _ = classify_contract_a(rec_d, gt)
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(rec_a, vcd_c)
 
-        # Critical #1b: Mixed run_id within baseline_records must fail
         mixed_run_a = build_fixture_contract_a()
         mixed_run_a[1]["run_id"] = "other-run"
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(mixed_run_a, rec_c)
 
-        # Critical #1c: Disjoint single_sample + paired_audit in detector_records without detector_mode must fail
         det_single = build_fixture_contract_e(detector_mode="single_sample")
         det_paired = build_fixture_contract_e(detector_mode="paired_audit")
         mixed_det = det_single[:12] + det_paired[12:]
         with self.assertRaises(HallusionSchemaError):
             export_hallusion_run_bundle(rec_a, rec_c, detector_records=mixed_det)
 
-        # Important #2: reference_map with None falls back cleanly; contradicting value raises
         sid0 = rec_a[0]["sample_id"]
         bundle_none_ref = export_hallusion_run_bundle(rec_a, rec_c, reference_map={sid0: None})
         self.assertIn(bundle_none_ref["samples"][0]["reference"], {"0", "1"})
@@ -1222,13 +1173,11 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
             validate_contract_e_record,
         )
 
-        # Important #3: Tuple-wrapped GT dict must be rejected
         rec_a = build_fixture_contract_a()[0]
         rec_a["extra"] = ({"gt_answer": "1"},)
         with self.assertRaises(HallusionSchemaError):
             validate_contract_a_record(rec_a)
 
-        # Important #4a: Failed Contract B with malformed non-null gray payload must be rejected
         rec_b = build_fixture_contract_b()[0]
         rec_b["status"] = "failed"
         rec_b["error"] = "timeout"
@@ -1236,7 +1185,13 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
         with self.assertRaises(HallusionSchemaError):
             validate_contract_b_record(rec_b)
 
-        # Important #4b: Contract C internal contradictions rejected
+        rec_b_bad_gid = build_fixture_contract_b()[0]
+        rec_b_bad_gid["status"] = "failed"
+        rec_b_bad_gid["error"] = "partial"
+        rec_b_bad_gid["swap"]["swap_source_group_id"] = ""
+        with self.assertRaises(HallusionSchemaError):
+            validate_contract_b_record(rec_b_bad_gid)
+
         rec_c_list, _ = build_fixture_contract_c()
         correct_c = next(r for r in rec_c_list if r["cause"] == "Correct")
         with self.assertRaises(HallusionSchemaError):
@@ -1244,7 +1199,6 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
         with self.assertRaises(HallusionSchemaError):
             validate_contract_c_record(dict(correct_c, pair_cause="Correct", pair_all_correct=False))
 
-        # Important #4c: Contract E tech/format and non-excluded invariants
         rec_e_list = build_fixture_contract_e()
         tech_e = next(r for r in rec_e_list if r["is_technical_error"])
         with self.assertRaises(HallusionSchemaError):
@@ -1265,20 +1219,17 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
             build_fixture_ground_truth_map,
         )
 
-        # Important #5: Mixed VD/VS in same pair_key raises ValueError
         rec_a = build_fixture_contract_a()
-        mixed = [dict(rec_a[0]), dict(rec_a[12])]  # VS and VD
+        mixed = [dict(rec_a[0]), dict(rec_a[12])]
         mixed[1]["pair_key"] = mixed[0]["pair_key"]
         gt = build_fixture_ground_truth_map()
         with self.assertRaisesRegex(ValueError, "Mixed categories"):
             classify_contract_a(mixed, gt)
 
-        # Important #6: classify_contract_a accepts Contract D with default strict validation
         rec_d = build_fixture_contract_d()
         causes_d, _ = classify_contract_a(rec_d, gt)
         self.assertEqual(len(causes_d), 24)
 
-        # Important #7: score_hallusionbench_diagnostic wraps Contract C validation errors as EvaluationError
         bad_lenient_rows = [{
             "sample_id": "s1", "question": "Q?", "category": "VD", "subcategory": "ocr",
             "set_id": "1", "visual_input": 1, "inference_status": "FAILED",
@@ -1287,7 +1238,6 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
         with self.assertRaises(EvaluationError):
             score_hallusionbench_diagnostic(bad_lenient_rows)
 
-        # Minor #14: VD-chart-1 v=2 in paired_audit must NOT get d1_invariant_flag=1 when v=1 is format_violation
         paired_e = {r["sample_id"]: r for r in build_fixture_contract_e(detector_mode="paired_audit")}
         self.assertEqual(paired_e["hb-VD-chart-1-1-0-v2"]["signals"]["d1_invariant_flag"], 0)
 
@@ -1300,34 +1250,29 @@ class HallusionRound1LogicEdgeCaseTests(unittest.TestCase):
         from worker.hallusion.splits import build_group_splits, load_splits_json, save_splits_json
         from worker.hallusion.vcd_report import build_vcd_comparison_report, format_vcd_report_markdown
 
-        # Important #8: Tampered splits JSON rejected with ValueError
         rec_a = build_fixture_contract_a()
         splits = build_group_splits(rec_a, dev_ratio=0.30, seed=42)
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "tampered.json"
             save_splits_json(splits, p)
             raw = json.loads(p.read_text(encoding="utf-8"))
-            # Corrupt group_to_split to disagree with dev_group_ids
             raw["group_to_split"][raw["dev_group_ids"][0]] = "test"
             p.write_text(json.dumps(raw), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_splits_json(p)
 
-            # Invalid sample_to_split value
             raw2 = splits.to_dict()
             raw2["sample_to_split"][rec_a[0]["sample_id"]] = "train"
             p.write_text(json.dumps(raw2), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_splits_json(p)
 
-        # Important #9: by_split present, metadata parity enforced, format_violation pair in incomplete_or_error
         rec_d = build_fixture_contract_d()
         gt = build_fixture_ground_truth_map()
         report = build_vcd_comparison_report(rec_a, rec_d, gt, split_assignment=splits)
         self.assertIn("by_split", report)
         self.assertEqual(set(report["by_split"].keys()), {"dev", "test"})
         self.assertIn("Split:", format_vcd_report_markdown(report))
-        # VD-figure-1 (tech err), VD-chart-1 (format err), VD-video-1 (incomplete), VD-video-2 (incomplete) = 4
         self.assertEqual(report["transitions"]["pair"]["incomplete_or_error"], 4)
 
         bad_meta = build_fixture_contract_d()
@@ -1345,13 +1290,11 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
         rec["raw_response"] = "Yes\u2028LineSep\u2029ParaSep\u0085NextLine"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "unicode_sep.jsonl"
-            # Stream generator input into write_jsonl
             write_jsonl(path, (r for r in [rec]), validator=validate_contract_a_record)
             loaded = read_jsonl(path, validator=validate_contract_a_record)
             self.assertEqual(len(loaded), 1)
             self.assertEqual(loaded[0]["raw_response"], rec["raw_response"])
 
-            # Prepend UTF-8 BOM + CRLF and verify read_jsonl still parses cleanly
             bom_path = Path(tmp) / "bom_crlf.jsonl"
             bom_path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
             loaded_bom = read_jsonl(bom_path, validator=validate_contract_a_record)
@@ -1429,7 +1372,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
             orig_bytes = pack["contract_a"].read_bytes()
 
             with redirect_stderr(io.StringIO()):
-                # decision_tree CLI rejects --output == --baseline without overwriting input
                 with self.assertRaises(SystemExit) as cm:
                     decision_tree.main([
                         "--baseline", str(pack["contract_a"]),
@@ -1439,7 +1381,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
                 self.assertNotEqual(cm.exception.code, 0)
                 self.assertEqual(pack["contract_a"].read_bytes(), orig_bytes)
 
-                # vcd_report CLI rejects --output == --markdown-out
                 out_same = Path(tmp) / "same.json"
                 with self.assertRaises(SystemExit) as cm2:
                     vcd_report.main([
@@ -1451,7 +1392,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
                     ])
                 self.assertNotEqual(cm2.exception.code, 0)
 
-                # bundle_export CLI rejects --output == --causes
                 with self.assertRaises(SystemExit) as cm3:
                     bundle_export.main([
                         "--baseline", str(pack["contract_a"]),
@@ -1460,7 +1400,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
                     ])
                 self.assertNotEqual(cm3.exception.code, 0)
 
-                # splits CLI rejects --output == --dataset
                 with self.assertRaises(SystemExit) as cm4:
                     splits.main([
                         "--dataset", str(pack["dataset"]),
@@ -1468,7 +1407,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
                     ])
                 self.assertNotEqual(cm4.exception.code, 0)
 
-            # decision_tree CLI normal run succeeds and writes summary
             out_c = Path(tmp) / "causes_out.jsonl"
             out_sum = Path(tmp) / "summary_out.json"
             decision_tree.main([
@@ -1497,7 +1435,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
         self.assertEqual(samples[0]["metadata"]["data_quality_flag"], "source_label_conflict")
         self.assertEqual(samples[0]["metadata"]["group_id"], "VS-map-10")
 
-        # Mixed VD/VS in same pair_key must raise EvaluationError (not raw ValueError)
         mixed_rows = [
             {
                 "sample_id": "m1", "question": "Q1?", "gt_answer": "1", "model_answer": "Yes",
@@ -1511,7 +1448,6 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
         with self.assertRaises(EvaluationError):
             score_hallusionbench_rows(mixed_rows)
 
-        # Malformed strata_summary in splits JSON raises ValueError (not AttributeError)
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / "bad_strata.json"
             bad.write_text(json.dumps({
@@ -1523,6 +1459,48 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
             }), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_splits_json(bad)
+
+    def test_clis_expose_non_empty_help_descriptions_without_docstrings(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+        from worker.hallusion import bundle_export, decision_tree, splits, vcd_report
+
+        for mod, expected_token in (
+            (splits, "Dev/Test"),
+            (decision_tree, "Figure 3"),
+            (vcd_report, "VCD"),
+            (bundle_export, "Run Bundle"),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main(["--help"])
+            self.assertEqual(cm.exception.code, 0)
+            self.assertIn(expected_token, " ".join(buf.getvalue().split()))
+
+    def test_unsupported_category_fails_fast_even_when_all_predictions_correct_and_group_metrics_is_public(
+        self,
+    ) -> None:
+        from worker.evaluators.hallusionbench import hallusion_group_metrics
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.fixtures import build_fixture_contract_a
+
+        metrics = hallusion_group_metrics([
+            {"is_correct": True, "figure_key": "f1", "pair_key": "p1"},
+            {"is_correct": True, "figure_key": "f1", "pair_key": "p1"},
+        ])
+        self.assertEqual(metrics["aAcc"], 1.0)
+        self.assertEqual(metrics["qAcc"], 1.0)
+
+        rec = dict(build_fixture_contract_a()[0])
+        rec["category"] = "UNKNOWN"
+        rec["raw_response"] = "Yes"
+        with self.assertRaises(ValueError):
+            classify_contract_a(
+                [rec],
+                {rec["sample_id"]: "yes"},
+                strict_contract_a=False,
+            )
 
 
 if __name__ == "__main__":

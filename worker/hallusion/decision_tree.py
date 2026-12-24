@@ -1,16 +1,14 @@
-"""Official HallusionBench Figure 3 decision tree (get_eval_all + get_eval_pair_all) -> Contract C."""
-
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-import re
 from typing import Any
 
 from worker.datasets.base import DatasetAdapterError
 from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter, KUROSHIO_CONFLICT_FLAG
+from worker.evaluators.hallusionbench import hallusion_group_metrics, parse_yes_no
 from .schemas import (
     HallusionSchemaError,
     atomic_write_json,
@@ -24,23 +22,6 @@ from .schemas import (
 from .splits import SplitAssignment, canonical_group_id, load_splits_json
 
 _VALID_CAUSE_LABELS = ("Correct", "LH", "VI", "Mix")
-
-
-def parse_yes_no(raw_text: Any) -> str | None:
-    """Deterministic Yes/No parser matching worker.evaluators.hallusionbench.parse_yes_no."""
-    if raw_text is None:
-        return None
-    text = str(raw_text).strip().lower()
-    if not text or re.search(r"\b(yes\s*(and|or|/)\s*no|no\s*(and|or|/)\s*yes)\b", text):
-        return None
-    match = re.match(r"^(yes|no)\b", text)
-    if match:
-        return match.group(1)
-    has_yes = bool(re.search(r"\byes\b", text))
-    has_no = bool(re.search(r"\bno\b", text))
-    if has_yes != has_no:
-        return "yes" if has_yes else "no"
-    return None
 
 
 def _normalize_gt(val: Any, sample_id: str) -> str:
@@ -75,6 +56,7 @@ def _extract_figure_id(record: Mapping[str, Any]) -> str | None:
 
 
 def _eval_all_cause(category: str, visual_input: int | None, figure_id: str | None, is_correct: bool) -> str:
+    # HallusionBench get_eval_all single-sample rule (visual_input takes precedence over figure_id=="0").
     if is_correct:
         return "Correct"
     if category == "VD":
@@ -83,7 +65,6 @@ def _eval_all_cause(category: str, visual_input: int | None, figure_id: str | No
         if visual_input == 2:
             return "Mix"
         return "VI" if figure_id == "0" else "Mix"
-    # VS
     if visual_input == 0:
         return "LH"
     return "Mix"
@@ -96,13 +77,13 @@ def _control_sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
 
 
 def _select_control(pair_items: Sequence[dict[str, Any]], category: str) -> dict[str, Any] | None:
+    # HallusionBench Figure 3 control: text-only v=0 for VS; original image v=1 (preferring figure_id=="0") for VD.
     if category == "VS":
         v0 = [item for item in pair_items if item["visual_input"] == 0]
         if not v0:
             return None
         v0.sort(key=_control_sort_key)
         return v0[0]
-    # VD: control is visual_input == 1, prioritizing figure_id == "0", then lexicographically smallest figure_id
     v1 = [item for item in pair_items if item["visual_input"] == 1]
     if not v1:
         return None
@@ -110,28 +91,52 @@ def _select_control(pair_items: Sequence[dict[str, Any]], category: str) -> dict
     return v1[0]
 
 
-def _group_acc_metrics(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    total = len(items)
-    acc = sum(bool(row["is_correct"]) for row in items) / total if total else 0.0
-    figures: dict[str, list[bool]] = defaultdict(list)
-    pairs: dict[str, list[bool]] = defaultdict(list)
-    for row in items:
-        if row.get("figure_key") is not None:
-            figures[str(row["figure_key"])].append(bool(row["is_correct"]))
-        if row.get("pair_key") is not None:
-            pairs[str(row["pair_key"])].append(bool(row["is_correct"]))
-    complete_pairs = [outcomes for outcomes in pairs.values() if len(outcomes) >= 2]
-    return {
-        "aAcc": round(acc, 6),
-        "fAcc": round(sum(all(o) for o in figures.values()) / len(figures), 6) if figures else 0.0,
-        "qAcc": round(sum(all(o) for o in complete_pairs) / len(complete_pairs), 6) if complete_pairs else 0.0,
-        "counts": {
-            "scored_questions": total,
-            "scored_figures": len(figures),
-            "scored_complete_pairs": len(complete_pairs),
-            "incomplete_pairs_skipped": len(pairs) - len(complete_pairs),
-        },
-    }
+def _classify_vs_error(
+    item: dict[str, Any],
+    control: dict[str, Any] | None,
+    control_valid: bool,
+) -> tuple[str, bool]:
+    # HallusionBench Figure 3 (VS): v=0 error is LH; if v=0 succeeded, flipped GT on image is LH else VI.
+    if item["visual_input"] == 0:
+        return "LH", False
+    if not control_valid or control is None:
+        return "Mix", True
+    if control["is_correct"]:
+        return ("LH" if item["gt_answer"] != control["gt_answer"] else "VI"), False
+    return "Mix", False
+
+
+def _classify_vd_error(
+    item: dict[str, Any],
+    control: dict[str, Any] | None,
+    control_valid: bool,
+) -> tuple[str, bool]:
+    # HallusionBench Figure 3 (VD): control v=1 error is VI; if v=1 succeeded and GT flipped, v=2 error is Mix else VI.
+    if control is not None and item["sample_id"] == control["sample_id"]:
+        return "VI", False
+    if not control_valid or control is None:
+        return "Mix", True
+    if not control["is_correct"]:
+        return "VI", False
+    return ("Mix" if item["gt_answer"] != control["gt_answer"] else "VI"), False
+
+
+def _aggregate_pair_outcome(pair_items: Sequence[Mapping[str, Any]]) -> tuple[str, bool | None]:
+    # Single-sample pairs stay incomplete even on error; technical errors yield pair_all_correct=None while format errors yield False.
+    if len(pair_items) < 2:
+        return "incomplete", None
+    if any(x["is_technical_error"] for x in pair_items):
+        return "error", None
+    if any(x["is_format_violation"] for x in pair_items):
+        return "error", False
+    if all(x["cause"] == "Correct" for x in pair_items):
+        return "Correct", True
+    error_causes = {x["cause"] for x in pair_items if x["cause"] in {"LH", "VI", "Mix"}}
+    if "Mix" in error_causes or ("LH" in error_causes and "VI" in error_causes):
+        return "Mix", False
+    if "LH" in error_causes:
+        return "LH", False
+    return "VI", False
 
 
 def _count_and_rate(records: Sequence[Mapping[str, Any]], key: str) -> tuple[dict[str, int], dict[str, float]]:
@@ -146,12 +151,14 @@ def _count_and_rate(records: Sequence[Mapping[str, Any]], key: str) -> tuple[dic
 
 
 def _slice_summary(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    completed = [r for r in records if not r["is_technical_error"]]
+    # Accuracy does not depend on a control pair (clean_metrics keeps incomplete_control_pair),
+    # whereas Figure 3 cause attribution requires a valid control pair (clean_cause_rows excludes it).
+    non_technical_error_rows = [r for r in records if not r["is_technical_error"]]
     clean_metric_rows = [
-        r for r in completed
+        r for r in non_technical_error_rows
         if not r["is_format_violation"] and r.get("data_quality_flag") != KUROSHIO_CONFLICT_FLAG
     ]
-    valid_format = [r for r in completed if not r["is_format_violation"]]
+    valid_format = [r for r in non_technical_error_rows if not r["is_format_violation"]]
     clean_cause_rows = [
         r for r in valid_format
         if r.get("data_quality_flag") != KUROSHIO_CONFLICT_FLAG and not r["incomplete_control_pair"]
@@ -172,8 +179,8 @@ def _slice_summary(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     return {
         "total_records": len(records),
-        "metrics": _group_acc_metrics(completed),
-        "clean_metrics": _group_acc_metrics(clean_metric_rows),
+        "metrics": hallusion_group_metrics(non_technical_error_rows),
+        "clean_metrics": hallusion_group_metrics(clean_metric_rows),
         "cause_counts_all": cause_counts_all,
         "cause_rates_all": cause_rates_all,
         "cause_counts_clean": cause_counts_clean,
@@ -193,7 +200,6 @@ def _slice_summary(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def compute_decision_tree_summary(cause_records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compute overall and stratified diagnostic summaries from Contract C records."""
     base = _slice_summary(cause_records)
 
     def breakdown(field: str, transform=str) -> dict[str, Any]:
@@ -221,12 +227,13 @@ def _classify_prepared(
     for item in prepared:
         by_pair[item["pair_key"]].append(item)
 
-    # First pass: classify each sample via Figure 3 decision tree
     for pair_key, pair_items in by_pair.items():
         cats = {item["category"] for item in pair_items}
         if len(cats) != 1:
             raise ValueError(f"Mixed categories {sorted(cats)} in pair_key {pair_key!r}")
         cat = next(iter(cats))
+        if cat not in {"VD", "VS"}:
+            raise ValueError(f"Unsupported HallusionBench category: {cat!r}")
         control = _select_control(pair_items, cat)
         control_valid = (
             control is not None
@@ -256,62 +263,15 @@ def _classify_prepared(
                 item["cause"] = "Correct"
                 continue
 
-            # Wrong valid Yes/No prediction -> Figure 3 branching
-            if item["category"] == "VS":
-                if item["visual_input"] == 0:
-                    item["cause"] = "LH"
-                elif not control_valid:
-                    item["incomplete_control_pair"] = True
-                    item["cause"] = "Mix"
-                elif control["is_correct"]:
-                    if item["gt_answer"] != control["gt_answer"]:
-                        item["cause"] = "LH"
-                    else:
-                        item["cause"] = "VI"
-                else:
-                    item["cause"] = "Mix"
+            if cat == "VS":
+                cause, incomplete = _classify_vs_error(item, control, control_valid)
             else:
-                # VD
-                if control is not None and item["sample_id"] == control["sample_id"]:
-                    item["cause"] = "VI"
-                elif not control_valid:
-                    item["incomplete_control_pair"] = True
-                    item["cause"] = "Mix"
-                elif not control["is_correct"]:
-                    item["cause"] = "VI"
-                else:
-                    if item["gt_answer"] != control["gt_answer"]:
-                        item["cause"] = "Mix"
-                    else:
-                        item["cause"] = "VI"
+                cause, incomplete = _classify_vd_error(item, control, control_valid)
+            item["cause"] = cause
+            item["incomplete_control_pair"] = incomplete
 
-    # Second pass: pair-level aggregation (pair_cause & pair_all_correct)
-    for pair_key, pair_items in by_pair.items():
-        if len(pair_items) < 2:
-            pair_cause = "incomplete"
-            pair_all_correct: bool | None = None
-        else:
-            has_tech = any(x["is_technical_error"] for x in pair_items)
-            has_fmt = any(x["is_format_violation"] for x in pair_items)
-            if has_tech:
-                pair_cause = "error"
-                pair_all_correct = None
-            elif has_fmt:
-                pair_cause = "error"
-                pair_all_correct = False
-            elif all(x["cause"] == "Correct" for x in pair_items):
-                pair_cause = "Correct"
-                pair_all_correct = True
-            else:
-                error_causes = {x["cause"] for x in pair_items if x["cause"] in {"LH", "VI", "Mix"}}
-                if "Mix" in error_causes or ("LH" in error_causes and "VI" in error_causes):
-                    pair_cause = "Mix"
-                elif "LH" in error_causes:
-                    pair_cause = "LH"
-                else:
-                    pair_cause = "VI"
-                pair_all_correct = False
-
+    for pair_items in by_pair.values():
+        pair_cause, pair_all_correct = _aggregate_pair_outcome(pair_items)
         for item in pair_items:
             item["pair_cause"] = pair_cause
             item["pair_all_correct"] = pair_all_correct
@@ -364,7 +324,6 @@ def classify_contract_a(
     split_assignment: SplitAssignment | None = None,
     strict_contract_a: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply the official Figure 3 decision tree to Contract A (or D) records -> Contract C + summary."""
     seen: set[str] = set()
     prepared: list[dict[str, Any]] = []
     for raw in baseline_records:
@@ -430,7 +389,6 @@ def summarize_rows_diagnostic(
     *,
     split_assignment: SplitAssignment | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
-    """Lenient decision-tree path for legacy B06 rows (returns None when required fields are absent)."""
     if not rows:
         return None
     prepared: list[dict[str, Any]] = []
@@ -514,7 +472,9 @@ def summarize_rows_diagnostic(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Official HallusionBench Figure 3 decision tree (get_eval_all + get_eval_pair_all) -> Contract C."
+    )
     parser.add_argument("--baseline", type=Path, required=True, help="Path to Contract A (or D) JSONL")
     parser.add_argument("--dataset", type=Path, required=True, help="Path to HallusionBench.json")
     parser.add_argument("--output", type=Path, required=True, help="Output path for Contract C JSONL")

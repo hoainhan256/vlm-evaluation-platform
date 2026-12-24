@@ -1,5 +1,3 @@
-"""Data contract validators (Contracts A-E), model registry loader, and JSONL I/O."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -41,6 +39,7 @@ _VALID_RISK_BANDS = frozenset({"low", "medium", "high", "excluded"})
 _VALID_VERDICTS = frozenset({"supported", "contradicted", "uncertain"})
 _FINDING_KEYS = frozenset({"detector_id", "claim", "verdict", "evidence"})
 
+# Contract A: baseline inference outputs (strictly no ground-truth keys).
 _CONTRACT_A_REQUIRED = frozenset(
     {
         "run_id",
@@ -69,7 +68,9 @@ _CONTRACT_A_REQUIRED = frozenset(
         "mode",
     }
 )
+# Contract B: perturbation (gray/swap) probability records (strictly no ground-truth keys).
 _CONTRACT_B_REQUIRED = frozenset({"run_id", "sample_id", "status", "error", "gray", "swap"})
+# Contract C: Figure 3 decision-tree cause labels (evaluation-only).
 _CONTRACT_C_REQUIRED = frozenset(
     {
         "run_id",
@@ -102,7 +103,9 @@ _CONTRACT_C_REQUIRED = frozenset(
         "pair_cause",
     }
 )
+# Contract D: VCD inference outputs (Contract A + sigmoid vcd_config).
 _CONTRACT_D_REQUIRED = _CONTRACT_A_REQUIRED | frozenset({"vcd_config"})
+# Contract E: calibrated detector predictions, hallucination probabilities, and findings.
 _CONTRACT_E_REQUIRED = frozenset(
     {
         "sample_id",
@@ -124,7 +127,7 @@ _CONTRACT_E_REQUIRED = frozenset(
 
 
 class HallusionSchemaError(ValueError):
-    """Raised when a HallusionBench contract record or model config violates schema rules."""
+    pass
 
 
 def _require_mapping(obj: Any, ctx: str) -> dict[str, Any]:
@@ -261,7 +264,6 @@ def _validate_finding(finding: Any, ctx: str) -> dict[str, str]:
 
 
 def load_models_config(path: Path | None = None) -> dict[str, Any]:
-    """Load and validate the pinned shared model registry JSON."""
     target = Path(path) if path is not None else DEFAULT_MODELS_PATH
     try:
         raw = json.loads(target.read_text(encoding="utf-8-sig"))
@@ -302,7 +304,6 @@ def load_models_config(path: Path | None = None) -> dict[str, Any]:
 
 
 def get_model_spec(slug: str, path: Path | None = None) -> dict[str, Any]:
-    """Return a validated model specification by slug from models.json."""
     clean_slug = _require_nonempty_str(slug, "slug").strip()
     cfg = load_models_config(path)
     for model in cfg["models"]:
@@ -382,7 +383,6 @@ def _validate_inference_base(
 
 
 def validate_contract_a_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a Contract A (baseline inference) record with strict anti-leakage."""
     return _validate_inference_base(
         record,
         required_keys=_CONTRACT_A_REQUIRED,
@@ -391,8 +391,23 @@ def validate_contract_a_record(record: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def _validate_swap_probs(swap: Any, sample_id: str, ctx: str) -> dict[str, Any]:
+    validated = _validate_yes_no_probs(swap, require_raw_and_logits=False, ctx=ctx)
+    src_sid = _require_nonempty_str(
+        validated.get("swap_source_sample_id"), f"{ctx}.swap_source_sample_id"
+    )
+    if src_sid == sample_id:
+        raise HallusionSchemaError(
+            f"{ctx}.swap_source_sample_id must differ from sample_id ({sample_id})"
+        )
+    _require_nonempty_str(validated.get("swap_source_set_id"), f"{ctx}.swap_source_set_id")
+    _require_int(validated.get("swap_seed"), f"{ctx}.swap_seed")
+    if "swap_source_group_id" in validated and validated["swap_source_group_id"] is not None:
+        _require_nonempty_str(validated["swap_source_group_id"], f"{ctx}.swap_source_group_id")
+    return validated
+
+
 def validate_contract_b_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a Contract B (perturbation gray/swap) record with strict anti-leakage."""
     ctx = "contract_b"
     data = _require_mapping(record, ctx)
     _assert_no_forbidden_keys(data, ctx)
@@ -407,38 +422,17 @@ def validate_contract_b_record(record: Mapping[str, Any]) -> dict[str, Any]:
         if data["error"] is not None:
             raise HallusionSchemaError(f"{ctx}.error must be null when status=='completed'")
         _validate_yes_no_probs(data["gray"], require_raw_and_logits=False, ctx=f"{ctx}.gray")
-        swap = _validate_yes_no_probs(data["swap"], require_raw_and_logits=False, ctx=f"{ctx}.swap")
-        src_sid = _require_nonempty_str(
-            swap.get("swap_source_sample_id"), f"{ctx}.swap.swap_source_sample_id"
-        )
-        if src_sid == sample_id:
-            raise HallusionSchemaError(
-                f"{ctx}.swap.swap_source_sample_id must differ from sample_id ({sample_id})"
-            )
-        _require_nonempty_str(swap.get("swap_source_set_id"), f"{ctx}.swap.swap_source_set_id")
-        _require_int(swap.get("swap_seed"), f"{ctx}.swap.swap_seed")
-        if "swap_source_group_id" in swap and swap["swap_source_group_id"] is not None:
-            _require_nonempty_str(swap["swap_source_group_id"], f"{ctx}.swap.swap_source_group_id")
+        _validate_swap_probs(data["swap"], sample_id, f"{ctx}.swap")
     else:
         _require_nonempty_str(data["error"], f"{ctx}.error")
         if data["gray"] is not None:
             _validate_yes_no_probs(data["gray"], require_raw_and_logits=False, ctx=f"{ctx}.gray")
         if data["swap"] is not None:
-            swap = _validate_yes_no_probs(data["swap"], require_raw_and_logits=False, ctx=f"{ctx}.swap")
-            src_sid = _require_nonempty_str(
-                swap.get("swap_source_sample_id"), f"{ctx}.swap.swap_source_sample_id"
-            )
-            if src_sid == sample_id:
-                raise HallusionSchemaError(
-                    f"{ctx}.swap.swap_source_sample_id must differ from sample_id ({sample_id})"
-                )
-            _require_nonempty_str(swap.get("swap_source_set_id"), f"{ctx}.swap.swap_source_set_id")
-            _require_int(swap.get("swap_seed"), f"{ctx}.swap.swap_seed")
+            _validate_swap_probs(data["swap"], sample_id, f"{ctx}.swap")
     return deepcopy(data)
 
 
 def validate_contract_c_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a Contract C (decision tree cause label) record."""
     ctx = "contract_c"
     data = _require_mapping(record, ctx)
     _check_required_keys(data, _CONTRACT_C_REQUIRED, ctx)
@@ -506,6 +500,7 @@ def validate_contract_c_record(record: Mapping[str, Any]) -> dict[str, Any]:
         raise HallusionSchemaError(f"{ctx} technical_error flag must match cause/eval_all_cause=='technical_error'")
     if (cause == "format_violation") != is_fmt or (eval_all_cause == "format_violation") != is_fmt:
         raise HallusionSchemaError(f"{ctx} format_violation flag must match cause/eval_all_cause=='format_violation'")
+    # Technical failures have no model output (is_correct=None); format violations are scored wrong (False) in standard metrics.
     if is_tech:
         if data["parsed_pred"] is not None or data["is_correct"] is not None:
             raise HallusionSchemaError(f"{ctx} technical_error must have parsed_pred=None and is_correct=None")
@@ -541,7 +536,6 @@ def validate_contract_c_record(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def validate_contract_d_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a Contract D (VCD inference) record enforcing sigmoid schedule and v=0 rule."""
     data = _validate_inference_base(
         record,
         required_keys=_CONTRACT_D_REQUIRED,
@@ -568,7 +562,6 @@ def validate_contract_d_record(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def validate_contract_e_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a Contract E (detector prediction + probability + findings) record."""
     ctx = "contract_e"
     data = _require_mapping(record, ctx)
     _check_required_keys(data, _CONTRACT_E_REQUIRED, ctx)
@@ -643,7 +636,6 @@ def guard_distinct_paths(
     inputs: Sequence[Path | None],
     outputs: Sequence[Path | None],
 ) -> None:
-    """Reject CLI invocations where an output path collides with an input path or another output."""
     resolved_inputs = {Path(p).resolve() for p in inputs if p is not None}
     seen_outputs: set[Path] = set()
     for out in outputs:
@@ -658,7 +650,6 @@ def guard_distinct_paths(
 
 
 def atomic_write_text(path: Path, text: str) -> Path:
-    """Atomically write UTF-8 LF text to a file using a same-directory temp file."""
     target = Path(path)
     if target.exists() and target.is_dir():
         raise HallusionSchemaError(f"Output path is an existing directory: {target}")
@@ -692,7 +683,6 @@ def atomic_write_text(path: Path, text: str) -> Path:
 
 
 def atomic_write_json(path: Path, payload: Any) -> Path:
-    """Atomically write strict RFC-8259 JSON (allow_nan=False) with UTF-8 LF formatting."""
     try:
         rendered = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     except (ValueError, TypeError) as exc:
@@ -705,7 +695,6 @@ def read_jsonl(
     *,
     validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Stream-read a UTF-8(-SIG) JSONL file preserving Unicode line separators inside strings."""
     target = Path(path)
     records: list[dict[str, Any]] = []
     try:
@@ -733,7 +722,6 @@ def write_jsonl(
     *,
     validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> Path:
-    """Atomically stream-write records to a UTF-8 JSONL file, validating each record on the fly."""
     target = Path(path)
     if target.exists() and target.is_dir():
         raise HallusionSchemaError(f"Output path is an existing directory: {target}")

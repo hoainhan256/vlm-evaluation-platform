@@ -1,5 +1,3 @@
-"""HallusionBench core package for Group 2 (T1-T4)."""
-
 from .bundle_export import HB_DECISION_TREE_PROTOCOL, export_hallusion_run_bundle
 from .decision_tree import (
     classify_contract_a,

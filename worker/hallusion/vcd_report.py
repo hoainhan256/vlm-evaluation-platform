@@ -1,5 +1,3 @@
-"""Baseline vs VCD comparison report (qAcc/fAcc/aAcc and LH/VI/Mix deltas) for HallusionBench."""
-
 from __future__ import annotations
 
 import argparse
@@ -74,7 +72,6 @@ def build_vcd_comparison_report(
     *,
     split_assignment: SplitAssignment | None = None,
 ) -> dict[str, Any]:
-    """Compare Baseline (Contract A) against VCD (Contract D) and enforce v=0 integrity."""
     base_list = [validate_contract_a_record(r) for r in baseline_records]
     vcd_list = [validate_contract_d_record(r) for r in vcd_records]
     if not base_list:
@@ -154,6 +151,7 @@ def build_vcd_comparison_report(
         elif cfg["applied"]:
             applied_count += 1
 
+    # Both lists were already strictly validated above against Contract A and Contract D.
     base_causes, base_summary = classify_contract_a(
         base_list, ground_truth_map, split_assignment=split_assignment, strict_contract_a=False
     )
@@ -262,7 +260,6 @@ def build_vcd_comparison_report(
 
 
 def format_vcd_report_markdown(report: Mapping[str, Any]) -> str:
-    """Format a concise Vietnamese/English Markdown summary table putting qAcc first."""
     model = report["model"]
     cfg = report["vcd_config_summary"]
     ov = report["overall"]
@@ -338,7 +335,9 @@ def format_vcd_report_markdown(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Baseline vs VCD comparison report (qAcc/fAcc/aAcc and LH/VI/Mix deltas) for HallusionBench."
+    )
     parser.add_argument("--baseline", type=Path, required=True, help="Baseline Contract A JSONL")
     parser.add_argument("--vcd", type=Path, required=True, help="VCD Contract D JSONL")
     parser.add_argument("--dataset", type=Path, required=True, help="HallusionBench.json")

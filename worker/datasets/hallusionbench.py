@@ -27,6 +27,16 @@ HALLUSIONBENCH_DESCRIPTOR = DatasetDescriptor(
 
 KUROSHIO_CONFLICT_FLAG = "source_label_conflict"
 
+# HallusionBench structural difficulty: VD compares original (v=1) vs edited (v=2);
+# VS compares text-only prior (v=0) against visual conflict images (v=1, v=2).
+_STRUCTURAL_DIFFICULTY_MAP: dict[tuple[str, int], str] = {
+    ("VD", 1): "easy",
+    ("VD", 2): "hard",
+    ("VS", 0): "easy",
+    ("VS", 1): "hard",
+    ("VS", 2): "hard",
+}
+
 
 def is_kuroshio_conflict(
     category: str,
@@ -35,7 +45,7 @@ def is_kuroshio_conflict(
     figure_id: str,
     question_id: str,
 ) -> bool:
-    """Identify the known source-label conflict sample (VS/map/set 10/figure 2/question 1)."""
+    # Upstream HallusionBench sample with contradictory source GT; flag instead of mutating reference.
     return (
         category.strip().upper() == "VS"
         and subcategory.strip().lower() == "map"
@@ -46,19 +56,12 @@ def is_kuroshio_conflict(
 
 
 def derive_structural_difficulty(category: str, visual_input: int) -> str | None:
-    """Derive canonical HallusionBench structural difficulty when absent from source JSON."""
-    cat = category.strip().upper()
-    if cat == "VD":
-        if visual_input == 1:
-            return "easy"
-        if visual_input == 2:
-            return "hard"
-    elif cat == "VS":
-        if visual_input == 0:
-            return "easy"
-        if visual_input in {1, 2}:
-            return "hard"
-    return None
+    return _STRUCTURAL_DIFFICULTY_MAP.get((category.strip().upper(), visual_input))
+
+
+def _assert_within_root(path: Path, root_real: Path, relative_ref: str) -> None:
+    if not path.resolve().is_relative_to(root_real):
+        raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
 
 
 def _resolve_hb_image_path(
@@ -69,7 +72,7 @@ def _resolve_hb_image_path(
     require_exists: bool = False,
     _dir_cache: dict[Path, tuple[dict[tuple[str, str], list[Path]], dict[str, list[Path]]]] | None = None,
 ) -> Path:
-    """Resolve image path with case-insensitive extension/name fallback for .png/.PNG files."""
+    # Fallback handles upstream .png vs .PNG extension mismatches on case-sensitive filesystems (Linux/Kaggle).
     base = Path(root_dir)
     candidate = resolve_image_path(
         relative_ref,
@@ -80,8 +83,7 @@ def _resolve_hb_image_path(
     root_real = resolved_root if resolved_root is not None else base.resolve()
 
     if candidate.is_file():
-        if not candidate.resolve().is_relative_to(root_real):
-            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        _assert_within_root(candidate, root_real, relative_ref)
         return candidate
 
     parent = candidate.parent
@@ -89,8 +91,7 @@ def _resolve_hb_image_path(
         ext_map, name_map = _dir_cache[parent]
         matches = ext_map.get((candidate.stem, candidate.suffix.lower())) or name_map.get(candidate.name.lower()) or []
     elif parent.is_dir():
-        if not parent.resolve().is_relative_to(root_real):
-            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        _assert_within_root(parent, root_real, relative_ref)
         if _dir_cache is not None:
             ext_map: dict[tuple[str, str], list[Path]] = {}
             name_map: dict[str, list[Path]] = {}
@@ -120,8 +121,7 @@ def _resolve_hb_image_path(
 
     if len(matches) == 1:
         matched = matches[0]
-        if not matched.resolve().is_relative_to(root_real):
-            raise DatasetValidationError(f"Image path escapes root directory: {relative_ref!r}")
+        _assert_within_root(matched, root_real, relative_ref)
         return matched
     if len(matches) > 1:
         raise DatasetValidationError(
