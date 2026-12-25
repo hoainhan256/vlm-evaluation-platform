@@ -1473,6 +1473,48 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(missing_entity["verdict"], "uncertain")
         self.assertEqual(missing_entity["reasons"], ["table_row_entity_not_found"])
 
+    def test_table_row_pair_preserves_apostrophe_inside_double_quoted_title(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "OcrLine",
+            "detect_ocr",
+            "extract_question_claim",
+        )
+        artist_q = 'According to the information provided in the table, does Taylor Swift release the album "Harry\'s House"?'
+        sale_q = 'According to the information provided in the table, does the album "Harry\'s House" have a sale of 757,000?'
+
+        self.assertEqual(
+            module.extract_question_claim(artist_q, subcategory="table"),
+            {"kind": "table_row_pair", "left": "taylorswift", "right": "harry'shouse"},
+        )
+        self.assertEqual(
+            module.extract_question_claim(sale_q, subcategory="table"),
+            {"kind": "table_row_pair", "left": "harry'shouse", "right": "757000"},
+        )
+
+        # Regression: if "Harry's House" were truncated to "harry", it would falsely match
+        # "Harry Styles" on the same row as "Taylor Swift".
+        lines = [
+            module.OcrLine("Taylor Swift", 0.92, [[10, 100], [120, 100], [120, 125], [10, 125]]),
+            module.OcrLine("Harry Styles", 0.90, [[200, 100], [320, 100], [320, 125], [200, 125]]),
+            module.OcrLine("Harry's House", 0.88, [[200, 200], [340, 200], [340, 225], [200, 225]]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question=artist_q,
+                response="Yes",
+                relative_path="apostrophe-table.png",
+            )
+            result = module.detect_ocr(
+                [record], _FakeOcrBackend(lines), Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["targets"], ["taylorswift", "harry'shouse"])
+        self.assertEqual(result["verdict"], "contradicted")
+
 
 class HallusionOcrVerifyTests(_ModuleContractMixin, unittest.TestCase):
     def test_self_test_verifies_all_ocr_invariants_without_external_data(self) -> None:

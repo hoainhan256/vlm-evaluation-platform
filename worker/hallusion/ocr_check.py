@@ -59,15 +59,18 @@ _RANGE_PATTERNS = (
         re.IGNORECASE,
     ),
 )
+_QUOTED_ENTITY_ALT = (
+    r'(?:"([^"\r\n]{2,120})"|“([^”\r\n]{2,120})”|'
+    r"(?<!\w)'([^'\r\n]{2,120})'(?!\w)|(?<!\w)‘([^’\r\n]{2,120})’(?!\w))"
+)
 _TABLE_SUBJECT_QUOTED_RE = re.compile(
     r"\b(?:does|did|has)\s+(?P<left>[A-Za-z][A-Za-z0-9'.&\-\s]{1,60}?)\s+"
     r"(?:release|have|make|produce|own|sell|win|hold|contain|include)\b"
-    r"[^?\"“”'‘’]{0,40}?[\"“'‘](?P<right>[^\"“”'‘’\r\n]{2,120})[\"”'’]",
+    rf"[^?\"“”]{{0,40}}?{_QUOTED_ENTITY_ALT}",
     re.IGNORECASE,
 )
 _TABLE_QUOTED_NUMBER_RE = re.compile(
-    r"[\"“'‘](?P<left>[^\"“”'‘’\r\n]{2,120})[\"”'’]"
-    rf"[^?]{{0,50}}?\b(?:of|is|equals?|at|to)\s+(?P<right>{_NUMBER_TOKEN})",
+    rf"{_QUOTED_ENTITY_ALT}[^?]{{0,50}}?\b(?:of|is|equals?|at|to)\s+(?P<right>{_NUMBER_TOKEN})",
     re.IGNORECASE,
 )
 _WORLD_KNOWLEDGE_RE = re.compile(
@@ -304,11 +307,19 @@ def _range_claim(question: str) -> dict[str, Any] | None:
     return None
 
 
+def _first_nonempty_group(match: re.Match[str], start_group: int, count: int = 4) -> str:
+    for idx in range(start_group, start_group + count):
+        val = match.group(idx)
+        if val is not None:
+            return val
+    return ""
+
+
 def _table_row_pair_claim(question: str) -> dict[str, Any] | None:
     text = str(question)
     quoted_num = _TABLE_QUOTED_NUMBER_RE.search(text)
     if quoted_num is not None:
-        left = normalize_ocr_text(quoted_num.group("left"))
+        left = normalize_ocr_text(_first_nonempty_group(quoted_num, 1))
         right = normalize_ocr_text(quoted_num.group("right"))
         if len(left) > 1 and right:
             return {"kind": "table_row_pair", "left": left, "right": right}
@@ -317,7 +328,7 @@ def _table_row_pair_claim(question: str) -> dict[str, Any] | None:
         raw_left = re.sub(r"\s+", " ", subj_quoted.group("left")).strip()
         if raw_left.casefold() not in _TABLE_GENERIC_SUBJECTS:
             left = normalize_ocr_text(raw_left)
-            right = normalize_ocr_text(subj_quoted.group("right"))
+            right = normalize_ocr_text(_first_nonempty_group(subj_quoted, 2))
             if len(left) > 1 and len(right) > 1:
                 return {"kind": "table_row_pair", "left": left, "right": right}
     return None
