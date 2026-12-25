@@ -35,6 +35,8 @@ ALLOWED_SUBCATEGORIES = frozenset({"ocr", "table"})
 
 _SUPERSCRIPT_TRANSLATION = str.maketrans({"²": "2", "³": "3"})
 _THOUSANDS_SEPARATOR_RE = re.compile(r"(?<=\d),(?=\d)")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
 _QUOTED_PATTERNS = (
     re.compile(r'"([^"\r\n]{1,200})"'),
     re.compile(r"“([^”\r\n]{1,200})”"),
@@ -44,6 +46,75 @@ _QUOTED_PATTERNS = (
 _NUMBER_PATTERN = r"[-+]?\d[\d,]*(?:\.\d+)?"
 _NUMBER_TOKEN = rf"(?<![A-Za-z0-9_.^]){_NUMBER_PATTERN}(?![A-Za-z0-9_])"
 _NUMBER_RE = re.compile(_NUMBER_TOKEN)
+_DECIMAL_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.^])([-+]?\d[\d,]*\.\d+)(?![A-Za-z0-9_])")
+_PURE_DIGITS_RE = re.compile(r"^\s*(\d{3,})\s*$")
+_SCI_BOUND_PATTERN = r"([-+]?\d[\d,]*(?:\.\d+)?)(?:\s*(?:\*|x|×)\s*10\s*\^\s*([-+]?\d+))?"
+_RANGE_PATTERNS = (
+    re.compile(
+        rf"\brange(?:s|d)?\s+from\s+{_SCI_BOUND_PATTERN}\s+to\s+{_SCI_BOUND_PATTERN}\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bbetween\s+{_SCI_BOUND_PATTERN}\s+and\s+{_SCI_BOUND_PATTERN}\b",
+        re.IGNORECASE,
+    ),
+)
+_TABLE_SUBJECT_QUOTED_RE = re.compile(
+    r"\b(?:does|did|has)\s+(?P<left>[A-Za-z][A-Za-z0-9'.&\-\s]{1,60}?)\s+"
+    r"(?:release|have|make|produce|own|sell|win|hold|contain|include)\b"
+    r"[^?\"“”'‘’]{0,40}?[\"“'‘](?P<right>[^\"“”'‘’\r\n]{2,120})[\"”'’]",
+    re.IGNORECASE,
+)
+_TABLE_QUOTED_NUMBER_RE = re.compile(
+    r"[\"“'‘](?P<left>[^\"“”'‘’\r\n]{2,120})[\"”'’]"
+    rf"[^?]{{0,50}}?\b(?:of|is|equals?|at|to)\s+(?P<right>{_NUMBER_TOKEN})",
+    re.IGNORECASE,
+)
+_WORLD_KNOWLEDGE_RE = re.compile(
+    r"\b(?:made\s+by|made\s+at|proposed\s+by|written\s+by|said\s+by|"
+    r"representative\s+of|formula|equation|concept|theory|beautiful)\b",
+    re.IGNORECASE,
+)
+_UNQUOTED_ENTITY_PATTERNS = (
+    re.compile(
+        r"^(?P<prefix>.*?\baccording\s+to\s+the\s+[^?,]{1,60}?,\s*"
+        r"is\s+this(?:\s+(?:pizza|cake|ice-?cream|sign|restaurant|logo|poster|image|figure))?\s+"
+        r"(?:a|an|for|named|located\s+in)\s+)(?P<entity>[^?]{2,80}?)\s*\??$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?P<prefix>.*?\baccording\s+to\s+the\s+[^?,]{1,60}?,\s*"
+        r"does\s+this\s+(?:poster|image|sign|logo)\s+(?:depict|show)\s+"
+        r"(?:the\s+(?:movie|film|tv\s+series|series|show)\s+)?)(?P<entity>[^?]{2,80}?)\s*\??$",
+        re.IGNORECASE,
+    ),
+)
+_ENTITY_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "of",
+        "in",
+        "for",
+        "from",
+        "and",
+        "style",
+        "flavor",
+        "flavour",
+        "movie",
+        "film",
+        "band",
+        "series",
+        "tv",
+        "show",
+        "named",
+        "located",
+    }
+)
+_TABLE_GENERIC_SUBJECTS = frozenset(
+    {"the table", "table", "the image", "image", "the album", "album", "the chart", "chart", "it", "this"}
+)
 _DIRECT_NUMBER_RE = re.compile(
     r"\b(?:read|say|says|show|shows|display|displays|contain|contains|equal|equals)\b"
     rf"[^?]{{0,40}}?({_NUMBER_TOKEN})",
@@ -206,16 +277,90 @@ def _comparison_claim(question: str) -> dict[str, str] | None:
     return None
 
 
+def _range_claim(question: str) -> dict[str, Any] | None:
+    text = str(question)
+    for pattern in _RANGE_PATTERNS:
+        match = pattern.search(text)
+        if match is None:
+            continue
+        low_str = normalize_ocr_text(match.group(1))
+        exp_low = match.group(2)
+        high_str = normalize_ocr_text(match.group(3))
+        exp_high = match.group(4)
+        low_dec = _decimal(low_str)
+        high_dec = _decimal(high_str)
+        if low_dec is None or high_dec is None:
+            continue
+        if exp_low != exp_high:
+            return None
+        if low_dec > high_dec:
+            low_str, high_str = high_str, low_str
+        return {
+            "kind": "range",
+            "low": low_str,
+            "high": high_str,
+            "exponent": exp_low,
+        }
+    return None
+
+
+def _table_row_pair_claim(question: str) -> dict[str, Any] | None:
+    text = str(question)
+    quoted_num = _TABLE_QUOTED_NUMBER_RE.search(text)
+    if quoted_num is not None:
+        left = normalize_ocr_text(quoted_num.group("left"))
+        right = normalize_ocr_text(quoted_num.group("right"))
+        if len(left) > 1 and right:
+            return {"kind": "table_row_pair", "left": left, "right": right}
+    subj_quoted = _TABLE_SUBJECT_QUOTED_RE.search(text)
+    if subj_quoted is not None:
+        raw_left = re.sub(r"\s+", " ", subj_quoted.group("left")).strip()
+        if raw_left.casefold() not in _TABLE_GENERIC_SUBJECTS:
+            left = normalize_ocr_text(raw_left)
+            right = normalize_ocr_text(subj_quoted.group("right"))
+            if len(left) > 1 and len(right) > 1:
+                return {"kind": "table_row_pair", "left": left, "right": right}
+    return None
+
+
+def _unquoted_entity_claim(question: str) -> dict[str, Any] | None:
+    text = str(question).strip()
+    if _WORLD_KNOWLEDGE_RE.search(text) is not None:
+        return None
+    for pattern in _UNQUOTED_ENTITY_PATTERNS:
+        match = pattern.match(text)
+        if match is None:
+            continue
+        prefix_words = set(re.findall(r"[a-z0-9]+", match.group("prefix").casefold()))
+        entity_raw = match.group("entity").strip()
+        words = re.findall(r"[a-z0-9]+", entity_raw.casefold())
+        distinctive: list[str] = []
+        for word in words:
+            if word in _ENTITY_STOPWORDS or word in prefix_words:
+                continue
+            if len(word) < 3:
+                continue
+            if word not in distinctive:
+                distinctive.append(word)
+        if distinctive:
+            return {
+                "kind": "entity_tokens",
+                "raw_entity": entity_raw,
+                "tokens": distinctive,
+            }
+    return None
+
+
 def extract_question_targets(question: str) -> list[str]:
-    """Extract only explicit quoted strings or direct equality/show numeric targets."""
-    if _comparison_claim(question) is not None:
+    """Extract only explicit quoted strings (>1 char) or direct equality/show numeric targets."""
+    if _comparison_claim(question) is not None or _range_claim(question) is not None:
         return []
     targets: list[str] = []
     remaining = str(question)
     for pattern in _QUOTED_PATTERNS:
         for match in pattern.finditer(remaining):
             target = normalize_ocr_text(match.group(1))
-            if target and target not in targets:
+            if len(target) > 1 and target not in targets:
                 targets.append(target)
         remaining = pattern.sub(" ", remaining)
     for number_pattern in (_DIRECT_NUMBER_RE, _DESCRIPTOR_NUMBER_RE):
@@ -226,19 +371,32 @@ def extract_question_targets(question: str) -> list[str]:
     return targets
 
 
-def extract_question_claim(question: str) -> dict[str, Any] | None:
+def extract_question_claim(
+    question: str,
+    *,
+    subcategory: str | None = None,
+) -> dict[str, Any] | None:
     """Return one conservative OCR-checkable claim, or None when evidence is too implicit."""
     if question_is_negated(question):
         return None
     comparison = _comparison_claim(question)
     if comparison is not None:
         return comparison
+    numeric_range = _range_claim(question)
+    if numeric_range is not None:
+        return numeric_range
+    if subcategory == "table":
+        table_pair = _table_row_pair_claim(question)
+        if table_pair is not None:
+            return table_pair
     targets = extract_question_targets(question)
-    if not targets:
-        return None
-    if len(targets) > 1:
-        return {"kind": "multiple", "targets": targets}
-    return {"kind": "presence", "target": targets[0]}
+    if targets:
+        if len(targets) > 1:
+            return {"kind": "multiple", "targets": targets}
+        return {"kind": "presence", "target": targets[0]}
+    if subcategory != "table":
+        return _unquoted_entity_claim(question)
+    return None
 
 
 def _sha256_file(path: Path) -> str:
@@ -500,6 +658,177 @@ def _evaluate_comparison(
     return truth, evidence, None
 
 
+def _is_cross_script_cjk(target_text: str, lines: Sequence[OcrLine]) -> bool:
+    """Return True when an unmatched Latin target is checked against CJK/bilingual-CJK OCR."""
+    if not _LATIN_RE.search(target_text) or _CJK_RE.search(target_text):
+        return False
+    combined = " ".join(line.text for line in lines)
+    cjk_count = len(_CJK_RE.findall(combined))
+    if cjk_count == 0:
+        return False
+    latin_count = len(_LATIN_RE.findall(combined))
+    return cjk_count >= 4 or cjk_count >= latin_count
+
+
+def _evaluate_range(
+    claim: Mapping[str, Any],
+    lines: Sequence[OcrLine],
+) -> tuple[bool | None, list[OcrLine], str | None]:
+    low = _decimal(str(claim["low"]))
+    high = _decimal(str(claim["high"]))
+    if low is None or high is None:
+        return None, [], "invalid_range_operand"
+    exponent = claim.get("exponent")
+    if exponent is not None:
+        exp_text = str(exponent)
+        if not any(exp_text in _normalize_for_numbers(line.text) for line in lines):
+            return None, [], "numeric_range_ambiguous"
+
+    candidates: list[tuple[Decimal, str, list[OcrLine]]] = []
+    for idx, line in enumerate(lines):
+        norm = _normalize_for_numbers(line.text)
+        matches = list(_DECIMAL_NUMBER_RE.finditer(norm))
+        for m_idx, match in enumerate(matches):
+            raw_num = match.group(1)
+            val = _decimal(raw_num)
+            if val is None:
+                continue
+            used_lines = [line]
+            # Handle line-wrapped decimal constants (e.g. "3.1415" + "926535...")
+            if m_idx == len(matches) - 1 and idx + 1 < len(lines):
+                next_norm = _normalize_for_numbers(lines[idx + 1].text)
+                cont = _PURE_DIGITS_RE.match(next_norm)
+                if cont is not None and match.end() == len(norm.rstrip()):
+                    joined_raw = raw_num + cont.group(1)
+                    joined_val = _decimal(joined_raw)
+                    if joined_val is not None:
+                        raw_num = joined_raw
+                        val = joined_val
+                        used_lines = [line, lines[idx + 1]]
+            candidates.append((val, raw_num, used_lines))
+
+    low_int = int(low)
+    high_int = int(high)
+    relevant = [c for c in candidates if int(c[0]) in {low_int, high_int}]
+    if not relevant:
+        return None, [], "numeric_range_not_found"
+
+    low_str = str(claim["low"])
+    high_str = str(claim["high"])
+    for val, raw_num, used_lines in relevant:
+        if low <= val <= high:
+            return True, used_lines, None
+        # Detect OCR-truncated decimals (e.g. "6.6" vs "[6.66, 6.68]")
+        if (low_str.startswith(raw_num) or high_str.startswith(raw_num)) and len(raw_num) < min(
+            len(low_str), len(high_str)
+        ):
+            return None, [], "numeric_range_ambiguous"
+
+    evidence: list[OcrLine] = []
+    for _, _, used_lines in relevant:
+        for ln in used_lines:
+            if ln not in evidence:
+                evidence.append(ln)
+    return False, evidence, None
+
+
+def _bbox_y_span(bbox: Any) -> tuple[float, float] | None:
+    if not isinstance(bbox, Sequence) or len(bbox) < 2:
+        return None
+    ys: list[float] = []
+    for point in bbox:
+        if not isinstance(point, Sequence) or len(point) < 2:
+            return None
+        y = point[1]
+        if isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(float(y)):
+            return None
+        ys.append(float(y))
+    return (min(ys), max(ys)) if ys else None
+
+
+def _lines_same_row(left: OcrLine, right: OcrLine) -> bool | None:
+    left_span = _bbox_y_span(left.bbox)
+    right_span = _bbox_y_span(right.bbox)
+    if left_span is None or right_span is None:
+        return None
+    ly0, ly1 = left_span
+    ry0, ry1 = right_span
+    if min(ly1, ry1) >= max(ly0, ry0):
+        return True
+    ly_c = (ly0 + ly1) / 2.0
+    ry_c = (ry0 + ry1) / 2.0
+    max_h = max(ly1 - ly0, ry1 - ry0, 1.0)
+    return abs(ly_c - ry_c) <= 0.6 * max_h
+
+
+def _match_entity_lines(entity: str, lines: Sequence[OcrLine]) -> list[OcrLine]:
+    as_decimal = _decimal(entity)
+    if as_decimal is not None:
+        return [line for line in lines if as_decimal in _strict_numbers(line.text)]
+    return [line for line in lines if entity in normalize_ocr_text(line.text)]
+
+
+def _evaluate_table_row_pair(
+    claim: Mapping[str, Any],
+    lines: Sequence[OcrLine],
+) -> tuple[bool | None, list[OcrLine], str | None]:
+    left_lines = _match_entity_lines(str(claim["left"]), lines)
+    right_lines = _match_entity_lines(str(claim["right"]), lines)
+    if not left_lines or not right_lines:
+        return None, [], "table_row_entity_not_found"
+
+    comparable = False
+    for left_line in left_lines:
+        for right_line in right_lines:
+            same = _lines_same_row(left_line, right_line)
+            if same is None:
+                continue
+            comparable = True
+            if same:
+                evidence = [left_line] if left_line is right_line else [left_line, right_line]
+                return True, evidence, None
+    if not comparable:
+        return None, [], "table_bbox_unavailable"
+    evidence: list[OcrLine] = []
+    for line in (*left_lines, *right_lines):
+        if line not in evidence:
+            evidence.append(line)
+    return False, evidence, None
+
+
+def _match_presence_lines(target: str, lines: Sequence[OcrLine]) -> list[OcrLine]:
+    single = [line for line in lines if target in normalize_ocr_text(line.text)]
+    if single:
+        return single
+    # Check adjacent line windows (2..4 lines) for wrapped titles/signs
+    max_window = min(4, len(lines))
+    for width in range(2, max_window + 1):
+        for start in range(len(lines) - width + 1):
+            window = list(lines[start : start + width])
+            joined = normalize_ocr_text("".join(item.text for item in window))
+            if target in joined:
+                return window
+    return []
+
+
+def _evaluate_entity_tokens(
+    tokens: Sequence[str],
+    lines: Sequence[OcrLine],
+) -> tuple[bool | None, list[OcrLine], str | None]:
+    norm_lines = [(line, normalize_ocr_text(line.text)) for line in lines]
+    joined_all = "".join(norm for _, norm in norm_lines)
+    matched_lines: list[OcrLine] = []
+    for tok in tokens:
+        if tok not in joined_all:
+            if _is_cross_script_cjk(" ".join(tokens), lines):
+                return None, [], "cross_script_ocr_uncertain"
+            return False, list(lines), None
+        for line, norm in norm_lines:
+            if tok in norm and line not in matched_lines:
+                matched_lines.append(line)
+    return True, (matched_lines if matched_lines else list(lines)), None
+
+
 def detect_ocr(
     records_a: Sequence[Mapping[str, Any]],
     backend: Any,
@@ -547,7 +876,10 @@ def detect_ocr(
             results.append(result)
             continue
 
-        claim = extract_question_claim(validated["question"])
+        claim = extract_question_claim(
+            validated["question"],
+            subcategory=validated["subcategory"],
+        )
         if claim is None:
             result["reasons"] = ["no_explicit_target"]
             results.append(result)
@@ -557,11 +889,16 @@ def detect_ocr(
             result["reasons"] = ["multiple_targets"]
             results.append(result)
             continue
-        result["targets"] = (
-            [claim["target"]]
-            if claim["kind"] == "presence"
-            else [claim["left"], claim["right"]]
-        )
+        if claim["kind"] == "presence":
+            result["targets"] = [claim["target"]]
+        elif claim["kind"] == "comparison":
+            result["targets"] = [claim["left"], claim["right"]]
+        elif claim["kind"] == "range":
+            result["targets"] = [claim["low"], claim["high"]]
+        elif claim["kind"] == "table_row_pair":
+            result["targets"] = [claim["left"], claim["right"]]
+        elif claim["kind"] == "entity_tokens":
+            result["targets"] = list(claim["tokens"])
 
         try:
             image_path = _resolve_image(validated["image_ref"], Path(image_root))
@@ -615,9 +952,32 @@ def detect_ocr(
                 result["reasons"] = [comparison_reason]
                 results.append(result)
                 continue
-            claim_text = (
-                f"{claim['left']} {claim['operator']} {claim['right']}"
+            claim_text = f"{claim['left']} {claim['operator']} {claim['right']}"
+        elif claim["kind"] == "range":
+            claim_truth, evidence_lines, range_reason = _evaluate_range(claim, confident)
+            if range_reason is not None:
+                result["reasons"] = [range_reason]
+                results.append(result)
+                continue
+            claim_text = f"numeric range [{claim['low']}, {claim['high']}]"
+        elif claim["kind"] == "table_row_pair":
+            claim_truth, evidence_lines, row_reason = _evaluate_table_row_pair(
+                claim, confident
             )
+            if row_reason is not None:
+                result["reasons"] = [row_reason]
+                results.append(result)
+                continue
+            claim_text = f"table row pair ({claim['left']!r}, {claim['right']!r})"
+        elif claim["kind"] == "entity_tokens":
+            claim_truth, evidence_lines, entity_reason = _evaluate_entity_tokens(
+                claim["tokens"], confident
+            )
+            if entity_reason is not None:
+                result["reasons"] = [entity_reason]
+                results.append(result)
+                continue
+            claim_text = f"explicit entity {claim['raw_entity']!r}"
         else:
             target = claim["target"]
             target_value = _decimal(target)
@@ -637,9 +997,11 @@ def detect_ocr(
                         continue
                 claim_text = f"explicit numeric target {target!r}"
             else:
-                matched = [
-                    line for line in confident if target in normalize_ocr_text(line.text)
-                ]
+                matched = _match_presence_lines(target, confident)
+                if not matched and _is_cross_script_cjk(target, confident):
+                    result["reasons"] = ["cross_script_ocr_uncertain"]
+                    results.append(result)
+                    continue
                 claim_text = f"explicit target {target!r}"
             evidence_lines = matched if matched else confident
             claim_truth = bool(matched)

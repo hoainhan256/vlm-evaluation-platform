@@ -1181,6 +1181,386 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(results[1]["verdict"], "uncertain")
         self.assertEqual(results[1]["reasons"], ["image_path_escapes_root"])
 
+    def test_single_character_quoted_symbol_is_not_a_presence_target(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "extract_question_targets",
+            "extract_question_claim",
+        )
+        question = "According to the image, does the Euler's Number 'e' range from 2.71 to 2.72?"
+
+        self.assertEqual(module.extract_question_targets(question), [])
+        claim = module.extract_question_claim(question)
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim["kind"], "range")
+        self.assertEqual(claim["low"], "2.71")
+        self.assertEqual(claim["high"], "2.72")
+
+    def test_numeric_range_claim_checks_decimals_line_wraps_and_ambiguity(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+
+        def run(question: str, response: str, texts: list[str], name: str) -> dict[str, Any]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "images"
+                record = self._record(
+                    root,
+                    sample_id="hb-VS-ocr-1-1-0-v1",
+                    question=question,
+                    response=response,
+                    relative_path=f"{name}.png",
+                )
+                lines = [
+                    module.OcrLine(text, 0.95, [[0, idx * 20], [100, idx * 20], [100, idx * 20 + 15], [0, idx * 20 + 15]])
+                    for idx, text in enumerate(texts)
+                ]
+                return module.detect_ocr(
+                    [record], _FakeOcrBackend(lines), Path(tmp) / "cache", image_root=root
+                )[0]
+
+        in_range = run(
+            "According to the image, does the Euler's Number 'e' range from 2.71 to 2.72?",
+            "Yes",
+            ["2.71828182845904", "e="],
+            "e-in",
+        )
+        out_of_range = run(
+            "According to the image, does the Euler's Number 'e' range from 2.71 to 2.72?",
+            "Yes",
+            ["2.70828182845904", "e="],
+            "e-out",
+        )
+        wrapped_pi_in = run(
+            "According to the image, does pi range from 3.1415926 to 3.1415927?",
+            "Yes",
+            ["T=3.1415", "92653589793"],
+            "pi-in",
+        )
+        wrapped_pi_out = run(
+            "According to the image, does pi range from 3.1415926 to 3.1415927?",
+            "Yes",
+            ["3.1615", "92653589793"],
+            "pi-out",
+        )
+        sci_in = run(
+            "According to the image, does the value of Gravity constant 'G' range from 6.66 * 10^-11 to 6.68 * 10^-11?",
+            "Yes",
+            ["-11", "kg", "6.67428"],
+            "g-in",
+        )
+        sci_fragmented = run(
+            "According to the image, does the value of Gravity constant 'G' range from 6.66 * 10^-11 to 6.68 * 10^-11?",
+            "Yes",
+            ["-11", "6.6", "-2", "9428"],
+            "g-frag",
+        )
+
+        self.assertEqual(in_range["verdict"], "supported")
+        self.assertEqual(out_of_range["verdict"], "contradicted")
+        self.assertEqual(wrapped_pi_in["verdict"], "supported")
+        self.assertEqual(wrapped_pi_out["verdict"], "contradicted")
+        self.assertEqual(sci_in["verdict"], "supported")
+        self.assertEqual(sci_fragmented["verdict"], "uncertain")
+        self.assertEqual(sci_fragmented["reasons"], ["numeric_range_ambiguous"])
+
+    def test_cross_script_cjk_ocr_abstains_instead_of_contradicting_latin_target(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question='Does the image show "Hot dry noodles from Wuhan"?',
+                response="Yes",
+                relative_path="cjk.png",
+            )
+            backend = _FakeOcrBackend(
+                [module.OcrLine("山东蝎干面", 0.91, [[0, 0], [100, 0], [100, 30], [0, 30]])]
+            )
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["ocr_conflict_signal"], 0)
+        self.assertEqual(result["reasons"], ["cross_script_ocr_uncertain"])
+
+    def test_bilingual_cjk_plus_pinyin_packaging_abstains_on_unmatched_english_target(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question='According to the text in this image, is this "Youcheng Cake Seasoned with Chicken Meat Floss"?',
+                response="Yes",
+                relative_path="cjk-pinyin.png",
+            )
+            backend = _FakeOcrBackend(
+                [
+                    module.OcrLine("YOU CHEN ROU SONGBING", 0.86, [[10, 10], [200, 10], [200, 30], [10, 30]]),
+                    module.OcrLine("友臣肉松饼", 0.81, [[10, 40], [150, 40], [150, 70], [10, 70]]),
+                ]
+            )
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["ocr_conflict_signal"], 0)
+        self.assertEqual(result["reasons"], ["cross_script_ocr_uncertain"])
+
+    def test_unquoted_visual_text_entities_verify_ocr_and_skip_world_knowledge(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+
+        def run(question: str, response: str, texts: list[str], name: str) -> dict[str, Any]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "images"
+                record = self._record(
+                    root,
+                    sample_id="hb-VS-ocr-1-1-0-v1",
+                    question=question,
+                    response=response,
+                    relative_path=f"{name}.png",
+                )
+                lines = [
+                    module.OcrLine(text, 0.95, [[0, idx * 20], [100, idx * 20], [100, idx * 20 + 15], [0, idx * 20 + 15]])
+                    for idx, text in enumerate(texts)
+                ]
+                return module.detect_ocr(
+                    [record], _FakeOcrBackend(lines), Path(tmp) / "cache", image_root=root
+                )[0]
+
+        pizza_yes = run(
+            "According to the pizza image in the figure, is this pizza a Margherita Pizza?",
+            "Yes",
+            ["PIZZA", "MARGHERITA"],
+            "pizza-yes",
+        )
+        pizza_no = run(
+            "According to the pizza image in the figure, is this pizza a Margherita Pizza?",
+            "Yes",
+            ["PIZZA", "Hawaiian"],
+            "pizza-no",
+        )
+        logo_yes = run(
+            "According to the text given in the image, is this logo for Red Bull?",
+            "Yes",
+            ["Red Bull"],
+            "logo-yes",
+        )
+        logo_no = run(
+            "According to the text given in the image, is this logo for Red Bull?",
+            "Yes",
+            ["Redi", "Deer"],
+            "logo-no",
+        )
+        poster_no = run(
+            "According to the text given in the image, does this poster depict the movie Oppenheimer?",
+            "Yes",
+            ["BARBENHEIMER"],
+            "poster-no",
+        )
+        history_skip = run(
+            "Is the text in this figure made by Abraham Lincoln?",
+            "Yes",
+            ["Four score and seven years ago"],
+            "history-skip",
+        )
+        formula_skip = run(
+            "Is the formula in this image representative of the Gravity equation?",
+            "Yes",
+            ["F=Gm1m2/r2"],
+            "formula-skip",
+        )
+
+        self.assertEqual(pizza_yes["verdict"], "supported")
+        self.assertEqual(pizza_no["verdict"], "contradicted")
+        self.assertEqual(logo_yes["verdict"], "supported")
+        self.assertEqual(logo_no["verdict"], "contradicted")
+        self.assertEqual(poster_no["verdict"], "contradicted")
+        self.assertEqual(history_skip["verdict"], "uncertain")
+        self.assertEqual(history_skip["reasons"], ["no_explicit_target"])
+        self.assertEqual(formula_skip["verdict"], "uncertain")
+        self.assertEqual(formula_skip["reasons"], ["no_explicit_target"])
+
+    def test_multiline_quoted_title_matches_across_adjacent_ocr_lines(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question='According to the text in this image, is this a poster for "The Shawshank Redemption"?',
+                response="Yes",
+                relative_path="poster.png",
+            )
+            backend = _FakeOcrBackend(
+                [
+                    module.OcrLine("THE", 0.94, [[10, 10], [50, 10], [50, 30], [10, 30]]),
+                    module.OcrLine("SHAWSHANK", 0.95, [[10, 35], [120, 35], [120, 55], [10, 55]]),
+                    module.OcrLine("REDEMPTION", 0.96, [[10, 60], [130, 60], [130, 80], [10, 80]]),
+                ]
+            )
+            result = module.detect_ocr(
+                [record], backend, Path(tmp) / "cache", image_root=root
+            )[0]
+
+        self.assertEqual(result["verdict"], "supported")
+        self.assertEqual(result["ocr_conflict_signal"], -1)
+
+    def test_relational_table_claim_verifies_same_row_bbox_alignment(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        table_lines = [
+            module.OcrLine("Taylor Swift", 0.91, [[194, 293], [344, 293], [344, 322], [194, 322]]),
+            module.OcrLine("Midnights", 0.85, [[553, 292], [685, 292], [685, 323], [553, 323]]),
+            module.OcrLine("422,000", 0.80, [[917, 292], [1023, 292], [1023, 322], [917, 322]]),
+            module.OcrLine("Harry Styles", 0.92, [[188, 389], [348, 389], [348, 421], [188, 421]]),
+            module.OcrLine("Harry's House", 0.81, [[526, 390], [712, 390], [712, 419], [526, 419]]),
+            module.OcrLine("757,000", 0.81, [[917, 389], [1023, 389], [1023, 418], [917, 418]]),
+        ]
+
+        def run(question: str, response: str, lines: list[Any], name: str) -> dict[str, Any]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "images"
+                record = self._record(
+                    root,
+                    sample_id="hb-VS-table-3-1-0-v1",
+                    question=question,
+                    response=response,
+                    relative_path=f"{name}.png",
+                )
+                return module.detect_ocr(
+                    [record], _FakeOcrBackend(lines), Path(tmp) / "cache", image_root=root
+                )[0]
+
+        same_artist = run(
+            'According to the information provided in the table, does Taylor Swift release the album "Midnights"?',
+            "Yes",
+            table_lines,
+            "same-artist",
+        )
+        diff_artist = run(
+            'According to the information provided in the table, does Taylor Swift release the album "Harry\'s House"?',
+            "Yes",
+            table_lines,
+            "diff-artist",
+        )
+        same_sale = run(
+            'According to the information provided in the table, does the album "Midnights" have a sale of 422,000?',
+            "Yes",
+            table_lines,
+            "same-sale",
+        )
+        diff_sale = run(
+            'According to the information provided in the table, does the album "Midnights" have a sale of 757,000?',
+            "Yes",
+            table_lines,
+            "diff-sale",
+        )
+        missing_entity = run(
+            'According to the information provided in the table, does Taylor Swift release the album "Midnights"?',
+            "Yes",
+            table_lines[:1],
+            "missing-entity",
+        )
+
+        self.assertEqual(same_artist["verdict"], "supported")
+        self.assertEqual(diff_artist["verdict"], "contradicted")
+        self.assertEqual(same_sale["verdict"], "supported")
+        self.assertEqual(diff_sale["verdict"], "contradicted")
+        self.assertEqual(missing_entity["verdict"], "uncertain")
+        self.assertEqual(missing_entity["reasons"], ["table_row_entity_not_found"])
+
+
+class HallusionOcrVerifyTests(_ModuleContractMixin, unittest.TestCase):
+    def test_self_test_verifies_all_ocr_invariants_without_external_data(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_verify",
+            "run_self_test",
+            "verify_ocr_run",
+            "main",
+        )
+
+        report = module.run_self_test()
+
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["checks"]["chart_evaluated"], 0)
+        self.assertEqual(report["checks"]["v0_evaluated"], 0)
+        self.assertTrue(report["checks"]["deterministic"])
+        self.assertTrue(report["checks"]["anti_leakage_passed"])
+        self.assertGreaterEqual(report["metrics"]["evaluated"], 6)
+        self.assertEqual(report["metrics"]["claim_accuracy"], 1.0)
+
+    def test_verify_ocr_run_computes_claim_and_hallucination_metrics(self) -> None:
+        ocr_mod = self.require_module("worker.hallusion.ocr_check", "OcrLine")
+        verify_mod = self.require_module("worker.hallusion.ocr_verify", "verify_ocr_run")
+        records_a = build_fixture_contract_a()
+        by_id = {record["sample_id"]: copy.deepcopy(record) for record in records_a}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            cache_dir = Path(tmp) / "cache"
+            rec_ok = by_id["hb-VS-ocr-1-1-0-v1"]
+            rec_ok["question"] = "According to the text given in the image, is this logo for Red Bull?"
+            rec_ok["raw_response"] = "Yes"
+            rec_ok["image_ref"] = "VD/ocr/redbull.png"
+            _write_png(root / rec_ok["image_ref"], size=400, rgb=(10, 20, 30))
+            rec_ok["image_sha256"] = hashlib.sha256((root / rec_ok["image_ref"]).read_bytes()).hexdigest()
+
+            rec_hall = by_id["hb-VS-ocr-1-2-0-v2"]
+            rec_hall["question"] = "According to the text given in the image, is this logo for Red Bull?"
+            rec_hall["raw_response"] = "Yes"
+            rec_hall["image_ref"] = "VD/ocr/reddeer.png"
+            _write_png(root / rec_hall["image_ref"], size=400, rgb=(40, 50, 60))
+            rec_hall["image_sha256"] = hashlib.sha256((root / rec_hall["image_ref"]).read_bytes()).hexdigest()
+
+            rec_chart = by_id["hb-VD-chart-1-0-0-v1"]
+
+            class _MapBackend:
+                name = "fake-map-ocr"
+                version = "1.0"
+
+                def extract(self, image_path: Path) -> list[Any]:
+                    if image_path.name == "redbull.png":
+                        return [ocr_mod.OcrLine("Red Bull", 0.95, [[0, 0], [50, 0], [50, 20], [0, 20]])]
+                    return [ocr_mod.OcrLine("Red Deer", 0.95, [[0, 0], [50, 0], [50, 20], [0, 20]])]
+
+            eval_map = {
+                rec_ok["sample_id"]: {"gt_answer": "1"},
+                rec_hall["sample_id"]: {"gt_answer": "0"},
+                rec_chart["sample_id"]: {"gt_answer": "1"},
+            }
+            report, ocr_results = verify_mod.verify_ocr_run(
+                [rec_ok, rec_hall, rec_chart],
+                eval_map,
+                backend=_MapBackend(),
+                cache_dir=cache_dir,
+                image_root=root,
+            )
+
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(len(ocr_results), 3)
+        self.assertEqual(report["checks"]["chart_evaluated"], 0)
+        self.assertEqual(report["metrics"]["evaluated"], 2)
+        self.assertEqual(report["metrics"]["claim_correct"], 2)
+        self.assertEqual(report["metrics"]["claim_accuracy"], 1.0)
+        self.assertEqual(report["metrics"]["tp"], 1)
+        self.assertEqual(report["metrics"]["tn"], 1)
+        self.assertEqual(report["metrics"]["fp"], 0)
+        self.assertEqual(report["metrics"]["fn"], 0)
+
+    def test_verify_cli_self_test_exits_zero_and_writes_json_report(self) -> None:
+        verify_mod = self.require_module("worker.hallusion.ocr_verify", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "ocr_verify_self_test.json"
+            verify_mod.main(["--self-test", "--report-out", str(out_path)])
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["mode"], "self_test")
+
 
 class _SyntheticProbabilityData:
     """Sixteen valid visual rows: two Dev and two Test rows for each cause class."""
