@@ -1279,6 +1279,53 @@ class StubVcdModel:
         return types.SimpleNamespace(logits=logits, past_key_values=cache)
 
 
+class StubPhi4VcdModel(StubVcdModel):
+    """Mimics Phi-4 remote prepare_inputs_for_generation forwarding num_logits_to_keep=None."""
+
+    def __init__(self, image_key):
+        super().__init__(image_key)
+        self.logit_keep = []
+
+    def prepare_inputs_for_generation(
+        self,
+        input_ids,
+        past_key_values=None,
+        attention_mask=None,
+        inputs_embeds=None,
+        input_image_embeds=None,
+        image_sizes=None,
+        image_attention_mask=None,
+        cache_position=None,
+        position_ids=None,
+        use_cache=True,
+        num_logits_to_keep=None,
+        **kwargs,
+    ):
+        prepared = {
+            "input_ids": input_ids.clone(),
+            "use_cache": use_cache,
+            "input_image_embeds": input_image_embeds,
+            "image_sizes": image_sizes,
+            "image_attention_mask": image_attention_mask,
+            "num_logits_to_keep": num_logits_to_keep,
+        }
+        if past_key_values is not None:
+            prepared["past_key_values"] = past_key_values
+        if attention_mask is not None:
+            prepared["attention_mask"] = attention_mask
+        if position_ids is not None:
+            prepared["position_ids"] = position_ids
+        if cache_position is not None:
+            prepared["cache_position"] = cache_position
+        return prepared
+
+    def __call__(self, **kwargs):
+        self.logit_keep.append(kwargs.get("num_logits_to_keep"))
+        if kwargs.get("num_logits_to_keep") is None:
+            raise TypeError("bad operand type for unary -: 'NoneType'")
+        return super().__call__(**kwargs)
+
+
 class StubMMHalProcessor:
     def __init__(self, fail_text=True):
         self.fail_text = fail_text
@@ -1434,6 +1481,30 @@ class StubAdapterRuntimeTests(unittest.TestCase):
                     model.forward_calls[2]["past_key_values"],
                     model.forward_calls[3]["past_key_values"],
                 )
+
+    def test_greedy_vcd_supplies_num_logits_to_keep_for_phi4_style_prepare(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = self._write_image(folder)
+            model = StubPhi4VcdModel("input_image_embeds")
+            processor = StubAutoProcessor(image_key="input_image_embeds")
+            runtime = self._make_runtime(processor, model)
+            result = runtime.vcd_generate(
+                "Is it yes?",
+                image_path,
+                max_new_tokens=2,
+                sample_id="s1",
+            )
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertEqual(result["finish_reason"], "stop")
+            self.assertEqual(result["generated_tokens"], 2)
+            self.assertEqual(len(model.forward_calls), 4)
+            self.assertEqual(model.logit_keep, [1, 1, 1, 1])
+            self.assertTrue(model.forward_calls[0]["has_image_key"])
+            self.assertTrue(model.forward_calls[1]["has_image_key"])
+            self.assertFalse(model.forward_calls[2]["has_image_key"])
+            self.assertFalse(model.forward_calls[3]["has_image_key"])
+            self.assertIs(model.forward_calls[2]["past_key_values"], model.forward_calls[0]["returned_past"])
+            self.assertIs(model.forward_calls[3]["past_key_values"], model.forward_calls[1]["returned_past"])
 
     def test_vcd_generate_propagates_oom_without_cache_fallback(self):
         errors = [RuntimeError("CUDA out of memory during VCD")]

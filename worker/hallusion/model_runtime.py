@@ -97,6 +97,7 @@ def _prepare_vcd_inputs(
         "is_first_iteration",
         "decoder_attention_mask",
         "decoder_position_ids",
+        "num_logits_to_keep",
     ):
         call_extra.pop(reserved, None)
     prepare = getattr(model, "prepare_inputs_for_generation", None)
@@ -152,10 +153,14 @@ def _prepare_vcd_inputs(
         for key, value in call_extra.items():
             if allowed(key):
                 call_kwargs[key] = value
+    if accepted is not None and "num_logits_to_keep" in accepted:
+        call_kwargs["num_logits_to_keep"] = 1
     prepared = prepare(input_ids, **call_kwargs)
-    if isinstance(prepared, dict):
-        return prepared
-    return dict(prepared)
+    if not isinstance(prepared, dict):
+        prepared = dict(prepared)
+    if "num_logits_to_keep" in prepared and prepared["num_logits_to_keep"] is None:
+        prepared["num_logits_to_keep"] = 1
+    return prepared
 
 
 def _advance_vcd_kwargs(mapping: dict[str, Any], torch: Any) -> None:
