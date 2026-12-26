@@ -331,8 +331,11 @@ khó: nhóm `hard` tăng `qAcc` +1.02 pp / `fAcc` +2.12 pp / `aAcc` +0.74 pp; nh
   toàn bộ `worker/tests` có 248 test pass; `python -m worker contracts/examples/premise-demo.json`
   chạy thành công. Các số liệu trong tài liệu này đến từ lần chạy model thật trên Kaggle T4,
   không phải từ fixture.
-- **Rà tay 70 ca:** file chấm độc lập `manual_review_70_truong.csv` nằm ngoài Git tại
-  `artifacts/hallusion/review-pack-70/` và đã bàn giao cho Trung để tính Cohen's Kappa; tài
+- **Rà tay 70 ca:** giữ nguyên 70 `sample_id` và thứ tự của pack chung, thay `response`/metadata
+  sang Qwen3-VL-4B-Instruct (`run_id` `hb-qwen3-vl-4b-instruct`, `model_id`
+  `Qwen/Qwen3-VL-4B-Instruct`, `annotation_id = ann::hb-qwen3-vl-4b-instruct::<sample_id>`).
+  Hai file nằm ngoài Git tại `artifacts/hallusion/review-pack-70/`: `manual_review_70.csv` (bản
+  trắng Qwen3) và `manual_review_70_truong.csv` (bản chấm độc lập của Trường, UTF-8 BOM). Tài
   liệu này không chứa đáp án từng mẫu.
 
 ## 8. Lệnh tái lập & kiểm tra
