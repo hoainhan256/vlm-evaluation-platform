@@ -2877,6 +2877,283 @@ class HallusionReviewPackTests(_ModuleContractMixin, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "run_id"):
                 module.build_review_pack(records_a, [foreign, *predictions[1:]], Path(tmp))
 
+    @staticmethod
+    def _write_comparison_model_dir(root: Path, name: str, **overrides: Any) -> Path:
+        model_dir = root / name
+        model_dir.mkdir(parents=True, exist_ok=True)
+        values: dict[str, Any] = {
+            "aAcc": 0.5,
+            "fAcc": 0.4,
+            "qAcc": 0.3,
+            "LH": 0.1,
+            "VI": 0.2,
+            "Mix": 0.15,
+            "d1_f1": 0.85,
+            "d2_non_lh": 0.6,
+            "d2_vi": 0.55,
+            "single": (0.62, 0.45, 0.24, 0.11),
+            "paired": (0.73, 0.58, 0.21, 0.08),
+            "delta_qacc": 0.04,
+        }
+        values.update(overrides)
+        single_auroc, single_auprc, single_brier, single_ece = values["single"]
+        paired_auroc, paired_auprc, paired_brier, paired_ece = values["paired"]
+        payloads = {
+            "decision_tree_summary.json": {
+                "metrics": {
+                    "aAcc": values["aAcc"],
+                    "fAcc": values["fAcc"],
+                    "qAcc": values["qAcc"],
+                },
+                "cause_rates_clean": {
+                    "Correct": 0.55,
+                    "LH": values["LH"],
+                    "VI": values["VI"],
+                    "Mix": values["Mix"],
+                },
+            },
+            "d1_eval.json": {"groups": {"overall": {"f1": values["d1_f1"]}}},
+            "d2_eval.json": {
+                "cuts": {
+                    "lh_vs_non_lh": {
+                        "strict": {
+                            "test": {"scores": {"score_comb": {"auroc": values["d2_non_lh"]}}}
+                        }
+                    },
+                    "lh_vs_vi": {
+                        "strict": {
+                            "test": {"scores": {"score_comb": {"auroc": values["d2_vi"]}}}
+                        }
+                    },
+                }
+            },
+            "prob_eval_single_sample.json": {
+                "split": "test",
+                "p_hallucination": {
+                    "auroc": single_auroc,
+                    "auprc": single_auprc,
+                    "brier": single_brier,
+                    "ece": single_ece,
+                },
+            },
+            "prob_eval_paired_audit.json": {
+                "split": "test",
+                "p_hallucination": {
+                    "auroc": paired_auroc,
+                    "auprc": paired_auprc,
+                    "brier": paired_brier,
+                    "ece": paired_ece,
+                },
+            },
+            "vcd_report.json": {
+                "overall": {"delta": {"qAcc": values["delta_qacc"]}}
+            },
+        }
+        for filename, payload in payloads.items():
+            (model_dir / filename).write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+        return model_dir
+
+    def test_compare_models_exports_three_model_columns_without_nan_or_inf(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "COMPARISON_COLUMNS",
+            "export_model_comparison",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            smol = self._write_comparison_model_dir(
+                root,
+                "smolvlm2",
+                aAcc=0.31,
+                fAcc=0.41,
+                qAcc=0.21,
+                LH=0.11,
+                VI=0.16,
+                Mix=0.14,
+                d1_f1=0.81,
+                d2_non_lh=0.66,
+                d2_vi=0.57,
+                single=(0.63, 0.46, 0.23, 0.12),
+                paired=(0.71, 0.56, 0.20, 0.09),
+                delta_qacc=0.03,
+            )
+            qwen = self._write_comparison_model_dir(
+                root,
+                "qwen3-vl",
+                aAcc=0.45,
+                fAcc=0.52,
+                qAcc=0.34,
+                LH=0.09,
+                VI=0.18,
+                Mix=0.17,
+                d1_f1=0.88,
+                d2_non_lh=0.71,
+                d2_vi=0.61,
+                single=(0.72, 0.55, 0.19, 0.07),
+                paired=(0.79, 0.64, 0.16, 0.05),
+                delta_qacc=-0.01,
+            )
+            phi4 = self._write_comparison_model_dir(
+                root,
+                "phi4",
+                aAcc=0.595217,
+                fAcc=0.309249,
+                qAcc=0.247788,
+                LH=0.089686,
+                VI=0.156951,
+                Mix=0.150673,
+                d1_f1=0.904538,
+                d2_non_lh=0.640697,
+                d2_vi=0.595088,
+                single=(0.663663, 0.516793, 0.231038, 0.11582),
+                paired=(0.731013, 0.587941, 0.207485, 0.08323),
+                delta_qacc=0.039823,
+            )
+            output_json = root / "comparison.json"
+            output_md = root / "comparison.md"
+            result = module.export_model_comparison(
+                [("SmolVLM2", smol), ("Qwen3-VL", qwen), ("Phi-4", phi4)],
+                output_json,
+                output_md,
+            )
+            payload = json.loads(output_json.read_text(encoding="utf-8"))
+            output_json_text = output_json.read_text(encoding="utf-8")
+            markdown = output_md.read_text(encoding="utf-8")
+
+        self.assertEqual(result["payload"], payload)
+        self.assertEqual(payload["schema_version"], "1.0")
+        self.assertEqual(payload["columns"], list(module.COMPARISON_COLUMNS))
+        self.assertEqual(
+            [row["label"] for row in payload["models"]],
+            ["SmolVLM2", "Qwen3-VL", "Phi-4"],
+        )
+        phi = payload["models"][2]
+        self.assertAlmostEqual(phi["metrics"]["aAcc"], 0.595217)
+        self.assertAlmostEqual(phi["causes"]["LH"], 0.089686)
+        self.assertAlmostEqual(phi["d1"]["f1"], 0.904538)
+        self.assertAlmostEqual(phi["d2"]["lh_vs_non_lh_auroc"], 0.640697)
+        self.assertAlmostEqual(phi["d2"]["lh_vs_vi_auroc"], 0.595088)
+        self.assertAlmostEqual(phi["p_hallucination"]["single_sample"]["auroc"], 0.663663)
+        self.assertAlmostEqual(phi["p_hallucination"]["paired_audit"]["ece"], 0.08323)
+        self.assertAlmostEqual(phi["vcd"]["delta_qAcc"], 0.039823)
+
+        header = "| " + " | ".join(module.COMPARISON_COLUMNS) + " |"
+        self.assertIn(header, markdown)
+        for column in (
+            "aAcc",
+            "fAcc",
+            "qAcc",
+            "LH",
+            "VI",
+            "Mix",
+            "D1 F1",
+            "D2 AUROC (LH vs non-LH)",
+            "D2 AUROC (LH vs VI)",
+            "p_hallucination AUROC (single_sample)",
+            "p_hallucination AUPRC (single_sample)",
+            "p_hallucination Brier (single_sample)",
+            "p_hallucination ECE (single_sample)",
+            "p_hallucination AUROC (paired_audit)",
+            "p_hallucination AUPRC (paired_audit)",
+            "p_hallucination Brier (paired_audit)",
+            "p_hallucination ECE (paired_audit)",
+            "VCD ΔqAcc",
+        ):
+            self.assertIn(column, header)
+        for label in ("SmolVLM2", "Qwen3-VL", "Phi-4"):
+            self.assertIn(f"| {label} |", markdown)
+        self.assertIn("+3.98 pp", markdown)
+        self.assertIn("-1.00 pp", markdown)
+        self.assertNotRegex(markdown, r"(?i)\b(?:nan|inf|infinity)\b")
+        self.assertNotIn("NaN", output_json_text)
+
+    def test_compare_models_reports_missing_files_and_rejects_non_finite_values(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "export_model_comparison",
+            "summarize_model_results",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = self._write_comparison_model_dir(root, "phi4")
+            (model_dir / "d2_eval.json").unlink()
+            output_json = root / "out.json"
+            output_md = root / "out.md"
+            with self.assertRaisesRegex(ValueError, r"missing required input file.*d2_eval\.json"):
+                module.export_model_comparison(
+                    [("Phi-4", model_dir)], output_json, output_md
+                )
+            self.assertFalse(output_json.exists())
+            self.assertFalse(output_md.exists())
+
+            self._write_comparison_model_dir(root, "phi4")
+            d2_path = model_dir / "d2_eval.json"
+            d2_payload = json.loads(d2_path.read_text(encoding="utf-8"))
+            d2_payload["cuts"]["lh_vs_non_lh"]["strict"]["test"]["scores"]["score_comb"][
+                "auroc"
+            ] = float("nan")
+            d2_path.write_text(json.dumps(d2_payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "finite"):
+                module.summarize_model_results("Phi-4", model_dir)
+
+            self._write_comparison_model_dir(root, "phi4")
+            prob_path = model_dir / "prob_eval_paired_audit.json"
+            prob_payload = json.loads(prob_path.read_text(encoding="utf-8"))
+            prob_payload["p_hallucination"]["ece"] = float("inf")
+            prob_path.write_text(json.dumps(prob_payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "finite"):
+                module.summarize_model_results("Phi-4", model_dir)
+
+    def test_compare_models_cli_accepts_labeled_and_unlabeled_directories(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            smol = self._write_comparison_model_dir(root, "smolvlm2-2.2b-instruct")
+            phi4 = self._write_comparison_model_dir(root, "phi4-multimodal-instruct")
+            output_json = root / "comparison.json"
+            output_md_path = root / "comparison.md"
+
+            module.main(
+                [
+                    "compare-models",
+                    "--model-dir",
+                    str(smol),
+                    "--model-dir",
+                    f"Phi-4={phi4}",
+                    "--output-json",
+                    str(output_json),
+                    "--output-md",
+                    str(output_md_path),
+                ]
+            )
+            payload = json.loads(output_json.read_text(encoding="utf-8"))
+            markdown = output_md_path.read_text(encoding="utf-8")
+
+            missing_dir = root / "missing-model"
+            missing_dir.mkdir()
+            with self.assertRaises(SystemExit):
+                module.main(
+                    [
+                        "compare-models",
+                        "--model-dir",
+                        f"Broken={missing_dir}",
+                        "--output-json",
+                        str(root / "bad.json"),
+                        "--output-md",
+                        str(root / "bad.md"),
+                    ]
+                )
+            self.assertFalse((root / "bad.json").exists())
+
+        self.assertEqual(
+            [row["label"] for row in payload["models"]],
+            ["smolvlm2-2.2b-instruct", "Phi-4"],
+        )
+        self.assertIn("| smolvlm2-2.2b-instruct |", markdown)
+        self.assertIn("| Phi-4 |", markdown)
+
     def test_review_pack_handles_contract_a_without_group_id(self) -> None:
         module = self.require_module("worker.hallusion.review_pack", "build_review_pack")
         records_a, predictions = HallusionReviewPackTests._review_records()

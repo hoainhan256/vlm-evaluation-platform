@@ -1,4 +1,4 @@
-"""Manual review pack export, reviewer agreement, and gold scoring for HallusionBench."""
+"""Manual review pack export, reviewer agreement, gold scoring, and model comparison."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import argparse
 import csv
 import hashlib
 import io
+import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,36 @@ DISAGREEMENTS_NAME = "disagreements.csv"
 SCORE_REPORT_NAME = "review_score.json"
 EXAMPLES_JSON_NAME = "review_examples.json"
 EXAMPLES_MD_NAME = "review_examples.md"
+COMPARISON_SCHEMA_VERSION = "1.0"
+COMPARISON_REQUIRED_FILES = (
+    "decision_tree_summary.json",
+    "d1_eval.json",
+    "d2_eval.json",
+    "prob_eval_single_sample.json",
+    "prob_eval_paired_audit.json",
+    "vcd_report.json",
+)
+COMPARISON_COLUMNS = (
+    "Model",
+    "aAcc",
+    "fAcc",
+    "qAcc",
+    "LH",
+    "VI",
+    "Mix",
+    "D1 F1",
+    "D2 AUROC (LH vs non-LH)",
+    "D2 AUROC (LH vs VI)",
+    "p_hallucination AUROC (single_sample)",
+    "p_hallucination AUPRC (single_sample)",
+    "p_hallucination Brier (single_sample)",
+    "p_hallucination ECE (single_sample)",
+    "p_hallucination AUROC (paired_audit)",
+    "p_hallucination AUPRC (paired_audit)",
+    "p_hallucination Brier (paired_audit)",
+    "p_hallucination ECE (paired_audit)",
+    "VCD ΔqAcc",
+)
 
 
 def _review_file_names(target: int) -> tuple[str, str, str]:
@@ -714,8 +746,240 @@ def score_against_gold(
     }
 
 
+def _load_comparison_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise ValueError(f"Missing required input file: {path}")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return payload
+
+
+def _require_finite_number(
+    payload: Mapping[str, Any],
+    keys: Sequence[str],
+    source: Path,
+) -> float:
+    value: Any = payload
+    dotted = ".".join(keys)
+    for key in keys:
+        if not isinstance(value, Mapping) or key not in value:
+            raise ValueError(f"Missing field {dotted} in {source}")
+        value = value[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Field {dotted} in {source} must be a finite number (got {value!r})")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Field {dotted} in {source} must be finite (got {value!r})")
+    return number
+
+
+def _probability_metrics(payload: Mapping[str, Any], source: Path) -> dict[str, float]:
+    split = payload.get("split")
+    if split != "test":
+        raise ValueError(f"Expected test split in {source} (got split={split!r})")
+    return {
+        metric: _require_finite_number(payload, ("p_hallucination", metric), source)
+        for metric in ("auroc", "auprc", "brier", "ece")
+    }
+
+
+def summarize_model_results(label: str, model_dir: Path) -> dict[str, Any]:
+    """Extract one comparison row from a completed HallusionBench result directory."""
+    model_dir = Path(model_dir)
+    if not model_dir.is_dir():
+        raise ValueError(f"Missing model result directory: {model_dir}")
+    missing = [
+        str(model_dir / filename)
+        for filename in COMPARISON_REQUIRED_FILES
+        if not (model_dir / filename).is_file()
+    ]
+    if missing:
+        raise ValueError(
+            f"Model {label!r} is missing required input file(s): {', '.join(missing)}"
+        )
+    payloads = {
+        filename: _load_comparison_json(model_dir / filename)
+        for filename in COMPARISON_REQUIRED_FILES
+    }
+    decision_tree = payloads["decision_tree_summary.json"]
+    decision_tree_path = model_dir / "decision_tree_summary.json"
+    d1 = payloads["d1_eval.json"]
+    d1_path = model_dir / "d1_eval.json"
+    d2 = payloads["d2_eval.json"]
+    d2_path = model_dir / "d2_eval.json"
+    single_path = model_dir / "prob_eval_single_sample.json"
+    paired_path = model_dir / "prob_eval_paired_audit.json"
+    vcd_path = model_dir / "vcd_report.json"
+
+    return {
+        "label": label,
+        "model_dir": str(model_dir),
+        "metrics": {
+            metric: _require_finite_number(
+                decision_tree, ("metrics", metric), decision_tree_path
+            )
+            for metric in ("aAcc", "fAcc", "qAcc")
+        },
+        "causes": {
+            cause: _require_finite_number(
+                decision_tree, ("cause_rates_clean", cause), decision_tree_path
+            )
+            for cause in ("LH", "VI", "Mix")
+        },
+        "d1": {
+            "f1": _require_finite_number(d1, ("groups", "overall", "f1"), d1_path),
+        },
+        "d2": {
+            "lh_vs_non_lh_auroc": _require_finite_number(
+                d2,
+                (
+                    "cuts",
+                    "lh_vs_non_lh",
+                    "strict",
+                    "test",
+                    "scores",
+                    "score_comb",
+                    "auroc",
+                ),
+                d2_path,
+            ),
+            "lh_vs_vi_auroc": _require_finite_number(
+                d2,
+                ("cuts", "lh_vs_vi", "strict", "test", "scores", "score_comb", "auroc"),
+                d2_path,
+            ),
+        },
+        "p_hallucination": {
+            "single_sample": _probability_metrics(
+                payloads["prob_eval_single_sample.json"], single_path
+            ),
+            "paired_audit": _probability_metrics(
+                payloads["prob_eval_paired_audit.json"], paired_path
+            ),
+        },
+        "vcd": {
+            "delta_qAcc": _require_finite_number(
+                payloads["vcd_report.json"], ("overall", "delta", "qAcc"), vcd_path
+            ),
+        },
+    }
+
+
+def _format_percent(value: float) -> str:
+    return f"{value * 100:.2f}%"
+
+
+def _format_metric(value: float) -> str:
+    return f"{value:.4f}"
+
+
+def _render_comparison_markdown(rows: Sequence[Mapping[str, Any]]) -> str:
+    lines = [
+        "# HallusionBench Multi-Model Comparison",
+        "",
+        "| " + " | ".join(COMPARISON_COLUMNS) + " |",
+        "| " + " | ".join(["---"] + ["---:"] * (len(COMPARISON_COLUMNS) - 1)) + " |",
+    ]
+    for row in rows:
+        metrics = row["metrics"]
+        causes = row["causes"]
+        single = row["p_hallucination"]["single_sample"]
+        paired = row["p_hallucination"]["paired_audit"]
+        values = [
+            str(row["label"]).replace("|", "\\|"),
+            _format_percent(metrics["aAcc"]),
+            _format_percent(metrics["fAcc"]),
+            _format_percent(metrics["qAcc"]),
+            _format_percent(causes["LH"]),
+            _format_percent(causes["VI"]),
+            _format_percent(causes["Mix"]),
+            _format_metric(row["d1"]["f1"]),
+            _format_metric(row["d2"]["lh_vs_non_lh_auroc"]),
+            _format_metric(row["d2"]["lh_vs_vi_auroc"]),
+            _format_metric(single["auroc"]),
+            _format_metric(single["auprc"]),
+            _format_metric(single["brier"]),
+            _format_metric(single["ece"]),
+            _format_metric(paired["auroc"]),
+            _format_metric(paired["auprc"]),
+            _format_metric(paired["brier"]),
+            _format_metric(paired["ece"]),
+            f"{row['vcd']['delta_qAcc'] * 100:+.2f} pp",
+        ]
+        lines.append("| " + " | ".join(values) + " |")
+    lines.extend(
+        [
+            "",
+            "Notes:",
+            "- Accuracy metrics come from `decision_tree_summary.json` (`metrics`); "
+            "`LH`/`VI`/`Mix` are clean-denominator cause rates (`cause_rates_clean`).",
+            "- `D1 F1` is `d1_eval.json` `groups.overall.f1`.",
+            "- D2 AUROC uses the strict cut, test split, and `score_comb`.",
+            "- `p_hallucination` metrics are evaluated on the test split.",
+            "- `VCD ΔqAcc` is `overall.delta.qAcc` from `vcd_report.json` "
+            "(positive means improvement).",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def export_model_comparison(
+    model_dirs: Sequence[tuple[str, Path]],
+    output_json: Path,
+    output_markdown: Path,
+) -> dict[str, Any]:
+    """Export a JSON and Markdown comparison table across HallusionBench models."""
+    if not model_dirs:
+        raise ValueError("At least one --model-dir is required")
+    labels: set[str] = set()
+    input_files: list[Path] = []
+    for label, model_dir in model_dirs:
+        if not str(label).strip():
+            raise ValueError("Model label must be non-empty")
+        if label in labels:
+            raise ValueError(f"Duplicate model label: {label}")
+        labels.add(label)
+        input_files.extend(Path(model_dir) / name for name in COMPARISON_REQUIRED_FILES)
+    guard_distinct_paths(input_files, [output_json, output_markdown])
+
+    rows = [summarize_model_results(label, model_dir) for label, model_dir in model_dirs]
+    payload = {
+        "schema_version": COMPARISON_SCHEMA_VERSION,
+        "columns": list(COMPARISON_COLUMNS),
+        "models": rows,
+    }
+    json_path = atomic_write_json(output_json, payload)
+    markdown_path = atomic_write_text(
+        output_markdown,
+        _render_comparison_markdown(rows),
+    )
+    return {"payload": payload, "json": json_path, "markdown": markdown_path}
+
+
+def _parse_model_dir_spec(spec: str) -> tuple[str, Path]:
+    raw = spec.strip()
+    if not raw:
+        raise ValueError("--model-dir must not be empty")
+    if "=" in raw:
+        label, _, raw_path = raw.partition("=")
+        label = label.strip()
+        raw_path = raw_path.strip()
+        if not label or not raw_path:
+            raise ValueError(
+                f"--model-dir must be LABEL=PATH with non-empty label and path: {spec!r}"
+            )
+        return label, Path(raw_path)
+    path = Path(raw)
+    return (path.resolve().name or path.name), path
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    """Export a review pack, compare reviewers, or score adjudicated labels."""
+    """Export a review pack, compare reviewers, score labels, or compare models."""
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -737,6 +1001,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     score_parser.add_argument("--final-review", type=Path, required=True)
     score_parser.add_argument("--predictions", type=Path, required=True)
     score_parser.add_argument("--output-dir", type=Path, required=True)
+
+    comparison_parser = subparsers.add_parser("compare-models")
+    comparison_parser.add_argument(
+        "--model-dir",
+        action="append",
+        required=True,
+        metavar="LABEL=PATH",
+        help="Model result directory; repeat for each model (label defaults to directory name).",
+    )
+    comparison_parser.add_argument("--output-json", type=Path, required=True)
+    comparison_parser.add_argument("--output-md", type=Path, required=True)
 
     args = parser.parse_args(argv)
     try:
@@ -770,7 +1045,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 ],
             )
             compare_reviewers(args.review_a, args.review_b, args.output_dir)
-        else:
+        elif args.command == "score":
             guard_distinct_paths(
                 [args.final_review, args.predictions],
                 [
@@ -784,6 +1059,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 read_jsonl(args.predictions),
                 args.output_dir,
             )
+        else:
+            model_dirs = [_parse_model_dir_spec(spec) for spec in args.model_dir]
+            export_model_comparison(model_dirs, args.output_json, args.output_md)
     except (HallusionSchemaError, OSError, ValueError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
