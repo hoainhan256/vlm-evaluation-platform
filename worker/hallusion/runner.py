@@ -595,6 +595,180 @@ def merge_jsonl(
     return summary
 
 
+_V0_COPY_FIELDS = (
+    "prompt",
+    "raw_response",
+    "yes_no_probs",
+    "question",
+    "pair_key",
+    "set_id",
+    "category",
+    "subcategory",
+    "visual_input",
+    "difficulty",
+    "figure_key",
+    "image_ref",
+    "image_sha256",
+    "data_quality_flag",
+)
+
+
+def _read_unique_mode_records(
+    path: Path,
+    mode: str,
+    expected_total: int,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    records = read_jsonl(path, validator=_MODE_VALIDATORS[mode])
+    by_id: dict[str, dict[str, Any]] = {}
+    for record in records:
+        sample_id = record["sample_id"]
+        if sample_id in by_id:
+            raise ValueError(f"Duplicate sample_id in {mode} records: {sample_id}")
+        by_id[sample_id] = record
+    if len(records) != expected_total:
+        raise ValueError(
+            f"{mode} record count {len(records)} does not match expected {expected_total}: {path}"
+        )
+    failed = sorted(sample_id for sample_id, record in by_id.items() if record["status"] != "completed")
+    if failed:
+        raise ValueError(f"{mode} has {len(failed)} failed record(s): {failed[:5]}")
+    return records, by_id
+
+
+def _consistent_field(mode: str, records: Sequence[Mapping[str, Any]], field: str) -> Any:
+    values = {record[field] for record in records}
+    if len(values) != 1:
+        preview = sorted(str(value) for value in values)[:5]
+        raise ValueError(f"Inconsistent {field} values in {mode} records: {preview}")
+    return next(iter(values))
+
+
+def audit_outputs(
+    baseline_path: Path | str,
+    perturb_path: Path | str,
+    vcd_path: Path | str,
+    *,
+    expected_baseline: int = _DEFAULT_EXPECTED_TOTAL["baseline"],
+    expected_perturb: int = _DEFAULT_EXPECTED_TOTAL["perturb"],
+    expected_vcd: int = _DEFAULT_EXPECTED_TOTAL["vcd"],
+) -> dict[str, Any]:
+    """Verify baseline/perturb/VCD parity, coverage, and VCD invariants."""
+    baseline, baseline_by_id = _read_unique_mode_records(Path(baseline_path), "baseline", expected_baseline)
+    perturb, perturb_by_id = _read_unique_mode_records(Path(perturb_path), "perturb", expected_perturb)
+    vcd, vcd_by_id = _read_unique_mode_records(Path(vcd_path), "vcd", expected_vcd)
+
+    run_id = _consistent_field("baseline", baseline, "run_id")
+    model_id = _consistent_field("baseline", baseline, "model_id")
+    model_revision = _consistent_field("baseline", baseline, "model_revision")
+    dataset_revision = _consistent_field("baseline", baseline, "dataset_revision")
+    for mode, records in (("perturb", perturb), ("vcd", vcd)):
+        actual_run_id = _consistent_field(mode, records, "run_id")
+        if actual_run_id != run_id:
+            raise ValueError(
+                f"run_id mismatch between baseline and {mode}: {run_id!r} != {actual_run_id!r}"
+            )
+    for field, expected in (
+        ("model_id", model_id),
+        ("model_revision", model_revision),
+        ("dataset_revision", dataset_revision),
+    ):
+        actual = _consistent_field("vcd", vcd, field)
+        if actual != expected:
+            raise ValueError(
+                f"{field} mismatch between baseline and vcd: {expected!r} != {actual!r}"
+            )
+
+    baseline_ids = set(baseline_by_id)
+    vcd_ids = set(vcd_by_id)
+    if vcd_ids != baseline_ids:
+        missing = sorted(baseline_ids - vcd_ids)[:5]
+        extra = sorted(vcd_ids - baseline_ids)[:5]
+        raise ValueError(f"vcd sample_id set differs from baseline: missing={missing} extra={extra}")
+    baseline_visual_ids = {
+        sample_id
+        for sample_id, record in baseline_by_id.items()
+        if record["visual_input"] in {1, 2}
+    }
+    perturb_ids = set(perturb_by_id)
+    if perturb_ids != baseline_visual_ids:
+        missing = sorted(baseline_visual_ids - perturb_ids)[:5]
+        extra = sorted(perturb_ids - baseline_visual_ids)[:5]
+        raise ValueError(
+            "perturb sample_id set differs from baseline visual_input in (1, 2): "
+            f"missing={missing} extra={extra}"
+        )
+
+    config_fingerprints = {
+        (
+            record["vcd_config"]["alpha"],
+            record["vcd_config"]["beta"],
+            record["vcd_config"]["noise_step"],
+            record["vcd_config"]["seed"],
+            record["vcd_config"]["schedule"],
+        )
+        for record in vcd
+    }
+    if len(config_fingerprints) != 1:
+        raise ValueError(f"Inconsistent vcd_config hyperparameters across records: {sorted(config_fingerprints)[:5]}")
+    alpha, beta, noise_step, seed, schedule = next(iter(config_fingerprints))
+    if schedule != VCD_SCHEDULE_NAME:
+        raise ValueError(f"VCD schedule must be {VCD_SCHEDULE_NAME!r}, got {schedule!r}")
+
+    v0_ids = {
+        sample_id
+        for sample_id, record in baseline_by_id.items()
+        if record["visual_input"] == 0
+    }
+    mismatches: list[str] = []
+    for sample_id in sorted(vcd_ids):
+        base = baseline_by_id[sample_id]
+        record = vcd_by_id[sample_id]
+        config = record["vcd_config"]
+        if record["visual_input"] == 0:
+            if config["applied"]:
+                mismatches.append(f"{sample_id}: v0 applied must be False")
+            for field in _V0_COPY_FIELDS:
+                if record[field] != base[field]:
+                    mismatches.append(f"{sample_id}: v0 {field} differs from baseline")
+        else:
+            if not config["applied"]:
+                mismatches.append(f"{sample_id}: visual applied must be True")
+            if record["visual_input"] != base["visual_input"]:
+                mismatches.append(f"{sample_id}: visual_input differs from baseline")
+    if mismatches:
+        raise ValueError(
+            f"VCD parity check failed for {len(mismatches)} field(s): {mismatches[:5]}"
+        )
+
+    visual_input_counts = {"0": 0, "1": 0, "2": 0}
+    for record in baseline:
+        visual_input_counts[str(record["visual_input"])] += 1
+    vcd_applied_counts = {"v0_false": 0, "v1_true": 0, "v2_true": 0}
+    for record in vcd:
+        key = "v0_false" if record["visual_input"] == 0 else f"v{record['visual_input']}_true"
+        vcd_applied_counts[key] += 1
+    return {
+        "status": "passed",
+        "counts": {"baseline": len(baseline), "perturb": len(perturb), "vcd": len(vcd)},
+        "duplicates": {"baseline": 0, "perturb": 0, "vcd": 0},
+        "run_id": run_id,
+        "model_id": model_id,
+        "model_revision": model_revision,
+        "dataset_revision": dataset_revision,
+        "visual_input_counts": visual_input_counts,
+        "v0_copy_parity": {"checked": len(v0_ids), "mismatches": 0, "fields": list(_V0_COPY_FIELDS)},
+        "vcd_applied_counts": vcd_applied_counts,
+        "vcd_config": {
+            "schedule": schedule,
+            "alpha": alpha,
+            "beta": beta,
+            "noise_step": noise_step,
+            "seed": seed,
+        },
+        "forbidden_gt_keys": 0,
+    }
+
+
 def write_kaggle_notebook(
     output_path: Path | str,
     *,
@@ -710,6 +884,13 @@ def _build_parser() -> argparse.ArgumentParser:
     notebook_parser.add_argument("--mode", choices=("baseline", "perturb", "vcd"), default="baseline")
     notebook_parser.add_argument("--offset", type=int, default=0)
     notebook_parser.add_argument("--limit", type=int, default=300)
+    audit_parser = subparsers.add_parser("audit")
+    audit_parser.add_argument("--baseline", required=True, type=Path)
+    audit_parser.add_argument("--perturb", required=True, type=Path)
+    audit_parser.add_argument("--vcd", required=True, type=Path)
+    audit_parser.add_argument("--expected-baseline", type=int, default=_DEFAULT_EXPECTED_TOTAL["baseline"])
+    audit_parser.add_argument("--expected-perturb", type=int, default=_DEFAULT_EXPECTED_TOTAL["perturb"])
+    audit_parser.add_argument("--expected-vcd", type=int, default=_DEFAULT_EXPECTED_TOTAL["vcd"])
     return parser
 
 
@@ -764,6 +945,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 limit=args.limit,
             )
             print(f"kaggle-notebook: {written}")
+            return 0
+        if args.command == "audit":
+            summary = audit_outputs(
+                args.baseline,
+                args.perturb,
+                args.vcd,
+                expected_baseline=args.expected_baseline,
+                expected_perturb=args.expected_perturb,
+                expected_vcd=args.expected_vcd,
+            )
+            print(f"audit: {json.dumps(summary, ensure_ascii=False)}")
             return 0
         raise ValueError(f"Unknown command: {args.command}")
     except (ValueError, OSError, HallusionSchemaError, ModelAdapterError) as exc:

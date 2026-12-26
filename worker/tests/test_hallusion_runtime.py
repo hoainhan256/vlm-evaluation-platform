@@ -25,6 +25,7 @@ from worker.hallusion.probs import (
     find_single_token_ids,
 )
 from worker.hallusion.runner import (
+    audit_outputs,
     main as runner_main,
     merge_jsonl,
     run_inference,
@@ -727,6 +728,256 @@ class RunnerVcdTests(unittest.TestCase):
                     output_path=output,
                     mode="vcd",
                     baseline_path=baseline_output,
+                )
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class RunnerAuditTests(unittest.TestCase):
+    def _write_outputs(self, root):
+        src, img_dir = write_fixture_dataset(root)
+        baseline_path = root / "baseline.jsonl"
+        perturb_path = root / "perturb.jsonl"
+        vcd_path = root / "vcd.jsonl"
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=baseline_path,
+            mode="baseline",
+        )
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=perturb_path,
+            mode="perturb",
+        )
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=vcd_path,
+            mode="vcd",
+            baseline_path=baseline_path,
+        )
+        return baseline_path, perturb_path, vcd_path
+
+    def test_audit_accepts_consistent_outputs_and_cli_reports_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            summary = audit_outputs(
+                baseline,
+                perturb,
+                vcd,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=5,
+            )
+            self.assertEqual(summary["status"], "passed")
+            self.assertEqual(summary["counts"], {"baseline": 5, "perturb": 4, "vcd": 5})
+            self.assertEqual(summary["duplicates"], {"baseline": 0, "perturb": 0, "vcd": 0})
+            self.assertEqual(summary["visual_input_counts"], {"0": 1, "1": 2, "2": 2})
+            self.assertEqual(summary["v0_copy_parity"]["checked"], 1)
+            self.assertEqual(summary["v0_copy_parity"]["mismatches"], 0)
+            self.assertEqual(
+                summary["vcd_applied_counts"],
+                {"v0_false": 1, "v1_true": 2, "v2_true": 2},
+            )
+            self.assertEqual(
+                summary["vcd_config"],
+                {"schedule": "sigmoid", "alpha": 1.0, "beta": 0.1, "noise_step": 500, "seed": 42},
+            )
+            self.assertEqual(summary["forbidden_gt_keys"], 0)
+            code = runner_main(
+                [
+                    "audit",
+                    "--baseline",
+                    str(baseline),
+                    "--perturb",
+                    str(perturb),
+                    "--vcd",
+                    str(vcd),
+                    "--expected-baseline",
+                    "5",
+                    "--expected-perturb",
+                    "4",
+                    "--expected-vcd",
+                    "5",
+                ]
+            )
+            self.assertEqual(code, 0)
+
+    def test_audit_rejects_missing_and_duplicate_samples(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            baseline_records = read_jsonl(baseline, validator=validate_contract_a_record)
+            missing_baseline = root / "baseline_missing.jsonl"
+            write_jsonl(
+                missing_baseline,
+                baseline_records[:-1],
+                validator=validate_contract_a_record,
+            )
+            with self.assertRaisesRegex(ValueError, "record count"):
+                audit_outputs(
+                    missing_baseline,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+            vcd_records = read_jsonl(vcd, validator=validate_contract_d_record)
+            missing_vcd = root / "vcd_missing.jsonl"
+            write_jsonl(
+                missing_vcd,
+                vcd_records[:-1],
+                validator=validate_contract_d_record,
+            )
+            with self.assertRaisesRegex(ValueError, "sample_id set"):
+                audit_outputs(
+                    baseline,
+                    perturb,
+                    missing_vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=4,
+                )
+            duplicate_baseline = root / "baseline_duplicate.jsonl"
+            duplicate_rows = baseline_records[:-1] + [copy.deepcopy(baseline_records[0])]
+            write_jsonl(
+                duplicate_baseline,
+                duplicate_rows,
+                validator=validate_contract_a_record,
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate sample_id"):
+                audit_outputs(
+                    duplicate_baseline,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+
+    def test_audit_rejects_revision_mismatch_and_run_id_mismatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            for field, value in (
+                ("model_id", "other/model"),
+                ("model_revision", "0" * 40),
+                ("dataset_revision", "sha256:deadbeef"),
+            ):
+                with self.subTest(field=field):
+                    tampered = copy.deepcopy(original_vcd)
+                    for record in tampered:
+                        record[field] = value
+                    target = root / f"vcd_{field}.jsonl"
+                    write_jsonl(target, tampered, validator=validate_contract_d_record)
+                    with self.assertRaisesRegex(ValueError, field):
+                        audit_outputs(
+                            baseline,
+                            perturb,
+                            target,
+                            expected_baseline=5,
+                            expected_perturb=4,
+                            expected_vcd=5,
+                        )
+            perturb_records = read_jsonl(perturb, validator=validate_contract_b_record)
+            for record in perturb_records:
+                record["run_id"] = "hb-other"
+            tampered_perturb = root / "perturb_run_id.jsonl"
+            write_jsonl(
+                tampered_perturb,
+                perturb_records,
+                validator=validate_contract_b_record,
+            )
+            with self.assertRaisesRegex(ValueError, "run_id mismatch"):
+                audit_outputs(
+                    baseline,
+                    tampered_perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+
+    def test_audit_rejects_v0_copy_and_applied_mismatches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            v0_index = next(
+                index for index, record in enumerate(original_vcd) if record["visual_input"] == 0
+            )
+            visual_index = next(
+                index for index, record in enumerate(original_vcd) if record["visual_input"] != 0
+            )
+            cases = (
+                ("v0_raw_response", v0_index, lambda record: record.__setitem__("raw_response", "No")),
+                (
+                    "v0_applied_true",
+                    v0_index,
+                    lambda record: record["vcd_config"].__setitem__("applied", True),
+                ),
+                (
+                    "visual_applied_false",
+                    visual_index,
+                    lambda record: record["vcd_config"].__setitem__("applied", False),
+                ),
+            )
+            for label, index, mutate in cases:
+                with self.subTest(case=label):
+                    tampered = copy.deepcopy(original_vcd)
+                    mutate(tampered[index])
+                    target = root / f"vcd_{label}.jsonl"
+                    write_jsonl(target, tampered)
+                    with self.assertRaisesRegex(ValueError, "applied|copy|parity"):
+                        audit_outputs(
+                            baseline,
+                            perturb,
+                            target,
+                            expected_baseline=5,
+                            expected_perturb=4,
+                            expected_vcd=5,
+                        )
+
+    def test_audit_rejects_inconsistent_vcd_hyperparameters_and_gt_leak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            tampered = copy.deepcopy(original_vcd)
+            tampered[-1]["vcd_config"]["alpha"] = 2.0
+            target = root / "vcd_alpha.jsonl"
+            write_jsonl(target, tampered, validator=validate_contract_d_record)
+            with self.assertRaisesRegex(ValueError, "vcd_config"):
+                audit_outputs(
+                    baseline,
+                    perturb,
+                    target,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+            leaked = root / "baseline_leak.jsonl"
+            raw_rows = read_jsonl(baseline)
+            raw_rows[0]["gt_answer"] = "1"
+            leaked.write_text(
+                "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in raw_rows),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(HallusionSchemaError, "Forbidden ground-truth key"):
+                audit_outputs(
+                    leaked,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
                 )
 
 
