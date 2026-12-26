@@ -1950,5 +1950,296 @@ class Qwen3FallbackTests(unittest.TestCase):
             fallback.close()
 
 
+class ByteLevelBPETokenizer:
+    """Minimal GPT/Qwen byte-level BPE tokenizer stub exposing Ġ-prefixed tokens."""
+
+    def __init__(self):
+        self.vocab = {
+            "Yes": 23,
+            "yes": 24,
+            "ĠYes": 25,
+            "Ġyes": 26,
+            "YES": 27,
+            "No": 28,
+            "no": 29,
+            "ĠNo": 30,
+            "Ġno": 31,
+            "NO": 32,
+        }
+        self.unk_token_id = 0
+        self.call_args = []
+
+    def encode(self, text, add_special_tokens=False):
+        token = text.replace(" ", "Ġ")
+        if token in self.vocab:
+            return [self.vocab[token]]
+        return [self.unk_token_id]
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return "Yes"
+
+    def __call__(self, *args, **kwargs):
+        self.call_args.append((args, kwargs))
+        return RejectingBatch(
+            {
+                "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+                "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+            }
+        )
+
+
+class StubByteLevelScoreModel:
+    def __init__(self, yes_id=25, no_id=30):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.calls = []
+        self.yes_id = yes_id
+        self.no_id = no_id
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 40, dtype=torch.float32)
+        logits[0, -1, self.yes_id] = 3.0
+        logits[0, -1, self.no_id] = 1.0
+        return types.SimpleNamespace(logits=logits)
+
+
+class StubQwen3VcdModel:
+    """Mimics Qwen3-VL prepare_inputs_for_generation with position_ids/cache_position."""
+
+    def __init__(self):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.prepare_calls = []
+        self.forward_calls = []
+        self._calls = 0
+
+    def prepare_inputs_for_generation(
+        self,
+        input_ids,
+        past_key_values=None,
+        attention_mask=None,
+        position_ids=None,
+        cache_position=None,
+        use_cache=True,
+        pixel_values=None,
+        image_grid_thw=None,
+        **kwargs,
+    ):
+        self.prepare_calls.append(
+            {
+                "input_ids_shape": tuple(input_ids.shape),
+                "past_key_values": past_key_values,
+                "attention_mask_shape": tuple(attention_mask.shape) if attention_mask is not None else None,
+                "position_ids_shape": tuple(position_ids.shape) if position_ids is not None else None,
+                "position_ids_last": position_ids[..., -1].tolist() if position_ids is not None else None,
+                "cache_position": cache_position.tolist() if cache_position is not None else None,
+                "use_cache": use_cache,
+                "has_image_key": pixel_values is not None,
+                "has_image_grid": image_grid_thw is not None,
+            }
+        )
+        if past_key_values is not None and input_ids.shape[-1] > 1:
+            input_ids = input_ids[:, -1:]
+        if position_ids is not None and position_ids.shape[-1] != input_ids.shape[-1]:
+            position_ids = position_ids[..., -input_ids.shape[-1]:]
+        prepared = {
+            "input_ids": input_ids,
+            "use_cache": use_cache,
+            "past_key_values": past_key_values,
+        }
+        if attention_mask is not None:
+            prepared["attention_mask"] = attention_mask
+        if position_ids is not None:
+            prepared["position_ids"] = position_ids
+        if cache_position is not None:
+            prepared["cache_position"] = cache_position
+        if pixel_values is not None:
+            prepared["pixel_values"] = pixel_values
+        if image_grid_thw is not None:
+            prepared["image_grid_thw"] = image_grid_thw
+        for key, value in kwargs.items():
+            if value is not None:
+                prepared[key] = value
+        return prepared
+
+    def __call__(self, **kwargs):
+        call_index = self._calls
+        self._calls += 1
+        step = call_index // 2
+        branch = "orig" if call_index % 2 == 0 else "noisy"
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 30, dtype=torch.float32)
+        if step == 0:
+            if branch == "orig":
+                logits[:, -1, 11] = 4.0
+                logits[:, -1, 12] = 4.0
+                logits[:, -1, 14] = 3.0
+            else:
+                logits[:, -1, 14] = 1.0
+        else:
+            logits[:, -1, 2] = 5.0
+            logits[:, -1, 11] = 1.0
+        cache = StubCache(call_index)
+        self.forward_calls.append(
+            {
+                "keys": sorted(kwargs.keys()),
+                "input_ids_shape": tuple(kwargs["input_ids"].shape),
+                "attention_mask_shape": tuple(kwargs["attention_mask"].shape)
+                if kwargs.get("attention_mask") is not None
+                else None,
+                "position_ids_last": kwargs["position_ids"][..., -1].tolist()
+                if kwargs.get("position_ids") is not None
+                else None,
+                "cache_position": kwargs["cache_position"].tolist()
+                if kwargs.get("cache_position") is not None
+                else None,
+                "past_key_values": kwargs.get("past_key_values"),
+                "has_image_key": kwargs.get("pixel_values") is not None,
+                "returned_past": cache,
+            }
+        )
+        return types.SimpleNamespace(logits=logits, past_key_values=cache)
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class Qwen3VcdRegressionTests(unittest.TestCase):
+    def _make_runtime(self, processor, model):
+        runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+        runtime._adapter = types.SimpleNamespace(
+            _processor=processor,
+            _model=model,
+            _dtype=torch.float32,
+        )
+        runtime._torch = torch
+        return runtime
+
+    def test_qwen3_v0_text_only_runtime_uses_tokenizer_fallback(self):
+        runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+        self.assertEqual(runtime.spec["adapter"], "qwen3")
+        processor = StubMMHalProcessor(fail_text=True)
+        model = StubGenerateModel()
+        adapter = MMHalModelAdapter(
+            MMHAL_MODELS["qwen3-vl-4b-instruct"],
+            device="cpu",
+            cache_dir=None,
+            local_files_only=True,
+        )
+        adapter._torch = torch
+        adapter._model = model
+        adapter._processor = processor
+        runtime._adapter = adapter
+        runtime._torch = torch
+        result = runtime.generate_yesno("Is it yes?")
+        self.assertEqual(result["raw_response"], "Yes")
+        self.assertIsNotNone(result["yes_no_probs"])
+        self.assertGreater(result["yes_no_probs"]["p_yes"], 0.5)
+        self.assertEqual(len(processor.tokenizer.call_args), 1)
+        self.assertIsNone(processor.calls[0]["images"])
+        self.assertIn("input_ids", model.calls[-1])
+        self.assertNotIn("pixel_values", model.calls[-1])
+        self.assertNotIn("input_image_embeds", model.calls[-1])
+        self.assertTrue(model.calls[-1]["return_dict_in_generate"])
+        self.assertTrue(model.calls[-1]["output_scores"])
+
+    def test_qwen3_score_yesno_byte_level_bpe_one_step_probs(self):
+        tokenizer = ByteLevelBPETokenizer()
+        processor = StubMMHalProcessor(fail_text=True)
+        processor.tokenizer = tokenizer
+        model = StubByteLevelScoreModel(yes_id=25, no_id=30)
+        runtime = self._make_runtime(processor, model)
+        probs = runtime.score_yesno("Is it yes?")
+        self.assertEqual(len(model.calls), 1)
+        call = model.calls[0]
+        self.assertEqual(call["use_cache"], False)
+        self.assertEqual(tuple(call["input_ids"].shape), (1, 3))
+        self.assertEqual(tuple(call["attention_mask"].shape), (1, 3))
+        self.assertNotIn("pixel_values", call)
+        self.assertEqual(len(tokenizer.call_args), 1)
+        self.assertEqual(probs["yes_token_ids"], [23, 24, 25, 26, 27])
+        self.assertEqual(probs["no_token_ids"], [28, 29, 30, 31, 32])
+        self.assertAlmostEqual(probs["p_yes"] + probs["p_no"], 1.0, places=6)
+        self.assertAlmostEqual(
+            probs["margin"],
+            probs["logit_yes"] - probs["logit_no"],
+            places=9,
+        )
+        logits = torch.zeros(40, dtype=torch.float32)
+        logits[25] = 3.0
+        logits[30] = 1.0
+        log_probs = torch.log_softmax(logits, dim=-1)
+        expected_margin = float(
+            torch.logsumexp(log_probs[[23, 24, 25, 26, 27]], dim=-1)
+            - torch.logsumexp(log_probs[[28, 29, 30, 31, 32]], dim=-1)
+        )
+        self.assertAlmostEqual(probs["margin"], expected_margin, places=6)
+        self.assertAlmostEqual(
+            probs["p_yes"],
+            1.0 / (1.0 + math.exp(-probs["margin"])),
+            places=6,
+        )
+
+    def test_qwen3_greedy_vcd_tracks_position_cache_and_branch_kv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = Path(folder) / "in.png"
+            Image.new("RGB", (6, 4), (10, 20, 30)).save(image_path)
+            model = StubQwen3VcdModel()
+            processor = StubMMHalProcessor(fail_text=False)
+            runtime = self._make_runtime(processor, model)
+            result = runtime.vcd_generate(
+                "Is it yes?",
+                image_path,
+                max_new_tokens=2,
+                sample_id="s1",
+            )
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertEqual(result["finish_reason"], "stop")
+            self.assertEqual(result["generated_tokens"], 2)
+            self.assertIsNotNone(result["yes_no_probs"])
+            self.assertEqual(len(model.prepare_calls), 4)
+            self.assertEqual(len(model.forward_calls), 4)
+            first = model.prepare_calls[0]
+            self.assertEqual(first["cache_position"], [0, 1, 2])
+            self.assertEqual(first["position_ids_last"], [2])
+            self.assertIsNone(first["past_key_values"])
+            self.assertTrue(first["has_image_key"])
+            second = model.prepare_calls[2]
+            self.assertEqual(second["cache_position"], [3])
+            self.assertEqual(second["position_ids_last"], [3])
+            self.assertIs(second["past_key_values"], model.forward_calls[0]["returned_past"])
+            noisy_second = model.prepare_calls[3]
+            self.assertEqual(noisy_second["cache_position"], [3])
+            self.assertEqual(noisy_second["position_ids_last"], [3])
+            self.assertIs(
+                noisy_second["past_key_values"],
+                model.forward_calls[1]["returned_past"],
+            )
+            self.assertIsNot(
+                second["past_key_values"],
+                noisy_second["past_key_values"],
+            )
+            self.assertEqual(model.forward_calls[0]["input_ids_shape"], (1, 3))
+            self.assertEqual(model.forward_calls[1]["input_ids_shape"], (1, 3))
+            self.assertEqual(model.forward_calls[2]["input_ids_shape"], (1, 1))
+            self.assertEqual(model.forward_calls[3]["input_ids_shape"], (1, 1))
+            self.assertEqual(model.forward_calls[2]["cache_position"], [3])
+            self.assertEqual(model.forward_calls[3]["cache_position"], [3])
+            self.assertTrue(model.forward_calls[0]["has_image_key"])
+            self.assertTrue(model.forward_calls[1]["has_image_key"])
+            self.assertFalse(model.forward_calls[2]["has_image_key"])
+            self.assertFalse(model.forward_calls[3]["has_image_key"])
+            self.assertIn("position_ids", model.forward_calls[2]["keys"])
+            self.assertIn("cache_position", model.forward_calls[2]["keys"])
+            self.assertIs(
+                model.forward_calls[2]["past_key_values"],
+                model.forward_calls[0]["returned_past"],
+            )
+            self.assertIs(
+                model.forward_calls[3]["past_key_values"],
+                model.forward_calls[1]["returned_past"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
