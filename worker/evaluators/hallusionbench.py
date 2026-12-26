@@ -1,5 +1,3 @@
-"""HallusionBench alternative rule-based Yes/No evaluator used by project pilot runs."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -11,13 +9,15 @@ from .bundles import build_evaluated_bundle, count_metric, make_sample, ratio_me
 from .core import EvaluationError, EvaluationRecord
 
 HB_PROTOCOL = "unverified_draft_rule_based/alternative_evaluation_rule_based"
+# Protocol schema requires the literal string "None" (not JSON null) for error-free predictions.
+ERROR_TYPE_NONE = "None"
 
 
 def parse_yes_no(raw_text: Any) -> str | None:
-    """Port of benchmark/evaluation.py deterministic Yes/No parsing rule."""
     if raw_text is None:
         return None
     text = str(raw_text).strip().lower()
+    # Reject explicit hedges before matching leading ^(yes|no) so "Yes or No, ..." counts as a format violation.
     if not text or re.search(r"\b(yes\s*(and|or|/)\s*no|no\s*(and|or|/)\s*yes)\b", text):
         return None
     match = re.match(r"^(yes|no)\b", text)
@@ -41,7 +41,8 @@ def _ref_label(value: Any, sid: str) -> str:
     raise EvaluationError(f"Invalid HallusionBench reference {value!r} for {sid}")
 
 
-def _group_metrics(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def hallusion_group_metrics(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    # Shared with worker.hallusion.decision_tree; keep reverse imports in this module function-local to avoid cycles.
     total = len(items)
     accuracy = sum(bool(row["is_correct"]) for row in items) / total if total else 0.0
     figures: dict[str, list[bool]] = defaultdict(list)
@@ -66,7 +67,6 @@ def _group_metrics(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Re-score the project's persisted evaluation rows and preserve format/technical errors."""
     seen: set[str] = set()
     evaluated: list[dict[str, Any]] = []
     samples: list[dict[str, Any]] = []
@@ -93,7 +93,7 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
             gt = _ref_label(reference, sid)
             parsed = parse_yes_no(model_answer)
             correct = parsed == gt
-            error_type = "format_violation" if parsed is None else ("None" if correct else "incorrect_prediction")
+            error_type = "format_violation" if parsed is None else (ERROR_TYPE_NONE if correct else "incorrect_prediction")
             item = {
                 "sample_id": sid,
                 "is_correct": correct,
@@ -132,11 +132,12 @@ def score_hallusionbench_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[d
             error=str(source.get("error") or raw_status) if not completed else None,
         ))
 
-    overall = _group_metrics(evaluated)
+    overall = hallusion_group_metrics(evaluated)
     def breakdown(field: str) -> dict[str, Any]:
         keys = sorted({row[field] for row in evaluated if row.get(field) is not None})
-        return {key: _group_metrics([row for row in evaluated if row.get(field) == key]) for key in keys}
+        return {key: hallusion_group_metrics([row for row in evaluated if row.get(field) == key]) for key in keys}
 
+    # Keep lazy to avoid circular import with worker.hallusion.decision_tree.
     from worker.hallusion.decision_tree import summarize_rows_diagnostic
 
     try:
@@ -208,7 +209,7 @@ def score_hallusionbench_diagnostic(
     *,
     split_assignment: Any = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run the official Figure 3 decision tree on HallusionBench rows -> (Contract C records, summary)."""
+    # Keep lazy to avoid circular import with worker.hallusion.decision_tree.
     from worker.hallusion.decision_tree import summarize_rows_diagnostic
     from worker.hallusion.schemas import validate_contract_c_record
 

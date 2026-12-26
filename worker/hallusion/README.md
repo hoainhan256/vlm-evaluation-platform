@@ -2,7 +2,7 @@
 
 Tài liệu tóm tắt những gì **Nguyễn Thành Trung** đã hoàn thành và đẩy lên nhánh chung **`feat/hallusionbench`** để **Lê Huy Trường (`TR1`–`TR4`)** và **Nguyễn Tấn Vũ (`V1`–`V4`)** kéo về tích hợp song song ngay.
 
-> **Trạng thái hiện tại:** Đã hoàn thành trọn bộ code lõi `T1`–`T4` (11 file, thuần thư viện chuẩn Python 3.11+, không cần GPU hay thư viện ngoài để chạy unit test). Toàn bộ kiểm thử hiện tại đều PASS (`test_hallusion_core.py`: 29/29, `worker/tests`: 105/105, `npm test`: 56/56, `npm run build`: PASS — chạy trên fixture tổng hợp).
+> **Trạng thái hiện tại:** Đã hoàn thành trọn bộ code lõi `T1`–`T4` (11 file, thuần thư viện chuẩn Python 3.11+, không cần GPU hay thư viện ngoài để chạy unit test). Toàn bộ kiểm thử hiện tại đều PASS (`test_hallusion_core.py`: 31/31, `worker/tests`: 107/107, `npm test`: 56/56, `npm run build`: PASS — chạy trên fixture tổng hợp).
 
 ---
 
@@ -15,7 +15,7 @@ git pull --rebase origin feat/hallusionbench
 python -m unittest discover -s worker/tests -p "test_hallusion_core.py" -v
 ```
 
-Nếu thấy `Ran 29 tests ... OK`, môi trường đã sẵn sàng.
+Nếu thấy `Ran 31 tests ... OK`, môi trường đã sẵn sàng.
 
 ---
 
@@ -32,7 +32,7 @@ Nếu thấy `Ran 29 tests ... OK`, môi trường đã sẵn sàng.
 | **`T3`** | `worker/evaluators/hallusionbench.py` | Giữ tương thích ngược 100% với B06/Hub; bổ sung `score_hallusionbench_diagnostic()` trả `(cause_records_contract_c, summary)`, thêm khóa phụ `"diagnostic"` trong `score_hallusionbench_rows()`, và giữ `data_quality_flag`/`group_id` trong `samples[].metadata`. |
 | **`T4`** | `worker/hallusion/vcd_report.py` | So sánh Baseline (Contract A) vs VCD (Contract D): báo cáo trước/sau/delta của `qAcc`, `fAcc`, `aAcc`, `clean_*`, mức giảm `LH`/`VI`/`Mix`, ma trận chuyển trạng thái cấp câu & cấp cặp, phân rã theo `category`/`subcategory`/`visual_input`/`difficulty`/`split`, khóa cứng `v=0` không bị sửa + xuất Markdown & CLI `python -m worker.hallusion.vcd_report`. |
 | **`T4`** | `worker/hallusion/bundle_export.py` | Ghép Contract A/D + Contract C + (tùy chọn) Contract E (hỗ trợ `--detector-mode single_sample|paired_audit`) thành `run-bundle.json` v1.0 đã kiểm tra qua `validate_run_bundle`, kèm CLI `python -m worker.hallusion.bundle_export`. |
-| **`T2`–`T4`** | `worker/hallusion/__init__.py` & `worker/tests/test_hallusion_core.py` | Xuất toàn bộ API công khai và bộ 29 unit test kiểm chứng toàn diện `T1`–`T4`. |
+| **`T2`–`T4`** | `worker/hallusion/__init__.py` & `worker/tests/test_hallusion_core.py` | Xuất toàn bộ API công khai và bộ 31 unit test kiểm chứng toàn diện `T1`–`T4`. |
 
 ---
 

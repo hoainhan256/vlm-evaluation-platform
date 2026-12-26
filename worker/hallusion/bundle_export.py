@@ -1,5 +1,3 @@
-"""Export HallusionBench Contract A/D + Contract C + optional Contract E into Run Bundle v1.0."""
-
 from __future__ import annotations
 
 import argparse
@@ -9,7 +7,8 @@ from typing import Any
 
 from worker.datasets.base import DatasetAdapterError
 from worker.datasets.io import validate_run_bundle
-from .decision_tree import compute_decision_tree_summary, parse_yes_no
+from worker.evaluators.hallusionbench import ERROR_TYPE_NONE, parse_yes_no
+from .decision_tree import compute_decision_tree_summary
 from .schemas import (
     HallusionSchemaError,
     atomic_write_json,
@@ -68,7 +67,6 @@ def export_hallusion_run_bundle(
     source: str = "worker",
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble and validate a schema-v1.0 Run Bundle from Contract A/D, Contract C, and optional Contract E."""
     if not baseline_records:
         raise HallusionSchemaError("Cannot export Run Bundle from empty baseline_records")
     if detector_mode is not None and detector_mode not in {"single_sample", "paired_audit"}:
@@ -193,7 +191,7 @@ def export_hallusion_run_bundle(
             error_type = (
                 "format_violation"
                 if cause["is_format_violation"]
-                else ("None" if cause["is_correct"] else "incorrect_prediction")
+                else (ERROR_TYPE_NONE if cause["is_correct"] else "incorrect_prediction")
             )
             evaluation: dict[str, Any] | None = {
                 "protocol": HB_DECISION_TREE_PROTOCOL,
@@ -297,7 +295,9 @@ def export_hallusion_run_bundle(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Export HallusionBench Contract A/D + Contract C + optional Contract E into Run Bundle v1.0."
+    )
     parser.add_argument("--baseline", type=Path, required=True, help="Contract A (or D) JSONL")
     parser.add_argument("--causes", type=Path, required=True, help="Contract C JSONL")
     parser.add_argument("--detector", type=Path, default=None, help="Optional Contract E JSONL")

@@ -1,5 +1,3 @@
-"""Deterministic, leak-free Dev/Test splitting by canonical topic group_id for HallusionBench."""
-
 from __future__ import annotations
 
 import argparse
@@ -10,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
-from typing import Any
+from typing import Any, NamedTuple
 
 from worker.datasets.base import DatasetAdapterError
 from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter
@@ -21,8 +19,6 @@ SPLITS_SCHEMA_VERSION = "1.0"
 
 @dataclass(frozen=True, slots=True)
 class SplitAssignment:
-    """Locked Dev/Test assignment at both topic-group (group_id) and sample_id levels."""
-
     schema_version: str
     seed: int
     dev_ratio: float
@@ -51,7 +47,15 @@ class SplitAssignment:
         }
 
 
-def _extract_fields(item: Any) -> tuple[str, str, str, str, str | None]:
+class _SampleIdentity(NamedTuple):
+    sample_id: str
+    category: str
+    subcategory: str
+    set_id: str
+    group_id: str | None
+
+
+def _extract_fields(item: Any) -> _SampleIdentity:
     if isinstance(item, Mapping):
         meta = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
         sample_id = str(item.get("sample_id") or "").strip()
@@ -68,9 +72,8 @@ def _extract_fields(item: Any) -> tuple[str, str, str, str, str | None]:
         if raw_gid is None:
             raw_gid = meta.get("group_id")
         group_id = str(raw_gid).strip() if raw_gid is not None and not isinstance(raw_gid, bool) and str(raw_gid).strip() else None
-        return sample_id, category, subcategory, set_id, group_id
+        return _SampleIdentity(sample_id, category, subcategory, set_id, group_id)
 
-    # DatasetSample-like object
     sample_id = str(getattr(item, "sample_id", "")).strip()
     meta = getattr(item, "metadata", {}) or {}
     category = str(meta.get("category") or "").strip().upper()
@@ -80,11 +83,10 @@ def _extract_fields(item: Any) -> tuple[str, str, str, str, str | None]:
     set_id = str(raw_set).strip() if raw_set is not None and not isinstance(raw_set, bool) else ""
     raw_gid = meta.get("group_id")
     group_id = str(raw_gid).strip() if raw_gid is not None and not isinstance(raw_gid, bool) and str(raw_gid).strip() else None
-    return sample_id, category, subcategory, set_id, group_id
+    return _SampleIdentity(sample_id, category, subcategory, set_id, group_id)
 
 
 def canonical_group_id(row: Any) -> str:
-    """Derive canonical topic-group identifier preventing set_id collisions across subcategories."""
     _, category, subcategory, set_id, explicit_gid = _extract_fields(row)
     if explicit_gid:
         return explicit_gid
@@ -99,7 +101,6 @@ def build_group_splits(
     dev_ratio: float = 0.30,
     seed: int = 42,
 ) -> SplitAssignment:
-    """Create a deterministic Dev/Test split stratified by (category, subcategory) over whole group_ids."""
     if isinstance(dev_ratio, bool) or not isinstance(dev_ratio, (int, float)) or not (0.0 < float(dev_ratio) < 1.0):
         raise ValueError(f"dev_ratio must be strictly between 0 and 1, got {dev_ratio!r}")
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -145,11 +146,13 @@ def build_group_splits(
         stratum_key = f"{cat}/{sub}" if sub else cat
         groups = sorted(stratum_groups[stratum])
         n = len(groups)
+        # Route single-group strata to test so held-out evaluation retains full stratum coverage.
         if n == 1:
             n_dev = 0
         else:
             n_dev = max(1, min(n - 1, round(n * float(dev_ratio))))
 
+        # Per-stratum SHA-256 seed keeps each stratum's split invariant to input order and other strata.
         stratum_seed = int.from_bytes(
             hashlib.sha256(f"{seed}:{cat}:{sub}".encode("utf-8")).digest()[:8], "big"
         )
@@ -193,13 +196,12 @@ def verify_no_group_leakage(
     dev_records: Sequence[Any],
     test_records: Sequence[Any],
 ) -> dict[str, int]:
-    """Assert zero group_id and sample_id overlap between Dev and Test partitions."""
     dev_groups = {canonical_group_id(r) for r in dev_records}
     test_groups = {canonical_group_id(r) for r in test_records}
     overlap_groups = sorted(dev_groups & test_groups)
 
-    dev_samples = {s for r in dev_records if (s := _extract_fields(r)[0])}
-    test_samples = {s for r in test_records if (s := _extract_fields(r)[0])}
+    dev_samples = {s for r in dev_records if (s := _extract_fields(r).sample_id)}
+    test_samples = {s for r in test_records if (s := _extract_fields(r).sample_id)}
     overlap_samples = sorted(dev_samples & test_samples)
 
     if overlap_groups or overlap_samples:
@@ -217,12 +219,10 @@ def verify_no_group_leakage(
 
 
 def save_splits_json(assignment: SplitAssignment, path: Path) -> Path:
-    """Atomically write SplitAssignment to strict JSON (allow_nan=False)."""
     return atomic_write_json(path, assignment.to_dict())
 
 
 def load_splits_json(path: Path) -> SplitAssignment:
-    """Load and strictly verify a persisted SplitAssignment JSON file."""
     raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(raw, dict):
         raise ValueError("Splits JSON must be an object")
@@ -292,7 +292,9 @@ def load_splits_json(path: Path) -> SplitAssignment:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Deterministic, leak-free Dev/Test splitting by canonical topic group_id for HallusionBench."
+    )
     parser.add_argument("--dataset", type=Path, required=True, help="Path to HallusionBench.json")
     parser.add_argument("--output", type=Path, required=True, help="Output path for splits JSON")
     parser.add_argument("--dev-ratio", type=float, default=0.30)

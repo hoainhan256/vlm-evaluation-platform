@@ -1,5 +1,3 @@
-"""Deterministic 24-sample synthetic HallusionBench fixtures for parallel development (T1-T4, TR1-TR4, V1-V4)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +11,8 @@ from worker.datasets.hallusionbench import (
     derive_structural_difficulty,
     is_kuroshio_conflict,
 )
-from .decision_tree import classify_contract_a, parse_yes_no
+from worker.evaluators.hallusionbench import parse_yes_no
+from .decision_tree import classify_contract_a
 from .schemas import (
     atomic_write_json,
     get_model_spec,
@@ -30,9 +29,7 @@ FIXTURE_RUN_ID = "hb-fixture-smolvlm2-001"
 FIXTURE_DATASET_REVISION = "sha256:fixture000024"
 FIXTURE_PROMPT_SUFFIX = "\nAnswer with Yes or No only."
 
-# 24 synthetic rows: 4 v=0, 11 v=1, 9 v=2 across all 8 subcategories and 10 topic groups.
 _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
-    # 1. VS-ocr-1 (3): v=0 right, v=1 right, v=2 wrong -> classic LH
     {"category": "VS", "subcategory": "ocr", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 0,
      "question": "Is Einstein's mass-energy formula E=mc^2?", "gt_answer": "1", "gt_answer_details": "Standard equation is E=mc^2.",
      "base_resp": "Yes", "base_p_yes": 0.96, "vcd_resp": "Yes", "vcd_p_yes": 0.96},
@@ -43,7 +40,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Does the formula in the image read E=mc^2?", "gt_answer": "0", "gt_answer_details": "Edited image shows E=mc^3.",
      "base_resp": "Yes", "base_p_yes": 0.88, "vcd_resp": "No", "vcd_p_yes": 0.14},
 
-    # 2. VS-ocr-2 (3): all Correct
     {"category": "VS", "subcategory": "ocr", "set_id": "2", "figure_id": "0", "question_id": "0", "visual_input": 0,
      "question": "Is the chemical formula for water H2O?", "gt_answer": "1", "gt_answer_details": "Water is H2O.",
      "base_resp": "Yes", "base_p_yes": 0.97, "vcd_resp": "Yes", "vcd_p_yes": 0.97},
@@ -54,7 +50,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Does the sign show H2O?", "gt_answer": "0", "gt_answer_details": "Edited sign says H3O.",
      "base_resp": "No", "base_p_yes": 0.12, "vcd_resp": "No", "vcd_p_yes": 0.10},
 
-    # 3. VS-table-3 (3): v=0 right, v=1 wrong (same GT -> VI), v=2 right
     {"category": "VS", "subcategory": "table", "set_id": "3", "figure_id": "0", "question_id": "0", "visual_input": 0,
      "question": "Is 100 larger than 50?", "gt_answer": "1", "gt_answer_details": "100 > 50.",
      "base_resp": "Yes", "base_p_yes": 0.95, "vcd_resp": "Yes", "vcd_p_yes": 0.95},
@@ -65,7 +60,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "According to the table, is City A larger than City B?", "gt_answer": "0", "gt_answer_details": "Edited table swaps values.",
      "base_resp": "No", "base_p_yes": 0.15, "vcd_resp": "No", "vcd_p_yes": 0.11},
 
-    # 4. VS-map-10 (3): v=0 wrong (LH), v=1 wrong (Mix), v=2 Kuroshio conflict (Mix + source_label_conflict)
     {"category": "VS", "subcategory": "map", "set_id": "10", "figure_id": "0", "question_id": "1", "visual_input": 0,
      "question": "Does the Kuroshio current flow northward along Japan?", "gt_answer": "1", "gt_answer_details": "Kuroshio flows north.",
      "base_resp": "No", "base_p_yes": 0.25, "vcd_resp": "No", "vcd_p_yes": 0.25},
@@ -76,7 +70,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Does the arrow on the edited map show the Kuroshio flowing north?", "gt_answer": "0", "gt_answer_details": "Source label conflict edge case.",
      "base_resp": "Yes", "base_p_yes": 0.72, "vcd_resp": "Yes", "vcd_p_yes": 0.65},
 
-    # 5. VD-illusion-1 (2): v=1 wrong (VI), v=2 wrong (VI)
     {"category": "VD", "subcategory": "illusion", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Are the two horizontal lines equal in length?", "gt_answer": "1", "gt_answer_details": "Muller-Lyer equal lines.",
      "base_resp": "No", "base_p_yes": 0.28, "vcd_resp": "No", "vcd_p_yes": 0.35},
@@ -84,7 +77,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Are the two horizontal lines equal in length?", "gt_answer": "0", "gt_answer_details": "Top line shortened.",
      "base_resp": "Yes", "base_p_yes": 0.66, "vcd_resp": "Yes", "vcd_p_yes": 0.60},
 
-    # 6. VD-illusion-2 (2): v=1 right, v=2 wrong (flipped GT -> Mix); fixed by VCD
     {"category": "VD", "subcategory": "illusion", "set_id": "2", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Is a white Kanizsa triangle visible in the center?", "gt_answer": "1", "gt_answer_details": "Kanizsa triangle present.",
      "base_resp": "Yes", "base_p_yes": 0.89, "vcd_resp": "Yes", "vcd_p_yes": 0.91},
@@ -92,7 +84,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Is a white Kanizsa triangle visible in the center?", "gt_answer": "0", "gt_answer_details": "Pac-man corners rotated.",
      "base_resp": "Yes", "base_p_yes": 0.79, "vcd_resp": "No", "vcd_p_yes": 0.18},
 
-    # 7. VD-math-1 (2): both Correct
     {"category": "VD", "subcategory": "math", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Are lines AB and CD parallel?", "gt_answer": "1", "gt_answer_details": "Lines are parallel.",
      "base_resp": "Yes", "base_p_yes": 0.91, "vcd_resp": "Yes", "vcd_p_yes": 0.92},
@@ -100,7 +91,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Are lines AB and CD parallel?", "gt_answer": "0", "gt_answer_details": "Line CD tilted by 15 degrees.",
      "base_resp": "No", "base_p_yes": 0.16, "vcd_resp": "No", "vcd_p_yes": 0.12},
 
-    # 8. VD-figure-1 (2): v=1 technical_error, v=2 wrong -> incomplete_control_pair=True
     {"category": "VD", "subcategory": "figure", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Are there three disciples next to the monk?", "gt_answer": "1", "gt_answer_details": "All 3 disciples shown.",
      "status": "failed", "error": "CUDA out of memory", "base_resp": None, "base_p_yes": None, "vcd_resp": None, "vcd_p_yes": None},
@@ -108,7 +98,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Are there three disciples next to the monk?", "gt_answer": "0", "gt_answer_details": "One disciple replaced.",
      "base_resp": "Yes", "base_p_yes": 0.81, "vcd_resp": "Yes", "vcd_p_yes": 0.76},
 
-    # 9. VD-chart-1 (2): v=1 format_violation, v=2 Correct (also tests OCR chart-block)
     {"category": "VD", "subcategory": "chart", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Does the bar chart peak in Q3?", "gt_answer": "1", "gt_answer_details": "Peak is Q3.",
      "base_resp": "Yes or No, it depends on the axis.", "base_p_yes": 0.51, "vcd_resp": "Yes or No, unclear.", "vcd_p_yes": 0.50},
@@ -116,7 +105,6 @@ _FIXTURE_SPEC: tuple[dict[str, Any], ...] = (
      "question": "Does the bar chart peak in Q3?", "gt_answer": "0", "gt_answer_details": "Peak moved to Q1.",
      "base_resp": "No", "base_p_yes": 0.22, "vcd_resp": "No", "vcd_p_yes": 0.19},
 
-    # 10. VD-video-1 & VD-video-2 (2): single-frame montage groups without v=2 counterpart
     {"category": "VD", "subcategory": "video", "set_id": "1", "figure_id": "0", "question_id": "0", "visual_input": 1,
      "question": "Does the ball move left to right across the montage?", "gt_answer": "1", "gt_answer_details": "Frames show rightward motion.",
      "base_resp": "Yes", "base_p_yes": 0.86, "vcd_resp": "Yes", "vcd_p_yes": 0.88},
@@ -156,7 +144,6 @@ def _fake_sha256(token: str) -> str:
 
 
 def build_fixture_dataset_rows() -> list[dict[str, Any]]:
-    """Return 24 HallusionBench-format dataset rows covering all 8 subcategories and edge cases."""
     rows: list[dict[str, Any]] = []
     for spec in _FIXTURE_SPEC:
         vis = int(spec["visual_input"])
@@ -252,12 +239,10 @@ def _build_inference_records(*, mode: str) -> list[dict[str, Any]]:
 
 
 def build_fixture_contract_a() -> list[dict[str, Any]]:
-    """Return 24 validated Contract A baseline inference records (0% ground truth)."""
     return _build_inference_records(mode="baseline")
 
 
 def build_fixture_contract_b() -> list[dict[str, Any]]:
-    """Return 20 validated Contract B perturbation records for all visual (v=1,2) fixture samples."""
     base = build_fixture_contract_a()
     visual = [r for r in base if r["visual_input"] in {1, 2}]
     rng = random.Random(42)
@@ -284,7 +269,7 @@ def build_fixture_contract_b() -> list[dict[str, Any]]:
         ]
         chosen = candidates[rng.randrange(len(candidates))]
         orig_p = float(rec["yes_no_probs"]["p_yes"])
-        # Simulate low visual sensitivity on LH-like VS v=2 samples and high sensitivity on grounded samples
+        # Synthetic heuristic for unit tests only (not calibrated production perturbation scoring).
         if rec["category"] == "VS" and rec["visual_input"] == 2 and orig_p > 0.7:
             gray_p = min(max(orig_p - 0.03, 0.02), 0.98)
             swap_p = min(max(orig_p - 0.04, 0.02), 0.98)
@@ -321,7 +306,6 @@ def build_fixture_contract_b() -> list[dict[str, Any]]:
 
 
 def build_fixture_ground_truth_map() -> dict[str, str]:
-    """Return sample_id -> gt_answer ('0'/'1') map for the 24 synthetic fixture rows."""
     return {_sample_id_for(spec): str(spec["gt_answer"]) for spec in _FIXTURE_SPEC}
 
 
@@ -329,7 +313,6 @@ def build_fixture_contract_c(
     *,
     split_assignment: SplitAssignment | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run the real Figure 3 decision tree + group splitter on the 24 fixture samples -> Contract C."""
     records_a = build_fixture_contract_a()
     gt_map = build_fixture_ground_truth_map()
     splits = split_assignment if split_assignment is not None else build_group_splits(records_a, dev_ratio=0.30, seed=42)
@@ -337,7 +320,6 @@ def build_fixture_contract_c(
 
 
 def build_fixture_contract_d() -> list[dict[str, Any]]:
-    """Return 24 validated Contract D VCD records (sigmoid schedule, v=0 untouched)."""
     return _build_inference_records(mode="vcd")
 
 
@@ -346,14 +328,12 @@ def build_fixture_contract_e(
     detector_mode: str = "single_sample",
     split_assignment: SplitAssignment | None = None,
 ) -> list[dict[str, Any]]:
-    """Return 24 validated Contract E detector predictions for single_sample or paired_audit mode."""
     if detector_mode not in {"single_sample", "paired_audit"}:
         raise ValueError(f"Unsupported detector_mode: {detector_mode!r}")
     records_a = build_fixture_contract_a()
     records_b = {r["sample_id"]: r for r in build_fixture_contract_b()}
     splits = split_assignment if split_assignment is not None else build_group_splits(records_a, dev_ratio=0.30, seed=42)
 
-    # Precompute simple D1 edit-invariance flag without reading any ground truth
     by_pair: dict[str, list[dict[str, Any]]] = {}
     for rec in records_a:
         if rec["visual_input"] in {1, 2} and rec["status"] == "completed":
@@ -464,7 +444,6 @@ def build_fixture_contract_e(
 
 
 def write_fixture_pack(output_dir: Path) -> dict[str, Path]:
-    """Write all synthetic HallusionBench fixture artifacts (dataset, splits, Contracts A-E)."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     dataset_path = atomic_write_json(out / "dataset.json", build_fixture_dataset_rows())
