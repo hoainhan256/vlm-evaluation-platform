@@ -846,6 +846,7 @@ def detect_ocr(
     cache_dir: Path,
     *,
     image_root: Path,
+    align_sha_to_disk: bool = False,
 ) -> list[dict[str, Any]]:
     """Run conservative OCR evidence checks; ground truth is never accepted or read."""
     cache_dir = Path(cache_dir)
@@ -918,14 +919,15 @@ def detect_ocr(
             results.append(result)
             continue
         actual_sha256 = _sha256_file(image_path)
-        if validated["image_sha256"] is None:
-            result["reasons"] = ["missing_image_sha256"]
-            results.append(result)
-            continue
-        if actual_sha256 != validated["image_sha256"]:
-            result["reasons"] = ["image_sha256_mismatch"]
-            results.append(result)
-            continue
+        if not align_sha_to_disk:
+            if validated["image_sha256"] is None:
+                result["reasons"] = ["missing_image_sha256"]
+                results.append(result)
+                continue
+            if actual_sha256 != validated["image_sha256"]:
+                result["reasons"] = ["image_sha256_mismatch"]
+                results.append(result)
+                continue
 
         try:
             lines, cache_status = _extract_lines(
@@ -1051,6 +1053,11 @@ def main(argv: Sequence[str] | None = None, *, backend: Any | None = None) -> No
     parser.add_argument("--image-root", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--align-sha-to-disk",
+        action="store_true",
+        help="Align record image_sha256 in memory to canonical disk PNGs.",
+    )
     args = parser.parse_args(argv)
     try:
         guard_distinct_paths([args.baseline], [args.output])
@@ -1060,6 +1067,7 @@ def main(argv: Sequence[str] | None = None, *, backend: Any | None = None) -> No
             backend if backend is not None else RapidOcrBackend(),
             args.cache_dir,
             image_root=args.image_root,
+            align_sha_to_disk=args.align_sha_to_disk,
         )
         write_jsonl(args.output, results)
     except (HallusionSchemaError, OcrDependencyError, OSError, ValueError) as exc:

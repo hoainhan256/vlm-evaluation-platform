@@ -1181,6 +1181,50 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(results[1]["verdict"], "uncertain")
         self.assertEqual(results[1]["reasons"], ["image_path_escapes_root"])
 
+    def test_align_sha_to_disk_is_opt_in_and_keeps_scope_guards(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            cache_dir = Path(tmp) / "cache"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign read 'H2O'?",
+                response="Yes",
+                relative_path="aligned.png",
+            )
+            disk_sha = record["image_sha256"]
+            record["image_sha256"] = "0" * 64
+            chart = copy.deepcopy(self.by_id["hb-VD-chart-1-0-0-v1"])
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            blocked = module.detect_ocr(
+                [_NoGroundTruthMapping(record)],
+                backend,
+                cache_dir,
+                image_root=root,
+            )[0]
+            aligned = module.detect_ocr(
+                [_NoGroundTruthMapping(record), _NoGroundTruthMapping(chart)],
+                backend,
+                cache_dir,
+                image_root=root,
+                align_sha_to_disk=True,
+            )
+            cache_exists = (cache_dir / f"{disk_sha}.json").is_file()
+
+        self.assertEqual(blocked["reasons"], ["image_sha256_mismatch"])
+        self.assertEqual(len(backend.calls), 1)
+        self.assertEqual(len(aligned), 2)
+        self.assertEqual(aligned[0]["status"], "evaluated")
+        self.assertEqual(aligned[0]["verdict"], "supported")
+        self.assertEqual(aligned[1]["status"], "skipped")
+        self.assertEqual(aligned[1]["reasons"], ["subcategory_out_of_scope"])
+        self.assertTrue(cache_exists)
+        self.assertEqual(record["image_sha256"], "0" * 64)
+
     def test_single_character_quoted_symbol_is_not_a_presence_target(self) -> None:
         module = self.require_module(
             "worker.hallusion.ocr_check",
@@ -3368,6 +3412,54 @@ class HallusionCliTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(len(rows), 24)
         self.assertEqual(len(backend.calls), 1)
         self.assertTrue(any(row["status"] == "skipped" for row in rows))
+
+    def test_ocr_cli_align_sha_flag_matches_records_to_disk(self) -> None:
+        ocr = self.require_module("worker.hallusion.ocr_check", "OcrLine", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_root = root / "images"
+            record = next(
+                item
+                for item in build_fixture_contract_a()
+                if item["visual_input"] in {1, 2} and item["subcategory"] == "ocr"
+            )
+            record.update(
+                {
+                    "question": "Does the sign read 'H2O'?",
+                    "prompt": "Does the sign read 'H2O'?\nAnswer with Yes or No only.",
+                    "raw_response": "Yes",
+                    "image_ref": "VD/ocr/aligned.png",
+                    "image_sha256": "0" * 64,
+                }
+            )
+            _write_png(image_root / record["image_ref"], size=400, rgb=(255, 255, 255))
+            baseline = root / "baseline.jsonl"
+            output = root / "ocr.jsonl"
+            write_jsonl(baseline, [record])
+            backend = _FakeOcrBackend(
+                [ocr.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            ocr.main(
+                [
+                    "--baseline",
+                    str(baseline),
+                    "--image-root",
+                    str(image_root),
+                    "--cache-dir",
+                    str(root / "cache"),
+                    "--output",
+                    str(output),
+                    "--align-sha-to-disk",
+                ],
+                backend=backend,
+            )
+            rows = read_jsonl(output)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "evaluated")
+        self.assertEqual(rows[0]["verdict"], "supported")
+        self.assertEqual(len(backend.calls), 1)
 
     def test_probability_cli_fits_predicts_and_evaluates(self) -> None:
         probability = self.require_module("worker.hallusion.prob_detector", "main")
