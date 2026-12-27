@@ -516,6 +516,51 @@ body { margin: 0; }
 .app-shell .detect-status { margin: 12px 0 0; }
 .app-shell .detect-running p { margin: 0; }
 .app-shell .detect-running p + p { margin-top: 4px; }
+.app-shell .mmhal-judging {
+  margin: 18px 0;
+  padding: 18px 20px;
+  border: 1px solid #d9ddf7;
+  border-top: 4px solid var(--results-violet);
+  border-radius: 15px;
+  background: linear-gradient(135deg, #fff 0%, #faf9ff 72%, #f1fbff 100%);
+  box-shadow: 0 12px 28px rgba(38, 51, 108, .07);
+}
+.app-shell .mmhal-judging-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.app-shell .mmhal-judging-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--results-navy);
+  font-size: 1.02rem;
+}
+.app-shell .mmhal-judging-head h3 .ui-icon { color: var(--results-violet); }
+.app-shell .mmhal-local-grid { gap: 8px; }
+.app-shell .mmhal-local-grid .field-hint { margin: 0; font-size: .82rem; }
+.app-shell .mmhal-judge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.app-shell .mmhal-judge-actions button { min-height: 44px; }
+.app-shell .mmhal-manual-import {
+  margin-top: 14px;
+  background: #fbfcff;
+}
+.app-shell .mmhal-manual-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.app-shell .mmhal-manual-form .panel-help { margin: 0; font-size: .84rem; }
+.app-shell .mmhal-manual-form textarea { width: 100%; font-family: var(--font-technical); font-size: .8rem; }
 .app-shell .region-evidence-list { display: grid; gap: 8px; margin-top: 12px; }
 .app-shell .region-evidence summary {
   display: flex;

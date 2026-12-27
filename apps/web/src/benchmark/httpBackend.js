@@ -59,5 +59,6 @@ export function createHttpBackend({ baseUrl = '/api', fetchImpl = (...args) => f
     collectHubJob: (jobId) => request(`/hugging-face/jobs/${encode(jobId)}/collect`, { method: 'POST' }),
     getMMHalJudgingInput: (runId) => request(`/runs/${encode(runId)}/mmhal-judging`),
     importMMHalScores: (runId, body) => request(`/runs/${encode(runId)}/mmhal-judging`, { method: 'POST', body }),
+    startMMHalAutoJudging: (runId, body) => request(`/runs/${encode(runId)}/mmhal-judging/auto`, { method: 'POST', body }),
   };
 }

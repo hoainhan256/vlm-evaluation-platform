@@ -293,4 +293,50 @@ export const TOOLTIPS = {
       },
     ],
   },
+
+  b06JudgeMode: {
+    label: 'Cách chấm điểm MMHal (B06)',
+    title: 'Chọn giám khảo chấm điểm thang 0–6 cho MMHal',
+    summary: 'Bộ chấm đối chiếu câu trả lời với đáp án tham chiếu và danh sách image_content theo rubric MMHal-Bench gốc.',
+    options: [
+      {
+        name: 'Gọi API giám khảo',
+        tag: 'Nhanh · Dùng cloud',
+        when: 'Tự động gửi từng mẫu sang Gemini 2.5 Flash/Pro hoặc endpoint chuẩn OpenAI. Hợp khi bạn muốn chấm nhanh cả 96 mẫu mà không giữ GPU cục bộ.',
+      },
+      {
+        name: 'Mô hình giám khảo cục bộ',
+        tag: 'Offline · Miễn phí',
+        when: 'Chạy model đã tải sẵn trên máy để chấm điểm hoàn toàn nội bộ. Hợp khi bạn không muốn tốn phí API hoặc cần giữ dữ liệu trên máy.',
+      },
+    ],
+    tip: 'Nếu vẫn muốn chấm bằng chat ngoài (GPT-6), mở mục nhập JSON thủ công ngay bên dưới.',
+  },
+
+  b06LocalJudge: {
+    label: 'Mô hình giám khảo cục bộ',
+    title: 'Chọn mô hình cục bộ phù hợp với cấu hình máy',
+    options: [
+      {
+        name: 'Qwen3-VL-4B',
+        tag: 'Mặc định · ~4 GB VRAM',
+        when: 'Chạy nhanh, ổn định và bám rubric JSON tốt trên GPU 8 GB. Phù hợp cho hầu hết lượt chấm cục bộ.',
+      },
+      {
+        name: 'InternVL3.5-8B (4-bit)',
+        tag: '~6.5 GB VRAM',
+        when: 'Đọc câu trả lời dài kỹ hơn bản 4B. Chọn khi GPU đang rảnh và bạn muốn chấm chặt hơn.',
+      },
+      {
+        name: 'Gemma-4-12B-IT',
+        tag: 'Suy luận sâu',
+        when: 'Chấm kỹ trên các câu dễ lách lỗi nhờ bước suy luận nội bộ, nhưng chạy chậm hơn đáng kể so với 4B/8B.',
+      },
+      {
+        name: 'Qwen2.5-1.5B',
+        tag: 'Nhẹ · Chạy được CPU',
+        when: 'Chọn khi máy không có GPU rảnh hoặc chỉ cần kiểm tra nhanh luồng chấm điểm trên vài mẫu.',
+      },
+    ],
+  },
 };

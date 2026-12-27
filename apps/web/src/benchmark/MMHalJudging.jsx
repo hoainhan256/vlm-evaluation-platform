@@ -1,4 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  API_PROVIDER_PRESETS,
+  GEMINI_DEFAULTS,
+  MMHAL_JUDGE_MODES,
+  MMHAL_LOCAL_JUDGES,
+} from '../../../../shared/tasks.mjs';
+import { UiIcon } from '../components/UiIcon.jsx';
+import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
+import { usePolling } from './usePolling.js';
 
 const RUBRIC = [
   '0: hầu như không có thông tin và có ảo giác.',
@@ -18,7 +28,8 @@ function downloadJudgingPacket(packet) {
     ...RUBRIC,
     'Trả về duy nhất một đối tượng JSON. Giữ nguyên run_id, run_fingerprint và judge từ gói này. Thêm scores là mảng gồm đúng một dòng cho mỗi mẫu, dạng {"sample_id":"mã gốc","score":0,"explanation":"lý do ngắn"}. Giữ nguyên sample_id và dùng số nguyên 0–6.',
   ].join('\n');
-  const blob = new Blob([JSON.stringify({ instruction, ...packet }, null, 2)], { type: 'application/json' });
+  const { api_key_configured, auto_job, ...cleanPacket } = packet;
+  const blob = new Blob([JSON.stringify({ instruction, ...cleanPacket }, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -28,61 +39,275 @@ function downloadJudgingPacket(packet) {
 }
 
 export function MMHalJudging({ backend, run, onSaved }) {
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [mode, setMode] = useState('api');
+  const [provider, setProvider] = useState(GEMINI_DEFAULTS.provider);
+  const [baseUrl, setBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
+  const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
+  const [apiKey, setApiKey] = useState('');
+  const [localModel, setLocalModel] = useState(MMHAL_LOCAL_JUDGES[0].id);
+  const [submittingAuto, setSubmittingAuto] = useState(false);
+  const [pendingJobId, setPendingJobId] = useState(null);
+  const [autoError, setAutoError] = useState('');
 
-  async function download() {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      downloadJudgingPacket(await backend.getMMHalJudgingInput(run.run_id));
-      setNotice('Đã tải gói chấm. Gửi tệp cho GPT-6 rồi dán JSON điểm vào bên dưới.');
-    } catch (error) {
-      setError(error.message);
-    } finally {
-      setBusy(false);
+  const [text, setText] = useState('');
+  const [busyManual, setBusyManual] = useState(false);
+  const [manualError, setManualError] = useState('');
+  const [manualNotice, setManualNotice] = useState('');
+
+  const seenCompleted = useRef('');
+  const supportsAuto = typeof backend.startMMHalAutoJudging === 'function';
+
+  const statusPoll = usePolling(
+    () => backend.getMMHalJudgingInput(run.run_id),
+    pendingJobId ? 1500 : 0,
+    [backend, run.run_id, pendingJobId],
+  );
+  const autoJob = statusPoll.data?.auto_job ?? null;
+  const autoRunning = autoJob?.status === 'running' || Boolean(pendingJobId && autoJob?.job_id !== pendingJobId);
+
+  useEffect(() => {
+    if (autoJob?.status === 'running' && pendingJobId !== autoJob.job_id) {
+      setPendingJobId(autoJob.job_id);
+    }
+    if (autoJob && autoJob.status !== 'running' && pendingJobId === autoJob.job_id) {
+      setPendingJobId(null);
+    }
+    if (autoJob?.status === 'completed' && seenCompleted.current !== autoJob.job_id) {
+      seenCompleted.current = autoJob.job_id;
+      onSaved();
+    }
+  }, [autoJob, pendingJobId, onSaved]);
+
+  const busy = submittingAuto || autoRunning || busyManual;
+  const providerMeta = API_PROVIDER_PRESETS[provider] ?? GEMINI_DEFAULTS;
+  const localMeta = MMHAL_LOCAL_JUDGES.find((item) => item.id === localModel) ?? MMHAL_LOCAL_JUDGES[0];
+  const apiKeyConfigured = Boolean(statusPoll.data?.api_key_configured);
+  const apiReady = mode !== 'api' || (
+    Boolean(baseUrl.trim())
+    && Boolean(apiModel.trim())
+    && (Boolean(apiKey.trim()) || apiKeyConfigured)
+  );
+
+  function onProviderChange(nextProvider) {
+    setProvider(nextProvider);
+    const preset = API_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setBaseUrl(preset.base_url);
+      setApiModel(preset.model);
     }
   }
 
-  async function submit(event) {
+  async function startAutoJudge(event) {
     event.preventDefault();
-    setError('');
-    setNotice('');
+    if (!supportsAuto || busy || !apiReady) return;
+    setSubmittingAuto(true);
+    setAutoError('');
+    try {
+      const payload = mode === 'api'
+        ? {
+          mode: 'api',
+          provider,
+          base_url: baseUrl.trim(),
+          model: apiModel.trim(),
+          ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+        }
+        : {
+          mode: 'local',
+          local_model: localModel,
+        };
+      const started = await backend.startMMHalAutoJudging(run.run_id, payload);
+      setPendingJobId(started.job_id);
+      statusPoll.refresh();
+    } catch (err) {
+      setAutoError(err.message);
+    } finally {
+      setSubmittingAuto(false);
+    }
+  }
+
+  async function download() {
+    setBusyManual(true);
+    setManualError('');
+    setManualNotice('');
+    try {
+      downloadJudgingPacket(await backend.getMMHalJudgingInput(run.run_id));
+      setManualNotice('Đã tải gói chấm. Gửi tệp cho GPT-6 rồi dán JSON điểm vào bên dưới.');
+    } catch (err) {
+      setManualError(err.message);
+    } finally {
+      setBusyManual(false);
+    }
+  }
+
+  async function submitManual(event) {
+    event.preventDefault();
+    setManualError('');
+    setManualNotice('');
     let scores;
     try {
       scores = JSON.parse(text.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i, '$1'));
     } catch {
-      setError('Không đọc được JSON. Dán nguyên kết quả do GPT-6 trả về.');
+      setManualError('Không đọc được JSON. Dán nguyên kết quả do GPT-6 trả về.');
       return;
     }
-    setBusy(true);
+    setBusyManual(true);
     try {
       const evaluated = await backend.importMMHalScores(run.run_id, scores);
       setText('');
-      setNotice(`Đã lưu điểm cho ${evaluated.benchmark.evaluated_samples} mẫu.`);
+      setManualNotice(`Đã lưu điểm cho ${evaluated.benchmark.evaluated_samples} mẫu.`);
       onSaved();
-    } catch (error) {
-      setError(error.message);
+    } catch (err) {
+      setManualError(err.message);
     } finally {
-      setBusy(false);
+      setBusyManual(false);
     }
   }
 
   return (
-    <form className="mmhal-judging" onSubmit={submit}>
-      <h3>Chấm MMHal bằng GPT-6</h3>
-      <p>Gửi gói chấm cho GPT-6 rồi dán kết quả để B06 tính điểm. Mỗi mẫu có điểm 0–6 và một lý do ngắn.</p>
-      <button type="button" className="secondary" onClick={download} disabled={busy}>Tải gói chấm JSON</button>
-      <label htmlFor="mmhal-scores">Kết quả GPT-6 (JSON)</label>
-      <textarea id="mmhal-scores" rows="5" value={text} onChange={(event) => setText(event.target.value)} />
-      <button type="submit" className="primary" disabled={busy || !text.trim()}>
-        {busy ? 'Đang xử lý…' : 'Lưu điểm và xem kết quả'}
-      </button>
-      {error && <p role="alert" className="notice notice-error">{error}</p>}
-      {notice && <p role="status" className="notice">{notice}</p>}
-    </form>
+    <section className="mmhal-judging" aria-labelledby="mmhal-judging-heading">
+      <div className="mmhal-judging-head">
+        <h3 id="mmhal-judging-heading"><UiIcon name="gauge" size={18} />Chấm điểm MMHal bằng mô hình giám khảo (B06)</h3>
+        <span className="chip">Rubric 0–6</span>
+      </div>
+      <p className="detect-controls-desc">
+        Tự động chấm thang điểm 0–6 cho toàn bộ câu trả lời đã hoàn tất dựa trên đáp án tham chiếu và danh sách nội dung ảnh.
+      </p>
+
+      {supportsAuto && (
+        <form className="mmhal-auto-judge" onSubmit={startAutoJudge}>
+          <div className="detect-config">
+            <div className="detect-field">
+              <span className="field-label-row">
+                <label htmlFor="b06-judge-mode">Nguồn mô hình giám khảo</label>
+                <HelpTooltip {...TOOLTIPS.b06JudgeMode} />
+              </span>
+              <select id="b06-judge-mode" value={mode} disabled={busy} onChange={(event) => setMode(event.target.value)}>
+                {MMHAL_JUDGE_MODES.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+            </div>
+            <p className="detect-mode-hint">
+              <UiIcon name={mode === 'api' ? 'sparkles' : 'shield'} size={16} />
+              <span>{mode === 'api'
+                ? 'Gọi API chấm tự động từng mẫu mà không chiếm GPU cục bộ; phù hợp với Gemini 2.5 Flash hoặc Pro.'
+                : 'Chạy model cục bộ ngay trên máy, miễn phí và không gửi dữ liệu ra ngoài.'}</span>
+            </p>
+          </div>
+
+          {mode === 'api' ? (
+            <div className="detect-api-grid">
+              <div className="detect-field">
+                <span className="field-label-row">
+                  <label htmlFor="b06-api-provider">Nhà cung cấp API</label>
+                  <HelpTooltip {...TOOLTIPS.apiProvider} />
+                </span>
+                <select id="b06-api-provider" value={provider} disabled={busy} onChange={(event) => onProviderChange(event.target.value)}>
+                  {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                    <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="detect-field">
+                <span className="field-label-row">
+                  <label htmlFor="b06-api-model">Model ID</label>
+                  <HelpTooltip {...TOOLTIPS.apiModel} />
+                </span>
+                <input id="b06-api-model" type="text" value={apiModel} disabled={busy}
+                  placeholder={providerMeta.model}
+                  onChange={(event) => setApiModel(event.target.value)} />
+              </div>
+              <div className="detect-field">
+                <span className="field-label-row">
+                  <label htmlFor="b06-api-base-url">API Base URL</label>
+                  <HelpTooltip {...TOOLTIPS.apiBaseUrl} />
+                </span>
+                <input id="b06-api-base-url" type="url" value={baseUrl} disabled={busy}
+                  placeholder={providerMeta.base_url}
+                  onChange={(event) => setBaseUrl(event.target.value)} />
+              </div>
+              <div className="detect-field">
+                <span className="field-label-row">
+                  <label htmlFor="b06-api-key">API Key {apiKeyConfigured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</label>
+                  <HelpTooltip {...TOOLTIPS.apiKey} />
+                </span>
+                <input id="b06-api-key" type="password" value={apiKey} disabled={busy} autoComplete="off"
+                  placeholder={apiKeyConfigured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
+                  onChange={(event) => setApiKey(event.target.value)} />
+              </div>
+            </div>
+          ) : (
+            <div className="detect-api-grid mmhal-local-grid">
+              <div className="detect-field detect-field-wide">
+                <span className="field-label-row">
+                  <label htmlFor="b06-local-judge">Chọn mô hình giám khảo cục bộ</label>
+                  <HelpTooltip {...TOOLTIPS.b06LocalJudge} />
+                </span>
+                <select id="b06-local-judge" value={localModel} disabled={busy} onChange={(event) => setLocalModel(event.target.value)}>
+                  {MMHAL_LOCAL_JUDGES.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+              </div>
+              <p className="field-hint detect-field-wide">{localMeta.note}</p>
+            </div>
+          )}
+
+          <div className="mmhal-judge-actions">
+            <button type="submit" className="primary" disabled={busy || !apiReady}>
+              {autoRunning
+                ? 'Đang chấm điểm…'
+                : mode === 'api'
+                  ? 'Chấm điểm bằng giám khảo API'
+                  : 'Chấm điểm bằng mô hình cục bộ'}
+            </button>
+          </div>
+
+          {mode === 'api' && !apiReady && (
+            <p className="notice detect-status">
+              Nhập API key (hoặc đặt <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo API.
+            </p>
+          )}
+          {autoRunning && (
+            <div className="notice detect-status detect-running" role="status">
+              <p>Đang chấm tự động bằng <strong>{autoJob?.judge_label ?? (mode === 'api' ? `API (${apiModel})` : localMeta.label)}</strong>…</p>
+              {autoJob && (
+                <p>Đã chấm <strong>{autoJob.completed_count}/{autoJob.total_count}</strong> mẫu{autoJob.current_sample_id ? ` (đang xử lý ${autoJob.current_sample_id})` : ''}.</p>
+              )}
+            </div>
+          )}
+          {autoJob?.status === 'completed' && !autoRunning && (
+            <p className="notice detect-status" role="status">
+              Đã chấm xong {autoJob.completed_count}/{autoJob.total_count} mẫu bằng {autoJob.judge_label}.
+            </p>
+          )}
+          {(autoError || autoJob?.error) && (
+            <p role="alert" className="notice notice-error detect-status">{autoError || autoJob.error}</p>
+          )}
+        </form>
+      )}
+
+      <details className="mmhal-manual-import">
+        <summary>Hoặc tải gói JSON và nhập điểm thủ công từ chat ngoài (GPT-6)</summary>
+        <form className="mmhal-manual-form" onSubmit={submitManual}>
+          <p className="panel-help">Tải gói chấm gửi cho GPT-6 rồi dán nguyên JSON trả về để B06 xác thực và tính điểm.</p>
+          <div>
+            <button type="button" className="secondary" onClick={download} disabled={busy}>Tải gói chấm JSON</button>
+          </div>
+          <label className="detect-field" htmlFor="mmhal-scores">
+            <span>Kết quả GPT-6 (JSON)</span>
+            <textarea id="mmhal-scores" rows="5" value={text} disabled={busy}
+              onChange={(event) => setText(event.target.value)} />
+          </label>
+          <div>
+            <button type="submit" className="secondary" disabled={busy || !text.trim()}>
+              {busyManual ? 'Đang xử lý…' : 'Lưu điểm thủ công'}
+            </button>
+          </div>
+          {manualError && <p role="alert" className="notice notice-error">{manualError}</p>}
+          {manualNotice && <p role="status" className="notice">{manualNotice}</p>}
+        </form>
+      </details>
+    </section>
   );
 }

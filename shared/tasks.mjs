@@ -60,6 +60,46 @@ export const API_PROVIDER_PRESETS = {
 export const GEMINI_DEFAULTS = API_PROVIDER_PRESETS.gemini;
 export const BEEKNOEE_DEFAULTS = API_PROVIDER_PRESETS.beeknoee;
 
+export const MMHAL_JUDGE_MODES = [
+  {
+    id: 'api',
+    label: 'Gọi API giám khảo (Gemini / OpenAI-compatible)',
+    description: 'Tự động gửi từng mẫu lên mô hình API để chấm thang điểm 0–6 theo rubric MMHal-Bench.',
+  },
+  {
+    id: 'local',
+    label: 'Mô hình giám khảo cục bộ (chạy trên máy)',
+    description: 'Chạy mô hình đã tải sẵn trên GPU/CPU cục bộ để chấm thang điểm 0–6 mà không cần API key.',
+  },
+];
+
+export const MMHAL_LOCAL_JUDGES = [
+  {
+    id: 'qwen3-4b',
+    repo: 'Qwen/Qwen3-VL-4B-Instruct',
+    label: 'Qwen3-VL-4B (Nhanh, ~4 GB VRAM · Mặc định)',
+    note: 'Cân bằng tốt giữa tốc độ chấm và độ bám sát rubric MMHal trên GPU 8 GB.',
+  },
+  {
+    id: 'internvl35-8b',
+    repo: 'OpenGVLab/InternVL3_5-8B-HF',
+    label: 'InternVL3.5-8B (4-bit, ~6.5 GB VRAM)',
+    note: 'Đọc câu dài tốt hơn bản 4B, chạy 4-bit vừa vặn trên GPU 8 GB.',
+  },
+  {
+    id: 'gemma4-12b',
+    repo: 'google/gemma-4-12b-it',
+    label: 'Gemma-4-12B-IT (Suy luận sâu, chậm hơn)',
+    note: 'Chấm chặt tay trên các câu dễ lách lỗi, đổi lại thời gian xử lý lâu hơn.',
+  },
+  {
+    id: 'qwen25-1.5b',
+    repo: 'Qwen/Qwen2.5-1.5B-Instruct',
+    label: 'Qwen2.5-1.5B (Rất nhẹ, chạy được cả CPU)',
+    note: 'Phù hợp để thử nhanh luồng chấm hoặc khi máy không có GPU rảnh.',
+  },
+];
+
 export function mmhalType(finding) {
   if (![
     'mmhal-grounded-v3', 'mmhal-visual-v4', 'mmhal-visual-v5', 'mmhal-visual-v6', 'mmhal-visual-v10',

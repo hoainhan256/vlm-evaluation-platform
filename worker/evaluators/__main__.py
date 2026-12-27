@@ -10,6 +10,7 @@ from worker.datasets.io import read_json_utf8
 from .artifact_import import import_benchmark_artifacts
 from .historical import evaluate_historical_bundle
 from .mmhal import apply_mmhal_chat_scores, audit_mmhal_bundle
+from .mmhal_judge import DEFAULT_LOCAL_MODEL, DEFAULT_PROVIDER, judge_mmhal_bundle
 
 
 def main() -> None:
@@ -23,6 +24,15 @@ def main() -> None:
     chat = subparsers.add_parser("apply-mmhal-chat-scores", help="Apply GPT-6 scores to a worker bundle and print the evaluated copy")
     chat.add_argument("bundle", type=Path)
     chat.add_argument("scores", type=Path)
+    judge = subparsers.add_parser("judge-mmhal", help="Automatically score a completed MMHal worker bundle via API or Local judge")
+    judge.add_argument("bundle", type=Path)
+    judge.add_argument("--mode", choices=("api", "local"), required=True)
+    judge.add_argument("--provider", default=DEFAULT_PROVIDER)
+    judge.add_argument("--base-url", default="")
+    judge.add_argument("--api-model", default="")
+    judge.add_argument("--local-model", default=DEFAULT_LOCAL_MODEL)
+    judge.add_argument("--progress-file", type=Path, default=None)
+    judge.add_argument("--output", type=Path, default=None)
     imported = subparsers.add_parser("import-artifacts", help="Re-score the cloned project's POPE/HallusionBench pilot results and audit saved MMHal scores")
     imported.add_argument("--benchmark-root", type=Path, required=True)
     imported.add_argument("--output-dir", type=Path, default=Path("artifacts/b06"))
@@ -47,6 +57,21 @@ def main() -> None:
             report = apply_mmhal_chat_scores(
                 json.loads(source_bytes), read_json_utf8(args.scores), source_bytes=source_bytes,
             )
+        elif args.command == "judge-mmhal":
+            source_bytes = args.bundle.read_bytes()
+            report = judge_mmhal_bundle(
+                json.loads(source_bytes),
+                source_bytes=source_bytes,
+                mode=args.mode,
+                provider=args.provider,
+                base_url=args.base_url or None,
+                api_model=args.api_model or None,
+                local_model=args.local_model,
+                progress_file=args.progress_file,
+            )
+            if args.output is not None:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         elif args.command == "import-artifacts":
             report = import_benchmark_artifacts(
                 args.benchmark_root,
@@ -75,7 +100,7 @@ def main() -> None:
             }
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.exit(2, f"Evaluator command failed: {exc}\n")
-    print(json.dumps(report, ensure_ascii=args.command == "apply-mmhal-chat-scores", indent=2))
+    print(json.dumps(report, ensure_ascii=args.command in ("apply-mmhal-chat-scores", "judge-mmhal"), indent=2))
     if isinstance(report, dict) and report.get("all_metrics_match_source") is False:
         raise SystemExit(1)
     if isinstance(report, dict) and report.get("ok") is False:

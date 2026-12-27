@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
-import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal } from '../../../shared/tasks.mjs';
+import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, MMHAL_LOCAL_JUDGES, isMMHal } from '../../../shared/tasks.mjs';
 import { validateBundle } from './contracts.js';
 import { canDetect, eligibleSample, createPilotDetector, isHubSample, normalizeMMHalBackend } from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
@@ -61,6 +61,30 @@ export async function createLocalPilot(store, env = process.env, {
   });
   const shutdown = new AbortController();
   const ephemeralDetectKeys = new Map();
+  const autoJudgeJobs = new Map();
+  const hasJudgeEnvKey = () => Boolean(
+    env.MMHAL_JUDGE_API_KEY?.trim()
+    || env.MMHAL_API_KEY?.trim()
+    || env.GEMINI_API_KEY?.trim()
+    || env.BEEKNOEE_API_KEY?.trim()
+    || env.OPENAI_API_KEY?.trim(),
+  );
+  async function readAutoJudgeStatus(runId) {
+    const job = autoJudgeJobs.get(runId);
+    if (!job) return null;
+    if (job.status === 'running' && job.progress_file) {
+      try {
+        const progress = JSON.parse(await readFile(job.progress_file, 'utf8'));
+        if (Number.isInteger(progress.completed_count)) job.completed_count = progress.completed_count;
+        if (Number.isInteger(progress.total_count)) job.total_count = progress.total_count;
+        if (typeof progress.current_sample_id === 'string') job.current_sample_id = progress.current_sample_id;
+      } catch {
+        // Progress file may not exist yet or be mid-replace.
+      }
+    }
+    const { progress_file, ...publicView } = job;
+    return publicView;
+  }
   const detector = createPilotDetector({
     root,
     invoke: async (args, options = {}) => {
@@ -509,6 +533,8 @@ export async function createLocalPilot(store, env = process.env, {
       run_id: run.run_id,
       run_fingerprint: fingerprint,
       judge: 'GPT-6',
+      api_key_configured: hasJudgeEnvKey(),
+      auto_job: await readAutoJudgeStatus(run.run_id),
       samples: completed.map((sample) => ({
         sample_id: sample.sample_id,
         image_content: sample.metadata.image_content,
@@ -517,6 +543,134 @@ export async function createLocalPilot(store, env = process.env, {
         response: sample.response,
       })),
     });
+  });
+
+  router.post('/runs/:id/mmhal-judging/auto', async (request, response) => {
+    const submit = submissions.then(async () => {
+      if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
+      const input = await judgingInput(request.params.id, response);
+      if (!input) return;
+      const { run, bytes, fingerprint, completed } = input;
+      const existing = autoJudgeJobs.get(run.run_id);
+      if (existing?.status === 'running') {
+        return response.status(409).json({ error: 'Lượt chạy này đang có phiên chấm điểm tự động chạy dở.' });
+      }
+      const body = request.body ?? {};
+      const mode = body.mode === 'api' || body.mode === 'local' ? body.mode : '';
+      if (!mode) {
+        return response.status(400).json({ error: 'Chọn chế độ giám khảo là "api" hoặc "local".' });
+      }
+      let args;
+      let judgeLabel;
+      let runtimeApiKey = '';
+      const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-judge-'));
+      const rawFile = join(directory, 'bundle.json');
+      const progressFile = join(directory, 'progress.json');
+      if (mode === 'api') {
+        const provider = typeof body.provider === 'string' && API_PROVIDER_PRESETS[body.provider]
+          ? body.provider : GEMINI_DEFAULTS.provider;
+        const preset = API_PROVIDER_PRESETS[provider] ?? GEMINI_DEFAULTS;
+        const baseUrl = typeof body.base_url === 'string' && body.base_url.trim()
+          ? body.base_url.trim() : preset.base_url;
+        const model = typeof body.model === 'string' && body.model.trim()
+          ? body.model.trim() : preset.model;
+        if (!/^https?:\/\//i.test(baseUrl)) {
+          await rm(directory, { recursive: true, force: true });
+          return response.status(400).json({ error: 'API Base URL phải bắt đầu bằng http:// hoặc https://.' });
+        }
+        runtimeApiKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+        if (!runtimeApiKey && !hasJudgeEnvKey()) {
+          await rm(directory, { recursive: true, force: true });
+          return response.status(400).json({ error: 'Nhập API key hoặc cấu hình GEMINI_API_KEY / MMHAL_API_KEY trong .env để chấm bằng API.' });
+        }
+        judgeLabel = `API (${model})`;
+        args = [
+          '-m', 'worker.evaluators', 'judge-mmhal', rawFile,
+          '--mode', 'api',
+          '--provider', provider,
+          '--base-url', baseUrl,
+          '--api-model', model,
+          '--progress-file', progressFile,
+        ];
+      } else {
+        const localId = typeof body.local_model === 'string' && body.local_model.trim()
+          ? body.local_model.trim() : MMHAL_LOCAL_JUDGES[0].id;
+        const localMeta = MMHAL_LOCAL_JUDGES.find((item) => item.id === localId);
+        if (!localMeta) {
+          await rm(directory, { recursive: true, force: true });
+          return response.status(400).json({ error: `Mô hình giám khảo cục bộ không hợp lệ: ${localId}.` });
+        }
+        judgeLabel = `Cục bộ (${localMeta.repo.split('/').pop()})`;
+        args = [
+          '-m', 'worker.evaluators', 'judge-mmhal', rawFile,
+          '--mode', 'local',
+          '--local-model', localId,
+          '--progress-file', progressFile,
+        ];
+      }
+
+      await writeFile(rawFile, bytes, { mode: 0o600 });
+      const jobId = `judge-${randomUUID()}`;
+      const record = {
+        job_id: jobId,
+        run_id: run.run_id,
+        mode,
+        judge_label: judgeLabel,
+        status: 'running',
+        completed_count: 0,
+        total_count: completed.length,
+        current_sample_id: completed[0]?.sample_id ?? null,
+        error: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        progress_file: progressFile,
+      };
+      autoJudgeJobs.set(run.run_id, record);
+
+      const task = (async () => {
+        const temporary = join(root, run.run_id, `.mmhal-evaluation-${randomUUID()}.tmp`);
+        try {
+          const mergedEnv = {
+            ...childOptions.env,
+            PYTHONIOENCODING: 'utf-8',
+            ...(runtimeApiKey ? { MMHAL_JUDGE_API_KEY: runtimeApiKey } : {}),
+          };
+          const { stdout } = await invoke(python, args, {
+            ...childOptions,
+            env: mergedEnv,
+            signal: shutdown.signal,
+            timeout: Math.max(inferenceTimeout, 60 * 60 * 1000),
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          const evaluated = validateBundle(JSON.parse(stdout));
+          if ((await readRawRun(run.run_id))?.fingerprint !== fingerprint) {
+            throw new Error('Đầu ra gốc đã thay đổi trong lúc chấm. Hãy chạy chấm điểm lại.');
+          }
+          await writeFile(temporary, JSON.stringify({ run_fingerprint: fingerprint, run: evaluated }), { mode: 0o600 });
+          await rename(temporary, join(root, run.run_id, 'mmhal-evaluation.json'));
+          record.status = 'completed';
+          record.completed_count = completed.length;
+          record.finished_at = new Date().toISOString();
+        } catch (error) {
+          const detail = error.stderr?.split('\n').find((line) => line.startsWith('Evaluator command failed: '));
+          record.status = 'failed';
+          record.error = detail
+            ? detail.slice('Evaluator command failed: '.length).trim()
+            : (error.message || 'Không thể chạy mô hình giám khảo tự động.');
+          record.finished_at = new Date().toISOString();
+        } finally {
+          record.progress_file = null;
+          await rm(temporary, { force: true });
+          await rm(directory, { recursive: true, force: true });
+          work.delete(jobId);
+        }
+      })();
+      work.set(jobId, task);
+
+      return response.status(202).json(await readAutoJudgeStatus(run.run_id));
+    });
+    submissions = submit.catch(() => {});
+    return submit;
   });
 
   router.post('/runs/:id/mmhal-judging', async (request, response) => {

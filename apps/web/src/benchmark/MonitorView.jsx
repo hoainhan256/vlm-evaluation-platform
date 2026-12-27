@@ -183,25 +183,37 @@ function SampleTable({ samples }) {
 function Results({ run }) {
   const benchmark = run?.benchmark;
   if (benchmark) {
-    const isMMHalChat = benchmark.protocol === 'mmhal-gpt6-chat-import-v1';
+    const isMMHalJudge = [
+      'mmhal-gpt6-chat-import-v1',
+      'mmhal-api-judge-v1',
+      'mmhal-local-judge-v1',
+    ].includes(benchmark.protocol);
+    const judgeName = run?.samples?.find((sample) => sample.evaluation?.result?.judge)?.evaluation?.result?.judge;
     const mmhalLabels = {
       score_total: 'Tổng điểm',
       average_score: 'Điểm trung bình',
       below_threshold_count: 'Số mẫu dưới 3',
       hallucination_rate: 'Tỷ lệ dưới 3',
     };
+    const protocolNote = benchmark.protocol === 'mmhal-gpt6-chat-import-v1'
+      ? 'Điểm nhập thủ công từ GPT-6 theo rubric MMHal. '
+      : benchmark.protocol === 'mmhal-api-judge-v1'
+        ? `Chấm tự động bằng giám khảo API (${judgeName || 'API'}). `
+        : benchmark.protocol === 'mmhal-local-judge-v1'
+          ? `Chấm tự động bằng mô hình cục bộ (${judgeName || 'Local'}). `
+          : <>Giao thức <code>{benchmark.protocol}</code>. </>;
     return (
       <div className="results">
         <h3>Điểm benchmark</h3>
         <dl className="tiles">
           {benchmark.metrics.map((metric) => (
               <div className="tile" key={metric.key}>
-                <dt>{(isMMHalChat && mmhalLabels[metric.key]) || metric.label}</dt><dd>{formatMetric(metric)}</dd>
+                <dt>{(isMMHalJudge && mmhalLabels[metric.key]) || metric.label}</dt><dd>{formatMetric(metric)}</dd>
               </div>
           ))}
         </dl>
         <p className="muted">
-          {isMMHalChat ? 'Điểm nhập từ GPT-6 theo rubric MMHal. ' : <>Giao thức <code>{benchmark.protocol}</code>. </>}
+          {protocolNote}
           {benchmark.evaluated_samples} mẫu được chấm.
         </p>
       </div>
@@ -210,7 +222,7 @@ function Results({ run }) {
   return (
     <div className="results">
       <h3>Điểm benchmark</h3>
-      <p className="muted">Chưa có điểm. Bước chấm điểm do evaluator (B06) thực hiện sau khi các mẫu có đầu ra.</p>
+      <p className="muted">Chưa có điểm. Chọn giám khảo API hoặc mô hình cục bộ bên trên để chấm các mẫu đã có đầu ra.</p>
     </div>
   );
 }
@@ -285,13 +297,13 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       {backend.importMMHalScores && run?.source === 'worker'
         && (run.dataset.id === 'mmhal' || runSamples.every((sample) => sample.metadata.hub_protocol === 'mmhal'))
         && canRetry && counts.completed > 0 && !counts.queued && !counts.running
-        && <MMHalJudging key={run.run_id} run={run} backend={backend} onSaved={onScored} />}
+        && <MMHalJudging key={`mmhal-judge-${run.run_id}`} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
       {run?.source === 'worker' && (run.dataset.id === 'mmhal' || runSamples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)) && (
         <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>{run.benchmark?.protocol === 'mmmu-pro-direct-v1'
           ? 'Xem ảnh và đáp án từng mẫu' : 'Mở ảnh và kiểm tra từng mẫu'}</a></p>
       )}
-      {run && runSamples.length > 0 && <SampleTable key={run.run_id} samples={runSamples} />}
+      {run && runSamples.length > 0 && <SampleTable key={`sample-table-${run.run_id}`} samples={runSamples} />}
     </article>
   );
 }

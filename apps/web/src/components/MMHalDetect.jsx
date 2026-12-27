@@ -117,17 +117,17 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         <>
           <p className="detect-controls-desc">{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
           <div className="detect-config">
-            <label className="detect-field">
+            <div className="detect-field">
               <span className="field-label-row">
-                <span>Giám khảo phân xử (Tri-Jury v1)</span>
+                <label htmlFor="mmhal-detect-backend">Giám khảo phân xử (Tri-Jury v1)</label>
                 <HelpTooltip {...TOOLTIPS.mmhalBackend} />
               </span>
-              <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
+              <select id="mmhal-detect-backend" value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
                 {MMHAL_BACKENDS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
                 ))}
               </select>
-            </label>
+            </div>
             <p className="detect-mode-hint">
               <UiIcon name={backend === 'tri-jury' ? 'shield' : 'sparkles'} size={16} />
               <span>{backend === 'tri-jury'
@@ -137,55 +137,55 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           </div>
           {backend === 'tri-jury-api' && (
             <div className="detect-api-grid">
-              <label className="detect-field">
+              <div className="detect-field">
                 <span className="field-label-row">
-                  <span>Nhà cung cấp API phân xử</span>
+                  <label htmlFor="mmhal-detect-provider">Nhà cung cấp API phân xử</label>
                   <HelpTooltip {...TOOLTIPS.apiProvider} />
                 </span>
-                <select value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
+                <select id="mmhal-detect-provider" value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
                   {Object.values(API_PROVIDER_PRESETS).map((preset) => (
                     <option key={preset.provider} value={preset.provider}>{preset.label}</option>
                   ))}
                 </select>
-              </label>
-              <label className="detect-field">
+              </div>
+              <div className="detect-field">
                 <span className="field-label-row">
-                  <span>Chế độ đọc ảnh</span>
+                  <label htmlFor="mmhal-detect-vision-mode">Chế độ đọc ảnh</label>
                   <HelpTooltip {...TOOLTIPS.apiVisionMode} />
                 </span>
-                <select value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
+                <select id="mmhal-detect-vision-mode" value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
                   <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
                   <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
                   <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
                 </select>
-              </label>
-              <label className="detect-field">
+              </div>
+              <div className="detect-field">
                 <span className="field-label-row">
-                  <span>API Base URL</span>
+                  <label htmlFor="mmhal-detect-base-url">API Base URL</label>
                   <HelpTooltip {...TOOLTIPS.apiBaseUrl} />
                 </span>
-                <input type="url" value={apiBaseUrl} disabled={busy}
+                <input id="mmhal-detect-base-url" type="url" value={apiBaseUrl} disabled={busy}
                   placeholder={providerMeta.base_url}
                   onChange={(e) => setApiBaseUrl(e.target.value)} />
-              </label>
-              <label className="detect-field">
+              </div>
+              <div className="detect-field">
                 <span className="field-label-row">
-                  <span>Model ID</span>
+                  <label htmlFor="mmhal-detect-model">Model ID</label>
                   <HelpTooltip {...TOOLTIPS.apiModel} />
                 </span>
-                <input type="text" value={apiModel} disabled={busy}
+                <input id="mmhal-detect-model" type="text" value={apiModel} disabled={busy}
                   placeholder={providerMeta.model}
                   onChange={(e) => setApiModel(e.target.value)} />
-              </label>
-              <label className="detect-field detect-field-wide">
+              </div>
+              <div className="detect-field detect-field-wide">
                 <span className="field-label-row">
-                  <span>API Key {data?.api_key_configured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</span>
+                  <label htmlFor="mmhal-detect-api-key">API Key {data?.api_key_configured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</label>
                   <HelpTooltip {...TOOLTIPS.apiKey} />
                 </span>
-                <input type="password" value={apiKey} disabled={busy} autoComplete="off"
+                <input id="mmhal-detect-api-key" type="password" value={apiKey} disabled={busy} autoComplete="off"
                   placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
                   onChange={(e) => setApiKey(e.target.value)} />
-              </label>
+              </div>
             </div>
           )}
         </>
@@ -200,15 +200,15 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         {data && <span className="detect-meta-item"><UiIcon name="layers" size={16} />Còn <strong>{remainingCount}</strong> mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</span>}
       </div>
       <div className="detect-actions">
-        <label className="detect-field detect-count">
+        <div className="detect-field detect-count">
           <span className="field-label-row">
-            <span>Số mẫu cần kiểm tra</span>
+            <label htmlFor="mmhal-detect-count">Số mẫu cần kiểm tra</label>
             <HelpTooltip {...TOOLTIPS.detectActions} />
           </span>
-          <input type="number" min={1} max={remainingCount} step={1} value={count}
+          <input id="mmhal-detect-count" type="number" min={1} max={remainingCount} step={1} value={count}
             placeholder={String(requestedCount)}
             disabled={busy || !remainingCount} onChange={(event) => setCount(event.target.value)} />
-        </label>
+        </div>
         <div className="detect-buttons">
           <button type="button" className="primary" disabled={busy || !validCount || !apiReady}
             onClick={() => start({ scope: 'next', count: requestedCount })}>

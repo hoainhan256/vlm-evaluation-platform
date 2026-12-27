@@ -14,6 +14,8 @@ from .core import EvaluationError
 
 MMHAL_SCORE_PROTOCOL = "mmhal-saved-source-gpt6-score-v1"
 MMHAL_WEB_PROTOCOL = "mmhal-gpt6-chat-import-v1"
+MMHAL_API_JUDGE_PROTOCOL = "mmhal-api-judge-v1"
+MMHAL_LOCAL_JUDGE_PROTOCOL = "mmhal-local-judge-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,10 +243,16 @@ def mmhal_bundle_metrics(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def apply_mmhal_chat_scores(
-    bundle: Mapping[str, Any], submission: Mapping[str, Any], *, source_bytes: bytes,
+def apply_mmhal_judge_scores(
+    bundle: Mapping[str, Any],
+    submission: Mapping[str, Any],
+    *,
+    source_bytes: bytes,
+    protocol: str = MMHAL_WEB_PROTOCOL,
+    score_source: str = "imported_chat_judge",
+    expected_judge: str | None = None,
 ) -> dict[str, Any]:
-    """Apply externally judged scores to a copy of the exact worker output."""
+    """Apply validated per-sample MMHal 0-6 judge scores to a copy of the exact worker output."""
     samples = bundle.get("samples", [])
     hub_mmhal = bool(samples) and all(sample.get("metadata", {}).get("hub_protocol") == "mmhal" for sample in samples)
     if (bundle.get("dataset", {}).get("id") != "mmhal" and not hub_mmhal) or bundle.get("source") != "worker":
@@ -253,8 +261,11 @@ def apply_mmhal_chat_scores(
         raise EvaluationError("JSON phải có run_id, run_fingerprint, judge và scores.")
     if submission["run_id"] != bundle["run_id"] or submission["run_fingerprint"] != sha256(source_bytes).hexdigest():
         raise EvaluationError("Kết quả chấm thuộc một lượt hoặc phiên bản suy luận khác.")
-    if submission["judge"] != "GPT-6":
-        raise EvaluationError("Gói chấm này dùng judge GPT-6.")
+    judge_name = submission["judge"]
+    if not isinstance(judge_name, str) or not judge_name.strip():
+        raise EvaluationError("Thiếu tên mô hình giám khảo (judge).")
+    if expected_judge is not None and judge_name != expected_judge:
+        raise EvaluationError(f"Gói chấm này dùng judge {expected_judge}.")
     source_samples = bundle["samples"]
     if any(sample["status"] in {"queued", "running"} for sample in source_samples):
         raise EvaluationError("Đợi suy luận hoàn tất trước khi nhập điểm.")
@@ -285,16 +296,30 @@ def apply_mmhal_chat_scores(
             "response": sample["response"],
             "question_type": sample["metadata"].get("question_type"),
             "score": score,
-            "judge": submission["judge"],
-            "evaluator_method": MMHAL_WEB_PROTOCOL,
+            "judge": judge_name.strip(),
+            "evaluator_method": protocol,
             "source_judge_explanation": explanation.strip(),
         })
     judged, summary = score_mmhal_saved_rows(rows)
     for sample in judged:
-        sample["evaluation"]["result"]["score_source"] = "imported_chat_judge"
+        sample["evaluation"]["result"]["score_source"] = score_source
     return update_run_bundle_evaluations(
-        bundle, judged, protocol=MMHAL_WEB_PROTOCOL,
+        bundle, judged, protocol=protocol,
         metrics=mmhal_bundle_metrics(summary), evaluated_samples=summary["count"],
+    )
+
+
+def apply_mmhal_chat_scores(
+    bundle: Mapping[str, Any], submission: Mapping[str, Any], *, source_bytes: bytes,
+) -> dict[str, Any]:
+    """Apply externally judged GPT-6 chat scores to a copy of the exact worker output."""
+    return apply_mmhal_judge_scores(
+        bundle,
+        submission,
+        source_bytes=source_bytes,
+        protocol=MMHAL_WEB_PROTOCOL,
+        score_source="imported_chat_judge",
+        expected_judge="GPT-6",
     )
 
 

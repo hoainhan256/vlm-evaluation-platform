@@ -3,18 +3,18 @@ import { TOOLTIPS } from '../lib/tooltips.js';
 
 export function RunPicker({ runs, value, onChange }) {
   return (
-    <label className="run-select">
+    <div className="run-select">
       <span className="field-label-row">
-        <span>Lượt chạy</span>
+        <label htmlFor="run-picker-select">Lượt chạy</label>
         <HelpTooltip {...TOOLTIPS.runPicker} tone="dark" />
       </span>
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
+      <select id="run-picker-select" value={value} onChange={(event) => onChange(event.target.value)}>
         {runs.map((item) => (
           <option key={item.run_id} value={item.run_id}>
             {item.dataset.label} · {item.model.label} · {item.progress.outputs}/{item.progress.requested} mẫu · {item.run_id}
           </option>
         ))}
       </select>
-    </label>
+    </div>
   );
 }
