@@ -175,7 +175,7 @@ export function DetectorEvaluation() {
     <main className="detector-evaluation-page">
       <section className="intro">
         <h1><UiIcon name="shield" size={32} />Kiểm thử detector</h1>
-        <p>Xem báo cáo D05 về độ chính xác của detector trên tập mẫu đã rà soát.</p>
+        <p>Đối chiếu kết quả detector với tập mẫu đã kiểm duyệt (báo cáo D05).</p>
       </section>
       {report ? (report.after ? <PairedEvaluation baseline={report} /> : <EvaluationReport report={report} />) : error
         ? (error.startsWith('Chưa có kết quả D05 cục bộ') ? (
@@ -184,8 +184,7 @@ export function DetectorEvaluation() {
             <div className="route-empty-copy">
               <span className="route-empty-eyebrow">Báo cáo D05</span>
               <h2 id="detector-empty-title">Chưa có báo cáo kiểm thử</h2>
-              <p>D05 đo độ chính xác của detector trên các mẫu đã được review và có kết quả Detect tương ứng.</p>
-              <p>Để tạo báo cáo, cần có tập mẫu đã review cùng đầu ra detector được lưu từ lượt benchmark phù hợp.</p>
+              <p>Báo cáo D05 đối chiếu đầu ra detector với tập mẫu đã kiểm duyệt. Cần có đủ tập nhãn kiểm duyệt và kết quả Detect tương ứng để tạo báo cáo.</p>
               <a className="primary route-empty-action" href="#/detect">Mở Detect ảo giác</a>
             </div>
           </section>

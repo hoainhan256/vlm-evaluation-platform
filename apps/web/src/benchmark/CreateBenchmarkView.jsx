@@ -61,7 +61,7 @@ function ModelFieldset({ models, value, onChange }) {
           <span className="catalog-empty-icon"><UiIcon name="brain" size={24} /></span>
           <div>
             <h3>Chưa có model khả dụng</h3>
-            <p>Danh mục hiện chưa cung cấp model để tạo lượt benchmark.</p>
+            <p>Chưa có model nào trong danh mục cục bộ.</p>
           </div>
         </div>
       ) : (
@@ -106,7 +106,7 @@ function DatasetFieldset({ datasets, value, onChange }) {
             <span className="catalog-empty-icon"><UiIcon name="database" size={24} /></span>
             <div>
               <h3>Chưa có dataset khả dụng</h3>
-              <p>Danh mục hiện chưa cung cấp dataset để tạo lượt benchmark.</p>
+              <p>Chưa có dataset nào trong danh mục cục bộ.</p>
             </div>
           </div>
         )}

@@ -119,7 +119,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           <div className="detect-config">
             <label className="detect-field">
               <span className="field-label-row">
-                <span>Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)</span>
+                <span>Giám khảo phân xử (Tri-Jury v1)</span>
                 <HelpTooltip {...TOOLTIPS.mmhalBackend} />
               </span>
               <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
@@ -131,8 +131,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             <p className="detect-mode-hint">
               <UiIcon name={backend === 'tri-jury' ? 'shield' : 'sparkles'} size={16} />
               <span>{backend === 'tri-jury'
-                ? 'Khuyên dùng khi muốn chạy 100% offline trên máy, miễn phí và bảo mật tuyệt đối ảnh gốc.'
-                : 'Khuyên dùng khi muốn phân xử nhanh hơn ở ~30% ca bất đồng bằng mô hình đám mây (VD: Gemini 2.5 Flash/Pro).'}</span>
+                ? 'Chạy hoàn toàn trên máy, không tốn phí API và không gửi ảnh ra ngoài.'
+                : 'Chỉ gọi API trên ~30% ca 2 giám khảo đầu bất đồng; hợp khi muốn phân xử nhanh bằng Gemini 2.5.'}</span>
             </p>
           </div>
           {backend === 'tri-jury-api' && (
@@ -179,7 +179,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
               </label>
               <label className="detect-field detect-field-wide">
                 <span className="field-label-row">
-                  <span>API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}</span>
+                  <span>API Key {data?.api_key_configured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</span>
                   <HelpTooltip {...TOOLTIPS.apiKey} />
                 </span>
                 <input type="password" value={apiKey} disabled={busy} autoComplete="off"

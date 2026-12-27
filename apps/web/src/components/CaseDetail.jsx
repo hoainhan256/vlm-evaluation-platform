@@ -117,15 +117,15 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
         {audit && (
           <div className="mmhal-audit">
             {audit.partial && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
-            {audit.direct && <p><strong>Phần trả lời trực tiếp</strong> · <q>{audit.direct}</q></p>}
-            <p><strong>Ý chính · {mainLabels[audit.main]}</strong> — {audit.reason}</p>
-            <p><strong>Quan sát trước khi đọc câu trả lời</strong> — {audit.observation}</p>
+            {audit.direct && <p><strong>Phần trả lời trực tiếp:</strong> <q>{audit.direct}</q></p>}
+            <p><strong>Ý chính ({mainLabels[audit.main]}):</strong> {audit.reason}</p>
+            <p><strong>Quan sát trước khi đọc câu trả lời:</strong> {audit.observation}</p>
             {audit.scope_notes?.map((note) => <p className="notice" key={note}>{note}</p>)}
-            {audit.focus && <p><strong>Chi tiết kiểm tra thêm</strong> · <q>{audit.focus}</q></p>}
-            {audit.second_read && <p><strong>SmolVLM2 đọc ảnh</strong> · {audit.second_read}</p>}
-            {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết</strong> · {audit.focus_read}</p>}
-            {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết</strong> · {audit.focus_check}</p>}
-            <p><strong>Chi tiết thị giác</strong> — {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
+            {audit.focus && <p><strong>Chi tiết kiểm tra thêm:</strong> <q>{audit.focus}</q></p>}
+            {audit.second_read && <p><strong>SmolVLM2 đọc ảnh:</strong> {audit.second_read}</p>}
+            {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết:</strong> {audit.focus_read}</p>}
+            {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết:</strong> {audit.focus_check}</p>}
+            <p><strong>Chi tiết thị giác:</strong> {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
               sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
           </div>
         )}

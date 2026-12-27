@@ -262,7 +262,7 @@ export function HuggingFaceSources({ backend, onCreated }) {
           <div>
             <span className="hub-empty-eyebrow">Bắt đầu cấu hình</span>
             <h2>Chưa chọn model hoặc dataset</h2>
-            <p>Tìm một model và một dataset trên Hugging Face. Sau khi chọn, giao diện sẽ mở phần split, ánh xạ dữ liệu và kiểm tra tương thích bằng thông tin thật.</p>
+            <p>Tìm một model và một dataset trên Hugging Face để chọn split, khớp cột dữ liệu và kiểm tra tương thích trước khi chạy.</p>
           </div>
         </aside>
       )}

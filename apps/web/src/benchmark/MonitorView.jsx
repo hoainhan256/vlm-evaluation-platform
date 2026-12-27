@@ -362,7 +362,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
     <main className="benchmark">
       <section className="intro">
         <h1><UiIcon name="activity" size={32} />Theo dõi tiến độ</h1>
-        <p>Xem job đang chờ, đang chạy, hoàn tất hoặc thất bại, và các mẫu bị lỗi.</p>
+        <p>Theo dõi trạng thái từng lượt chạy và xem nhanh các mẫu bị lỗi.</p>
       </section>
       <BackendNotice backend={backend} />
       <div className="toolbar"><ResetControl backend={backend} onDone={() => { onSelect(''); jobsPoll.refresh(); }} /></div>
@@ -376,7 +376,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
           <span className="monitor-empty-icon"><UiIcon name="clock" size={32} /></span>
           <div className="empty-copy">
             <h2 id="monitor-empty-title">Chưa có job nào</h2>
-            <p>Các lượt benchmark mới sẽ xuất hiện tại đây cùng trạng thái, tiến độ và số mẫu.</p>
+            <p>Lượt benchmark mới tạo sẽ hiện ở đây kèm tiến độ và trạng thái từng mẫu.</p>
             <a className="empty-action primary" href="#/create"><UiIcon name="plusCircle" size={18} />Tạo benchmark</a>
           </div>
         </section>

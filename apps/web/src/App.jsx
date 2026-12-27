@@ -130,8 +130,8 @@ export function App({ detectMode = false }) {
           <section className="intro">
             <h1><UiIcon name={detectMode ? 'scanEye' : 'chart'} size={32} />{detectMode ? 'Phát hiện ảo giác' : 'Kết quả đánh giá mô hình'}</h1>
             <p>{detectMode
-              ? 'Chọn mô hình, dataset và lượt benchmark đã lưu để kiểm tra câu trả lời theo giao thức tương ứng.'
-              : 'Tổng quan hiệu năng và kiểm tra chi tiết từng mẫu trong lượt đánh giá.'}</p>
+              ? 'Chọn lượt benchmark đã lưu để tự động kiểm tra ảo giác trên từng câu trả lời.'
+              : 'Xem điểm tổng hợp và kiểm tra từng câu trả lời trong lượt benchmark.'}</p>
           </section>
           {visibleRuns?.length > 0 && (
             <RunPicker runs={visibleRuns} value={runId} onChange={changeRun} />
@@ -149,8 +149,7 @@ export function App({ detectMode = false }) {
               <div className="route-empty-copy">
                 <span className="route-empty-eyebrow">Chưa sẵn sàng</span>
                 <h2 id="detect-empty-title">Chưa có lượt benchmark đủ điều kiện</h2>
-                <p>Detect cần một lượt benchmark đã lưu có câu trả lời và dữ liệu ảnh phù hợp để kiểm tra bằng chứng.</p>
-                <p>Hãy tạo lượt benchmark trước, sau đó quay lại đây để chọn lượt cần kiểm tra.</p>
+                <p>Cần ít nhất một lượt benchmark đã có câu trả lời và ảnh đi kèm. Hãy tạo lượt chạy trước rồi quay lại đây để kiểm tra.</p>
                 <a className="primary route-empty-action" href="#/create">Tạo benchmark</a>
               </div>
             </section>

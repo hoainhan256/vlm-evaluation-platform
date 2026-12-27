@@ -26,7 +26,7 @@ export const MMHAL_BACKENDS = [
     id: 'tri-jury-api',
     detector_id: 'mmhal-tri-jury-api-v1',
     label: 'Tri-Jury v1 · Phân xử bằng Mô hình API (Gemini / OpenAI-compatible)',
-    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), chỉ gọi Mô hình API phân xử trên ~30% ca bất đồng (hỗ trợ sẵn Google Gemini và API tương thích OpenAI).',
+    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), chỉ gọi mô hình API phân xử trên ~30% ca bất đồng (hỗ trợ sẵn Google Gemini và API chuẩn OpenAI).',
   },
 ];
 

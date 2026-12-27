@@ -11,7 +11,7 @@ export function CaseStateNotice({ state, sample }) {
   if (state === 'pending') {
     return (
       <p className="notice">
-        {statusLabels[sample.status]} — chưa có câu trả lời để kiểm tra.
+        {statusLabels[sample.status]}: chưa có câu trả lời để kiểm tra.
       </p>
     );
   }
@@ -21,7 +21,7 @@ export function CaseStateNotice({ state, sample }) {
   if (state === 'no-findings') {
     return (
       <p className="notice">
-        Chưa có kết quả kiểm tra cho mẫu này. Đây không phải là kết luận “đúng”.
+        Mẫu này chưa được kiểm tra (không có nghĩa là câu trả lời đúng).
       </p>
     );
   }
