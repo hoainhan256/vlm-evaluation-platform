@@ -1,3 +1,59 @@
+export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+export const mainLabels = { correct: 'Đúng ý chính', wrong: 'Sai ý chính', incomplete: 'Thiếu ý', unclear: 'Chưa rõ ý chính' };
+export const auditLabels = {
+  regional: 'Mâu thuẫn có vùng ảnh đối chiếu',
+  warning: 'Cảnh báo từ mô hình đọc ảnh',
+  supported: 'Ảnh hỗ trợ các chi tiết đã kiểm tra',
+  abstained: 'Mô hình từ chối hoặc không xác định được câu trả lời',
+  limited: 'Chi tiết thiếu bằng chứng',
+};
+export const mmhalLabels = {
+  height: 'Chiều cao', presence: 'Mật độ', identity: 'Nhận dạng đối tượng', scene: 'Bối cảnh',
+  spatial: 'Quan hệ không gian', text: 'Chữ trong ảnh', attribute: 'Thuộc tính',
+  larger: 'Kích thước', bigger: 'Kích thước', smaller: 'Kích thước', taller: 'Chiều cao', shorter: 'Chiều cao',
+  material: 'Chất liệu', time: 'Thời gian', setting: 'Bối cảnh', weather: 'Thời tiết',
+  side: 'Vị trí trong ảnh', denied_action: 'Phủ định hành động', present: 'Sự tồn tại', count: 'Số lượng', color: 'Màu sắc', action: 'Hành động',
+  left: 'Bên trái', right: 'Bên phải', above: 'Phía trên', below: 'Phía dưới', other: 'Khác',
+};
+export const MMHAL_BACKENDS = [
+  {
+    id: 'tri-jury',
+    detector_id: 'mmhal-tri-jury-v1',
+    label: 'Hội đồng 3 họ cục bộ (Tri-Jury v1 — Khuyên dùng)',
+    description: 'Qwen3-VL-4B + InternVL3.5-8B, gọi Gemma-4-12B-HD phân xử khi bất đồng + Grounding DINO.',
+  },
+  {
+    id: 'gemma4-local',
+    detector_id: 'mmhal-gemma4-vg-v1',
+    label: 'Gemma-4-12B cục bộ (1 model HD + DINO)',
+    description: 'Chạy trực tiếp Gemma-4-12B-IT (560-HD Thinking) cục bộ + Grounding DINO định vị vùng ảnh.',
+  },
+  {
+    id: 'api-judge',
+    detector_id: 'mmhal-api-judge-v1',
+    label: 'Mô hình API (Beeknoee DeepSeek Free / OpenAI-compatible)',
+    description: 'Gọi API tương thích OpenAI (hỗ trợ sẵn Beeknoee miễn phí; tự động nối VLM cục bộ đọc ảnh nếu model API chỉ hỗ trợ văn bản).',
+  },
+];
+
+export const BEEKNOEE_DEFAULTS = {
+  provider: 'beeknoee',
+  base_url: 'https://platform.beeknoee.com/v1',
+  model: 'bee-tok/deepseek-v4.1-flash-1214',
+  vision_mode: 'auto',
+};
+
+export function mmhalType(finding) {
+  if (![
+    'mmhal-grounded-v3', 'mmhal-visual-v4', 'mmhal-visual-v5', 'mmhal-visual-v6', 'mmhal-visual-v10',
+    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-api-judge-v1',
+  ].includes(finding.detector_id)) return null;
+  return mmhalLabels[finding.claim.match(/^\[(\w+)\]/)?.[1]] ?? mmhalLabels.other;
+}
+
+export const runPlan = (run, sample) => isMMHal(run)
+  ? { mode: 'visual', tasks: ['claims'] } : planFor(sample);
+
 /** The Hub protocol only supplies encoding hints. Never route by repository or model ID. */
 export const labels = {
   existence: 'Sự tồn tại của vật thể', attribute: 'Thuộc tính', count: 'Số lượng',

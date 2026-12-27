@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { planFor } from '../../../shared/tasks.mjs';
+import { runPlan, planFor, mmhalType } from '../../../shared/tasks.mjs';
 import { checkReferences } from '../src/protocol-detect.js';
 import { createPilotDetector } from '../src/pilot-detect.js';
 import { createHash } from 'node:crypto';
@@ -51,6 +51,97 @@ test('one batch routes only open responses to vision and persists both outcomes'
     assert.equal(state.rows.find((r) => r.sample_id === 's').findings[0].verdict, 'contradicted');
     run.samples[0].question = 'Is the bus red?';
     assert.equal((await detector.read(run)).rows.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('MMHal always grounds claims independently of binary references and scores', () => {
+  for (const id of ['mmhal', 'Shengcao1006/MMHal-Bench']) {
+    for (const ref of ['no', 'yes', null]) {
+      const row = { ...sample('Is there a bus?', ref), evaluation: { score: 0 } };
+      assert.deepEqual(runPlan({ dataset: { id } }, row), { mode: 'visual', tasks: ['claims'] });
+    }
+  }
+  assert.equal(mmhalType({ detector_id: 'mmhal-grounded-v3', claim: '[count] dog' }), 'Số lượng');
+});
+
+test('MMHal Tri-Jury v1 preserves both an accurate direct answer and a false extra detail', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mmhal-jury-'));
+  try {
+    const run = { run_id: 'r', source: 'worker', dataset: { id: 'mmhal' }, samples: [
+      { ...sample('What color?', null), findings: [], image_ref: 'img', response: 'Blue. It has wings.' },
+    ] };
+    const bytes = Buffer.from(JSON.stringify(run));
+    await mkdir(join(root, 'r'));
+    await writeFile(join(root, 'r', 'run-bundle.json'), bytes);
+    const detector_id = 'mmhal-tri-jury-v1';
+    const detector = createPilotDetector({ root, invoke: async () => JSON.stringify({
+      detector_id, missing_inference_sample_ids: [], rows: [{
+        sample_id: 's', audit: { main: 'correct', direct: 'Blue', observation: 'Blue car', reason: 'Blue paint' },
+        findings: [
+          { detector_id, claim: '[present] It has wings.', verdict: 'contradicted', evidence: 'Bare roof.' },
+          { detector_id, claim: '[identity] Sedan', verdict: 'supported', evidence: 'Matches.' },
+          { detector_id, claim: '[scene] Sunny outdoor', verdict: 'contradicted', evidence: 'Nighttime.' },
+        ],
+      }],
+    }) });
+    await detector.execute({ run, bytes, fingerprint: createHash('sha256').update(bytes).digest('hex') }, ['s']);
+    const row = (await detector.decorate(run)).samples[0];
+    assert.equal(row.metadata.mmhal_audit.main, 'correct');
+    const saved = JSON.parse(await readFile(join(root, 'r', 'd04-mmhal-tri-jury-v1.json'), 'utf8'));
+    assert.equal(saved.detector_id, detector_id);
+    assert.equal(row.findings[0].verdict, 'contradicted');
+    assert.equal(mmhalType(row.findings[0]), 'Sự tồn tại');
+    assert.equal(mmhalType(row.findings[1]), 'Nhận dạng đối tượng');
+    assert.equal(mmhalType(row.findings[2]), 'Bối cảnh');
+    assert.equal(mmhalType({ detector_id: 'mmhal-visual-v10', claim: '[count] two' }), 'Số lượng');
+    assert.equal(mmhalType({ detector_id: 'mmhal-gemma4-vg-v1', claim: '[identity] cat' }), 'Nhận dạng đối tượng');
+    assert.equal(mmhalType({ detector_id: 'mmhal-api-judge-v1', claim: '[scene] night' }), 'Bối cảnh');
+    assert.deepEqual(await readFile(join(root, 'r', 'run-bundle.json')), bytes);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('MMHal supports gemma4-local and api-judge (Beeknoee) with separate sidecars and no secret leakage', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mmhal-backends-'));
+  try {
+    const run = { run_id: 'r', source: 'worker', dataset: { id: 'mmhal' }, samples: [
+      { ...sample('How many?', null), findings: [], image_ref: 'img', response: 'Three cats.' },
+    ] };
+    const bytes = Buffer.from(JSON.stringify(run));
+    await mkdir(join(root, 'r'));
+    await writeFile(join(root, 'r', 'run-bundle.json'), bytes);
+    const seenCalls = [];
+    const detector = createPilotDetector({ root, invoke: async (args, opts) => {
+      seenCalls.push({ args, extraEnv: opts?.extraEnv });
+      const isApi = args.includes('api-judge');
+      const detId = isApi ? 'mmhal-api-judge-v1' : 'mmhal-gemma4-vg-v1';
+      return JSON.stringify({
+        detector_id: detId, model_id: isApi ? 'beeknoee:bee-tok/deepseek-v4.1-flash-1214' : 'gemma4',
+        model_revision: isApi ? 'api' : 'rev', missing_inference_sample_ids: [],
+        rows: [{
+          sample_id: 's', audit: { main: 'wrong', direct: 'Three cats.', observation: 'Two cats.', reason: 'Count' },
+          findings: [{ detector_id: detId, claim: '[count] Three cats.', verdict: 'contradicted', evidence: 'Only two.' }],
+        }],
+      });
+    } });
+    const fp = createHash('sha256').update(bytes).digest('hex');
+    await detector.execute({ run, bytes, fingerprint: fp }, ['s'], { backend: 'gemma4-local' });
+    const g4Saved = JSON.parse(await readFile(join(root, 'r', 'd04-mmhal-gemma4-local-v1.json'), 'utf8'));
+    assert.equal(g4Saved.detector_id, 'mmhal-gemma4-vg-v1');
+
+    const secret = 'sk-bee-do-not-leak-123';
+    await detector.execute({ run, bytes, fingerprint: fp }, ['s'], {
+      backend: 'api-judge', api_provider: 'beeknoee', api_base_url: 'https://platform.beeknoee.com/v1',
+      api_model: 'bee-tok/deepseek-v4.1-flash-1214', api_vision_mode: 'auto', api_key: secret,
+    });
+    const apiRaw = await readFile(join(root, 'r', 'd04-mmhal-api-judge-v1.json'), 'utf8');
+    assert.ok(!apiRaw.includes(secret), 'API key must NEVER be persisted in sidecar JSON');
+    assert.ok(!seenCalls[1].args.join(' ').includes(secret), 'API key must NEVER be passed via CLI args');
+    assert.equal(seenCalls[1].extraEnv.MMHAL_API_KEY, secret);
+    assert.equal(JSON.parse(apiRaw).detector_id, 'mmhal-api-judge-v1');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

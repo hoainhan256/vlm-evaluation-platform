@@ -1,4 +1,4 @@
-import { planFor, labels } from '../../../../shared/tasks.mjs';
+import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
 import { useState } from 'react';
 import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
@@ -16,6 +16,24 @@ function SampleImage({ imageRef, imageUrl, question, unavailable }) {
   return <img src={imageUrl || imageRef} onError={() => setBroken(true)} alt={`Ảnh cho câu hỏi: ${question}`} />;
 }
 
+function RegionEvidence({ audit, url }) {
+  if (!url || !audit?.regions?.length) return null;
+  const [w, h] = audit.size;
+  return audit.regions.map(({ boxes, claim, evidence, conflict }, index) => (
+    <details key={index} open={conflict}>
+      <summary>{conflict ? 'Vùng mâu thuẫn' : 'Vùng hỗ trợ'} · {claim}</summary>
+      <svg viewBox={`0 0 ${w} ${h}`} width="100%" role="img" aria-label={claim}>
+        <image href={url} width={w} height={h} />
+        {boxes.map(([x, y, right, bottom], i) => (
+          <rect key={i} x={x} y={y} width={right-x} height={bottom-y} fill="none"
+            stroke={conflict ? '#ff4928' : '#0cccbc'} vectorEffect="non-scaling-stroke" strokeWidth="3" />
+        ))}
+      </svg>
+      <p>{evidence}</p>
+    </details>
+  ));
+}
+
 export function CaseDetail({ sample, imageUrl, detectionError }) {
   if (!sample) {
     return <p>Chưa có ca để hiển thị.</p>;
@@ -23,6 +41,7 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
 
   const state = caseState(sample);
   const mmmu = Array.isArray(sample.metadata?.options);
+  const { mmhal_audit: audit, ...metadata } = sample.metadata ?? {};
   const score = sample.evaluation?.result;
 
   return (
@@ -38,6 +57,7 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
         <div>
           <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl}
             question={sample.question} unavailable={sample.metadata?.image_unavailable} />
+          <RegionEvidence audit={audit} url={imageUrl} />
           {mmmu && sample.metadata.image_count > 1 && <p>Ảnh xem trước ghép từ {sample.metadata.image_count} ảnh của câu hỏi.</p>}
         </div>
         <div>
@@ -66,23 +86,36 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
             </>
           )}
 
-          {!mmmu && sample.metadata && Object.keys(sample.metadata).length > 0 && (
+          {!mmmu && sample.metadata && Object.keys(metadata).length > 0 && (
             <>
               <h3>Metadata</h3>
-              <pre>{JSON.stringify(sample.metadata, null, 2)}</pre>
+              <pre>{JSON.stringify(metadata, null, 2)}</pre>
             </>
           )}
         </div>
       </div>
 
       <><h3>Phát hiện theo mẫu</h3>
-        {sample.findings.length > 0 && <p>{planFor(sample).tasks.map((task) => labels[task]).join(' · ')}</p>}
+        {audit && <>
+          {audit.partial && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
+          {audit.direct && <p>Phần trả lời trực tiếp · <q>{audit.direct}</q></p>}
+          <p><strong>Ý chính · {mainLabels[audit.main]}</strong> — {audit.reason}</p>
+          <p><strong>Quan sát trước khi đọc câu trả lời</strong> — {audit.observation}</p>
+          {audit.scope_notes?.map((note) => <p className="notice" key={note}>{note}</p>)}
+          {audit.focus && <p><strong>Chi tiết kiểm tra thêm</strong> · <q>{audit.focus}</q></p>}
+          {audit.second_read && <p><strong>SmolVLM2 đọc ảnh</strong> · {audit.second_read}</p>}
+          {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết</strong> · {audit.focus_read}</p>}
+          {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết</strong> · {audit.focus_check}</p>}
+          <p><strong>Chi tiết thị giác</strong> — {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
+            sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
+        </>}
+        {sample.findings.length > 0 && <p>{([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · '))}</p>}
         {detectionError
           ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
           : <CaseStateNotice state={state} sample={sample} />}
       </>
 
-      {sample.verdict === 'uncertain' && (
+      {!audit?.outcome && sample.verdict === 'uncertain' && (
         <p className="notice">
           Detector chưa đủ căn cứ để kết luận. Trạng thái này không có nghĩa là ca đúng.
         </p>

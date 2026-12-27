@@ -1,4 +1,4 @@
-import { planFor, labels } from '../../../../shared/tasks.mjs';
+import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
 import { summarizeCases } from '../lib/cases';
 
 export function DetectionSummary({ cases, errors, onInspect }) {
@@ -7,9 +7,19 @@ export function DetectionSummary({ cases, errors, onInspect }) {
   const counts = summarizeCases(reviewed);
   const flagged = reviewed.filter((sample) => sample.verdict === 'contradicted');
 
+  const audits = reviewed.filter((s) => s.metadata?.mmhal_audit);
+  const grounded = new Map();
   const byTask = new Map();
   for (const sample of reviewed) {
     if (!sample.verdict) continue;
+    if (sample.findings.some(mmhalType)) {
+      const types = new Set(sample.findings.filter((item) => item.verdict === 'contradicted').map(mmhalType).filter(Boolean));
+      for (const type of types) {
+        if (!grounded.has(type)) grounded.set(type, []);
+        grounded.get(type).push(sample);
+      }
+      continue;
+    }
     for (const task of planFor(sample).tasks) {
       if (!byTask.has(task)) byTask.set(task, []);
       byTask.get(task).push(sample);
@@ -43,13 +53,35 @@ export function DetectionSummary({ cases, errors, onInspect }) {
         {[
           ['Nghi có ảo giác', counts.contradicted],
           ['Có bằng chứng hỗ trợ', counts.supported],
-          ['Chưa kết luận', counts.uncertain],
+          [audits.length ? 'Thiếu dữ kiện hoặc từ chối' : 'Chưa kết luận', counts.uncertain],
           ['Chưa kiểm tra', counts.unchecked],
           ['Lỗi kỹ thuật', counts.failed + failedIds.size],
         ].map(([label, value]) => (
           <div key={label}><span>{label}</span><strong>{value}</strong></div>
         ))}
       </div>
+      {audits.length > 0 && <>
+        {Object.entries(auditLabels).map(([key, title]) => {
+          const rows = audits.filter((s) => s.metadata.mmhal_audit.outcome === key);
+          return rows.length > 0 && <details key={key}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
+        })}
+        <h3>MMHal · Ý chính và chi tiết trong ảnh</h3>
+        <p>Nhận định tự động trên {audits.length} mẫu. Chưa đủ bằng chứng vẫn có thể có lỗi.</p>
+        {Object.entries(mainLabels).map(([key, label]) => {
+          const rows = audits.filter((s) => s.metadata.mmhal_audit.main === key);
+          return rows.length > 0 && <details key={key}>
+            <summary>{label} · {rows.length} mẫu · {rows.filter((s) => s.verdict === 'contradicted').length} nghi có ảo giác</summary>
+            {Object.entries({ contradicted: 'Nghi có ảo giác', supported: 'Ảnh hỗ trợ', uncertain: 'Thiếu dữ kiện hoặc từ chối' }).map(([v, title]) => {
+              const group = rows.filter((s) => s.verdict === v);
+              return group.length > 0 && <div key={v}><strong>{title} ({group.length})</strong>{list(group)}</div>;
+            })}
+          </details>;
+        })}
+      </>}
+      {grounded.size > 0 && <h3>Cảnh báo MMHal theo loại khẳng định mâu thuẫn</h3>}
+      {[...grounded].map(([type, rows]) => (
+        <details key={type}><summary>{type} · {rows.length} mẫu</summary>{list(rows)}</details>
+      ))}
       {byTask.size > 0 && <>
         <h3>Theo nhiệm vụ</h3>
         <p>Mỗi dòng đếm các mẫu đã kiểm tra thuộc nhóm đó. Một mẫu có thể thuộc nhiều nhóm. Cảnh báo tính theo toàn câu trả lời.</p>

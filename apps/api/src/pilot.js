@@ -7,8 +7,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
+import { BEEKNOEE_DEFAULTS, MMHAL_BACKENDS, isMMHal } from '../../../shared/tasks.mjs';
 import { validateBundle } from './contracts.js';
-import { canDetect, eligibleSample, createPilotDetector, isHubSample } from './pilot-detect.js';
+import { canDetect, eligibleSample, createPilotDetector, isHubSample, normalizeMMHalBackend } from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
 import { createHuggingFaceRouter } from './hugging-face.js';
 
@@ -59,9 +60,14 @@ export async function createLocalPilot(store, env = process.env, {
     invoke: (executable, args, options) => invoke(executable, args, { ...childOptions, ...options }),
   });
   const shutdown = new AbortController();
+  const ephemeralDetectKeys = new Map();
   const detector = createPilotDetector({
     root,
-    invoke: async (args, options) => (await invoke(python, args, { ...childOptions, ...options })).stdout,
+    invoke: async (args, options = {}) => {
+      const { extraEnv, ...rest } = options;
+      const mergedEnv = extraEnv ? { ...childOptions.env, ...extraEnv } : childOptions.env;
+      return (await invoke(python, args, { ...childOptions, ...rest, env: mergedEnv })).stdout;
+    },
   });
   const { models, datasets } = env.VLM_WORKER_CONFIG
     ? JSON.parse((await runPython(python, ['-m', 'worker.runner.catalog'], { ...childOptions, timeout: 30000 })).stdout)
@@ -174,10 +180,15 @@ export async function createLocalPilot(store, env = process.env, {
     try {
       const raw = await readRawRun(job.run_id);
       if (!raw) throw new Error('Missing benchmark output');
+      const detectOpts = {
+        ...(job.detect_config ?? {}),
+        ...(ephemeralDetectKeys.has(job.job_id) ? { api_key: ephemeralDetectKeys.get(job.job_id) } : {}),
+      };
+      const batchSize = isMMHal(raw.run) ? 8 : DETECTION_BATCH_SIZE;
       while (result.attempted_count < job.sample_ids.length) {
         if (stopping) return;
-        const batch = job.sample_ids.slice(result.attempted_count, result.attempted_count + DETECTION_BATCH_SIZE);
-        const checked = await detector.execute(raw, batch);
+        const batch = job.sample_ids.slice(result.attempted_count, result.attempted_count + batchSize);
+        const checked = await detector.execute(raw, batch, detectOpts);
         result.processed_sample_ids.push(...checked.processed_sample_ids);
         result.missing_inference_sample_ids.push(...checked.missing_inference_sample_ids);
         result.technical_error_count += checked.technical_error_count;
@@ -187,6 +198,8 @@ export async function createLocalPilot(store, env = process.env, {
     } catch (error) {
       failed = true;
       console.error('D04 subprocess failed', job.job_id, error.code ?? error.name);
+    } finally {
+      ephemeralDetectKeys.delete(job.job_id);
     }
     const ok = !failed && result.processed_sample_ids.length > 0;
     await store.updateJob(job.job_id, {
@@ -360,13 +373,31 @@ export async function createLocalPilot(store, env = process.env, {
     const raw = await readRawRun(request.params.id);
     if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
     const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
-    const state = await detector.read(raw.run);
+    const reqBackend = typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null;
+    const readOpts = isMMHal(raw.run) && reqBackend ? {
+      backend: reqBackend,
+      ...(reqBackend === 'api-judge' ? {
+        api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : BEEKNOEE_DEFAULTS.provider,
+        api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url),
+        api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model),
+        api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : BEEKNOEE_DEFAULTS.vision_mode,
+      } : {}),
+    } : undefined;
+    const state = await detector.read(raw.run, readOpts);
     const checked = new Set((state?.rows ?? []).filter((row) => !row.error).map((row) => row.sample_id));
     return response.json({
       job: job?.status === 'completed' && !state ? null : job ?? null,
       remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
-        && sample.response?.trim() && eligibleSample(sample) && !checked.has(sample.sample_id)).length,
-      detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision } : null,
+        && sample.response?.trim() && eligibleSample(sample, raw.run) && !checked.has(sample.sample_id)).length,
+      detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision, backend: state.mmhal_backend ?? null } : null,
+      api_key_configured: Boolean(env.MMHAL_API_KEY || env.BEEKNOEE_API_KEY || env.OPENAI_API_KEY),
+      mmhal_backends: MMHAL_BACKENDS,
+      beeknoee_defaults: {
+        provider: BEEKNOEE_DEFAULTS.provider,
+        base_url: env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url,
+        model: env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model,
+        vision_mode: BEEKNOEE_DEFAULTS.vision_mode,
+      },
       errors: (state?.rows ?? []).filter((row) => row.error).map((row) => ({
         sample_id: row.sample_id, error: row.error,
       })),
@@ -386,15 +417,38 @@ export async function createLocalPilot(store, env = process.env, {
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const hubRun = run.samples.some(isHubSample);
       const hasResponse = (sample) => sample.status === 'completed' && Boolean(sample.response?.trim());
-      const { sample_ids, scope, count } = request.body ?? {};
+      const { sample_ids, scope, count, backend, api_provider, api_base_url, api_model, api_vision_mode, api_key } = request.body ?? {};
+      let detectConfig = null;
+      let runtimeApiKey = null;
+      if (isMMHal(run)) {
+        const chosen = backend ?? 'tri-jury';
+        if (!['tri-jury', 'gemma4-local', 'api-judge'].includes(chosen)) {
+          return response.status(400).json({ error: 'Chọn chế độ kiểm tra MMHal hợp lệ (tri-jury, gemma4-local, api-judge).' });
+        }
+        detectConfig = { backend: chosen };
+        if (chosen === 'api-judge') {
+          const provider = ['beeknoee', 'openai-compatible'].includes(api_provider) ? api_provider : BEEKNOEE_DEFAULTS.provider;
+          const baseUrl = String(api_base_url || env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url).trim();
+          const model = String(api_model || env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model).trim();
+          const visionMode = ['auto', 'api_vision', 'local_vision_bridge'].includes(api_vision_mode) ? api_vision_mode : 'auto';
+          if (!/^https?:\/\//i.test(baseUrl) || !model) {
+            return response.status(400).json({ error: 'Nhập API Base URL (http/https) và tên model API hợp lệ.' });
+          }
+          runtimeApiKey = typeof api_key === 'string' && api_key.trim() ? api_key.trim() : null;
+          if (!runtimeApiKey && !env.MMHAL_API_KEY && !env.BEEKNOEE_API_KEY && !env.OPENAI_API_KEY) {
+            return response.status(400).json({ error: 'Thiếu API key: nhập API key trên giao diện hoặc đặt BEEKNOEE_API_KEY / MMHAL_API_KEY trong .env.' });
+          }
+          detectConfig = { backend: chosen, api_provider: provider, api_base_url: baseUrl, api_model: model, api_vision_mode: visionMode };
+        }
+      }
       if (scope !== undefined && (sample_ids !== undefined || !['next', 'all'].includes(scope)
         || (scope === 'next' && (!Number.isSafeInteger(count) || count < 1)))) {
         return response.status(400).json({ error: 'Chọn số mẫu cần kiểm tra hoặc toàn bộ mẫu còn lại.' });
       }
-      const checked = new Set(scope === undefined ? [] : (await detector.read(run))?.rows
+      const checked = new Set(scope === undefined ? [] : (await detector.read(run, detectConfig ?? undefined))?.rows
         .filter((row) => !row.error).map((row) => row.sample_id));
       const eligible = run.samples.filter((sample) =>
-        hasResponse(sample) && eligibleSample(sample) && !checked.has(sample.sample_id));
+        hasResponse(sample) && eligibleSample(sample, run) && !checked.has(sample.sample_id));
       if (scope === 'next' && count > eligible.length) {
         return response.status(400).json({ error: `Chỉ còn ${eligible.length} mẫu có thể kiểm tra.` });
       }
@@ -406,7 +460,7 @@ export async function createLocalPilot(store, env = process.env, {
         return response.status(400).json({ error: 'Chọn ít nhất một mã mẫu hợp lệ trong lượt này.' });
       }
       const missing = sampleIds.filter((sampleId) => !hasResponse(byId.get(sampleId)));
-      if (hubRun && (missing.length || sampleIds.some((id) => !eligibleSample(byId.get(id))))) {
+      if (hubRun && (missing.length || sampleIds.some((id) => !eligibleSample(byId.get(id), run)))) {
         return response.status(409).json({ error: 'Thiếu câu trả lời hoặc ảnh bắt buộc cho giao thức này.' });
       }
       if (missing.some((sampleId) => byId.get(sampleId).status !== 'failed')) {
@@ -416,7 +470,9 @@ export async function createLocalPilot(store, env = process.env, {
       const job = await store.createJob({
         run_id: run.run_id, kind: 'detect', runner: 'd04-local', sample_ids: sampleIds,
         depends_on: dependency?.job_id ?? null,
+        ...(detectConfig ? { detect_config: detectConfig } : {}),
       });
+      if (runtimeApiKey) ephemeralDetectKeys.set(job.job_id, runtimeApiKey);
       kick();
       return response.status(201).json(job);
     });

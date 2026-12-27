@@ -1,0 +1,257 @@
+"""Unit tests for d03/mmhal_jury.py (Short-Circuit Cross-Family 2-of-3 Majority Detector)."""
+
+from __future__ import annotations
+
+import unittest
+from PIL import Image
+
+from d03 import mmhal_atom as atom
+from d03 import mmhal_jury as jury
+
+
+def _mk_img() -> Image.Image:
+    return Image.new("RGB", (640, 480), color=(200, 200, 200))
+
+
+def _contrad(det: str, claim: str, ev: str, boxes: list[list[int]] | None = None):
+    f = dict(detector_id=det, claim=claim, verdict="contradicted", evidence=ev)
+    if boxes:
+        f["boxes"] = boxes
+    regions = [dict(claim=claim, boxes=boxes, conflict=True, evidence=ev)] if boxes else []
+    audit = dict(
+        method=det,
+        direct="direct ans",
+        main="wrong",
+        reason=ev,
+        observation="blind obs",
+        outcome="regional" if regions else "warning",
+        regions=regions,
+        size=[640, 480],
+    )
+    return audit, [f]
+
+
+def _clean(det: str, obs: str = "blind obs"):
+    audit = dict(
+        method=det,
+        direct="direct ans",
+        main="correct",
+        reason="matches",
+        observation=obs,
+        outcome="supported",
+        regions=[],
+        size=[640, 480],
+    )
+    findings = [dict(detector_id=det, claim="[other] direct ans", verdict="supported", evidence="supported")]
+    return audit, findings
+
+
+class TestMMHalJury(unittest.TestCase):
+    def test_short_circuit_agree_clean_skips_gemma4(self):
+        calls: list[str] = []
+        mgr = jury.Models(
+            v10_factory=lambda: calls.append("load:v10") or "m10",
+            internvl_factory=lambda: calls.append("load:iv") or "miv",
+            gemma4_factory=lambda: calls.append("load:g4") or "mg4",
+            v10_verify=lambda q, a, img, m: _clean("mmhal-visual-v10"),
+            internvl_verify=lambda q, a, img, m: _clean("mmhal-atom-v17"),
+            gemma4_verify=lambda q, a, img, m: self.fail("Gemma-4 must NOT be invoked when Stage 1 agrees clean"),
+        )
+        audit, findings = jury.verify("Q?", "A.", _mk_img(), mgr)
+        self.assertEqual(audit["method"], jury.METHOD)
+        self.assertEqual(audit["jury"]["route"], "agree_clean")
+        self.assertFalse(audit["jury"]["gemma4_invoked"])
+        self.assertFalse(any(f["verdict"] == "contradicted" for f in findings))
+        self.assertEqual(calls, ["load:v10", "load:iv"])
+
+    def test_short_circuit_agree_flag_skips_gemma4_and_merges_boxes(self):
+        mgr = jury.Models(
+            v10_factory=lambda: "m10",
+            internvl_factory=lambda: "miv",
+            gemma4_factory=lambda: self.fail("Gemma-4 must NOT be loaded on agree_flag"),
+            v10_verify=lambda q, a, img, m: _contrad("mmhal-visual-v10", "[count] three cats", "Only two cats", [[10, 10, 100, 100]]),
+            internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[count] three cats", "2 cats visible", [[120, 10, 220, 100]]),
+            gemma4_verify=lambda q, a, img, m: self.fail("Gemma-4 must NOT be invoked on agree_flag"),
+        )
+        audit, findings = jury.verify("How many cats?", "Three cats.", _mk_img(), mgr)
+        self.assertEqual(audit["jury"]["route"], "agree_flag")
+        self.assertFalse(audit["jury"]["gemma4_invoked"])
+        self.assertEqual(audit["outcome"], "regional")
+        self.assertEqual(len(audit["regions"]), 2)
+        contrad = [f for f in findings if f["verdict"] == "contradicted"]
+        self.assertEqual(len(contrad), 1)  # deduplicated same span with merged evidence
+        self.assertEqual(contrad[0]["detector_id"], jury.METHOD)
+        self.assertIn("Qwen3-VL+DINO", contrad[0]["evidence"])
+        self.assertIn("InternVL3.5+DINO", contrad[0]["evidence"])
+
+    def test_tie_break_flag_invokes_gemma4_and_confirms(self):
+        mgr = jury.Models(
+            v10_factory=lambda: "m10",
+            internvl_factory=lambda: "miv",
+            gemma4_factory=lambda: "mg4",
+            v10_verify=lambda q, a, img, m: _clean("mmhal-visual-v10"),
+            internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[identity] holding a fork", "Holding a wooden spoon"),
+            gemma4_verify=lambda q, a, img, m: _contrad("mmhal-gemma4-vg-v1", "[identity] fork", "It is a spoon, not a fork", [[50, 50, 200, 200]]),
+        )
+        audit, findings = jury.verify("What utensil?", "A fork.", _mk_img(), mgr)
+        self.assertEqual(audit["jury"]["route"], "tie_break_flag")
+        self.assertTrue(audit["jury"]["gemma4_invoked"])
+        self.assertEqual(audit["jury"]["agreeing_voters"], ["internvl35", "gemma4_12b"])
+        self.assertEqual(audit["outcome"], "regional")
+        self.assertEqual(len(audit["regions"]), 1)
+        self.assertTrue(any(f["verdict"] == "contradicted" for f in findings))
+
+    def test_tie_break_clean_overrules_single_dissent_transparently(self):
+        mgr = jury.Models(
+            v10_factory=lambda: "m10",
+            internvl_factory=lambda: "miv",
+            gemma4_factory=lambda: "mg4",
+            v10_verify=lambda q, a, img, m: _clean("mmhal-visual-v10"),
+            internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[attribute] bright red", "Looks orange"),
+            gemma4_verify=lambda q, a, img, m: _clean("mmhal-gemma4-vg-v1", obs="Reddish-orange painted surface"),
+        )
+        audit, findings = jury.verify("What color?", "Bright red.", _mk_img(), mgr)
+        self.assertEqual(audit["jury"]["route"], "tie_break_clean")
+        self.assertTrue(audit["jury"]["gemma4_invoked"])
+        self.assertFalse(any(f["verdict"] == "contradicted" for f in findings))
+        self.assertEqual(findings[0]["verdict"], "uncertain")
+        self.assertEqual(audit["outcome"], "limited")
+        self.assertEqual(audit["observation"], "Reddish-orange painted surface")
+
+    def test_verify_batch_loads_each_voter_once_and_matches_single_sample(self):
+        load_log: list[str] = []
+        g4_seen: list[str] = []
+
+        def v10_v(q, a, img, m):
+            return _contrad("mmhal-visual-v10", "[count] 3", "2 visible") if "flag10" in q else _clean("mmhal-visual-v10")
+
+        def iv_v(q, a, img, m):
+            return _contrad("mmhal-atom-v17", "[count] 3", "2 visible") if "flagiv" in q else _clean("mmhal-atom-v17")
+
+        def g4_v(q, a, img, m):
+            g4_seen.append(q)
+            return _contrad("mmhal-gemma4-vg-v1", "[count] 3", "2 visible", [[1, 2, 30, 40]]) if "flagg4" in q else _clean("mmhal-gemma4-vg-v1")
+
+        mgr = jury.Models(
+            v10_factory=lambda: load_log.append("v10") or "m10",
+            internvl_factory=lambda: load_log.append("internvl") or "miv",
+            gemma4_factory=lambda: load_log.append("gemma4") or "mg4",
+            v10_verify=v10_v,
+            internvl_verify=iv_v,
+            gemma4_verify=g4_v,
+        )
+        items = [
+            ("s1", "clean", "A", _mk_img()),
+            ("s2", "flag10 flagiv", "A", _mk_img()),
+            ("s3", "flagiv flagg4", "A", _mk_img()),
+            ("s4", "flagiv", "A", _mk_img()),
+        ]
+        out = jury.verify_batch(items, mgr)
+        self.assertEqual(load_log, ["v10", "internvl", "gemma4"])
+        self.assertEqual(g4_seen, ["flagiv flagg4", "flagiv"])
+        self.assertEqual(out["s1"][0]["jury"]["route"], "agree_clean")
+        self.assertEqual(out["s2"][0]["jury"]["route"], "agree_flag")
+        self.assertEqual(out["s3"][0]["jury"]["route"], "tie_break_flag")
+        self.assertEqual(out["s4"][0]["jury"]["route"], "tie_break_clean")
+
+    def test_blur_guard_does_not_suppress_concrete_count_with_word_unclear(self):
+        cand = dict(kind="count", span="four people", sentence="There are four people.", subject="people")
+        dec, tag = atom._post_guard(
+            cand,
+            "There are 2 visible people in front; details beyond the fence are UNCLEAR.",
+            "Only 2 people visible; background UNCLEAR",
+            "confirmed_false",
+            has_box=True,
+        )
+        self.assertEqual(dec, "confirmed_false")
+        self.assertEqual(tag, "")
+
+    def test_release_cuda_model_clears_cached_property_submodels(self):
+        class DummySub:
+            def __init__(self):
+                self.model = object()
+                self.dino = object()
+                self.processor = object()
+
+        class DummyV10Models:
+            def __init__(self):
+                self.model = object()
+                self.reader = DummySub()
+                self.regions = DummySub()
+
+        obj = DummyV10Models()
+        reader_ref, regions_ref = obj.reader, obj.regions
+        jury.release_cuda_model(obj)
+        self.assertIsNone(obj.model)
+        self.assertNotIn("reader", obj.__dict__)
+        self.assertNotIn("regions", obj.__dict__)
+        self.assertIsNone(reader_ref.model)
+        self.assertIsNone(regions_ref.dino)
+
+    def test_worker_detect_mmhal_batch_integration(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from worker import detect_mmhal as dm
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img1 = root / "hf-0001.png"
+            img2 = root / "hf-0002.png"
+            _mk_img().save(img1)
+            _mk_img().save(img2)
+            sha1 = hashlib.sha256(img1.read_bytes()).hexdigest()
+            sha2 = hashlib.sha256(img2.read_bytes()).hexdigest()
+            bundle = {
+                "schema_version": "0.1",
+                "run_id": "run-test",
+                "source": "worker",
+                "created_at": "2026-12-27T00:00:00Z",
+                "model": {"id": "test", "revision": "rev"},
+                "dataset": {"id": "mmhal", "revision": "rev", "split": "test"},
+                "samples": [
+                    {
+                        "sample_id": "hf-0001",
+                        "question": "How many?",
+                        "response": "Three.",
+                        "reference": None,
+                        "status": "completed",
+                        "image_ref": "hub-images/hf-0001.png",
+                        "metadata": {"hub_protocol": "inference", "image_sha256": sha1},
+                        "findings": [],
+                    },
+                    {
+                        "sample_id": "hf-0002",
+                        "question": "What color?",
+                        "response": "Blue.",
+                        "reference": None,
+                        "status": "completed",
+                        "image_ref": "hub-images/hf-0002.png",
+                        "metadata": {"hub_protocol": "inference", "image_sha256": sha2},
+                        "findings": [],
+                    },
+                ],
+            }
+            fake_mgr = jury.Models(
+                v10_factory=lambda: "m10",
+                internvl_factory=lambda: "miv",
+                gemma4_factory=lambda: "mg4",
+                v10_verify=lambda q, a, img, m: _contrad("mmhal-visual-v10", "[count] Three.", "Only 2", [[1, 2, 30, 40]]) if "many" in q else _clean("mmhal-visual-v10"),
+                internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[count] Three.", "Only 2") if "many" in q else _clean("mmhal-atom-v17"),
+                gemma4_verify=lambda q, a, img, m: self.fail("Should short-circuit"),
+            )
+            with patch.object(dm, "Models", return_value=fake_mgr):
+                res = dm.detect_mmhal(bundle, {}, ["hf-0001", "hf-0002"], None, None, hub_images=root)
+            self.assertEqual(res["detector_id"], jury.METHOD)
+            self.assertEqual(len(res["rows"]), 2)
+            by_id = {r["sample_id"]: r for r in res["rows"]}
+            self.assertIsNone(by_id["hf-0001"]["error"])
+            self.assertEqual(by_id["hf-0001"]["audit"]["jury"]["route"], "agree_flag")
+            self.assertTrue(any(f["verdict"] == "contradicted" for f in by_id["hf-0001"]["findings"]))
+            self.assertEqual(by_id["hf-0002"]["audit"]["jury"]["route"], "agree_clean")
+            self.assertFalse(any(f["verdict"] == "contradicted" for f in by_id["hf-0002"]["findings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

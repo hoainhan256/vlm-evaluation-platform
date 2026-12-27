@@ -1,5 +1,8 @@
 # Install a CUDA-enabled PyTorch for your machine before installing these packages.
 transformers==5.23.0
 accelerate==1.16.0
+bitsandbytes==0.51.0; platform_system == "Windows" or platform_system == "Linux"
 Pillow==13.0.0
 num2words==0.5.14
+sentencepiece==0.2.1
+protobuf==5.29.5
