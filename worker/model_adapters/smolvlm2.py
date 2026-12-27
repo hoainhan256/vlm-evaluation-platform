@@ -1,5 +1,3 @@
-"""Local SmolVLM2 inference with the pinned checkpoint used in the baseline."""
-
 import gc
 import re
 from dataclasses import dataclass
@@ -12,6 +10,7 @@ from .base import (
     ModelAdapterError,
     ModelIdentity,
     ModelInputError,
+    move_inputs_to,
 )
 
 MODEL_ID = "HuggingFaceTB/SmolVLM2-2.2B-Instruct"
@@ -39,8 +38,6 @@ class SmolVLM2Config:
 
 
 class SmolVLM2Adapter:
-    """Load once per group of requests and release the model with close()."""
-
     def __init__(self, config: SmolVLM2Config) -> None:
         self.config = config
         self._model = None
@@ -99,30 +96,40 @@ class SmolVLM2Adapter:
         self._image = Image
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
-        if request.image_path is None:
+        if request.image_path is None and not request.allow_text_only:
             raise ModelInputError("This SmolVLM2 adapter requires one local image")
-        if not request.image_path.is_file():
+        if request.image_path is not None and not request.image_path.is_file():
             raise ModelInputError("Input image file does not exist")
         self.load()
         torch = self._torch
         model = self._model
         processor = self._processor
-        try:
-            with self._image.open(request.image_path) as source:
-                image = source.convert("RGB")
-        except (OSError, ValueError, self._image.DecompressionBombError) as exc:
-            raise ModelInputError("Could not decode the input image") from exc
+        image = None
+        if request.image_path is not None:
+            try:
+                with self._image.open(request.image_path) as source:
+                    image = source.convert("RGB")
+            except (OSError, ValueError, self._image.DecompressionBombError) as exc:
+                raise ModelInputError("Could not decode the input image") from exc
 
-        messages = [{"role": "user", "content": [
-            {"type": "image"},
-            {"type": "text", "text": request.question},
-        ]}]
+        content = []
+        if image is not None:
+            content.append({"type": "image"})
+        content.append({"type": "text", "text": request.question})
+        messages = [{"role": "user", "content": content}]
         started = perf_counter()
         try:
             prompt = processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-            with image:
-                inputs = processor(text=prompt, images=[image], return_tensors="pt")
-            inputs = inputs.to(model.device, dtype=self._dtype)
+            if image is None:
+                try:
+                    inputs = processor(text=prompt, return_tensors="pt")
+                except (TypeError, ValueError):
+                    tokenizer = getattr(processor, "tokenizer", None) or processor
+                    inputs = tokenizer(prompt, return_tensors="pt")
+            else:
+                with image:
+                    inputs = processor(text=prompt, images=[image], return_tensors="pt")
+            inputs = move_inputs_to(inputs, model.device, self._dtype)
             generation = self._generation_config(
                 do_sample=False,
                 num_beams=1,
@@ -132,11 +139,28 @@ class SmolVLM2Adapter:
                 pad_token_id=model.generation_config.pad_token_id,
                 use_cache=True,
             )
+            generate_kwargs: dict[str, bool] = {}
+            if request.output_scores:
+                generate_kwargs["return_dict_in_generate"] = True
+                generate_kwargs["output_scores"] = True
             with torch.inference_mode():
-                sequence = model.generate(**inputs, generation_config=generation)
-            # Decode the continuation only, so the original question is not part of the answer.
+                outputs = model.generate(
+                    **inputs,
+                    generation_config=generation,
+                    **generate_kwargs,
+                )
+            sequence = outputs.sequences if hasattr(outputs, "sequences") else outputs
             tokens = sequence[0, inputs["input_ids"].shape[-1]:].tolist()
             answer = processor.decode(tokens, skip_special_tokens=True)
+            probs = None
+            if request.output_scores:
+                tokenizer = getattr(processor, "tokenizer", None) or processor
+                from worker.hallusion.probs import extract_yes_no_probs
+
+                scores = getattr(outputs, "scores", None)
+                if not scores:
+                    raise ModelAdapterError("SmolVLM2 generation returned no scores")
+                probs = extract_yes_no_probs(scores[0], tokenizer)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ModelAdapterError(f"SmolVLM2 generation failed for {request.sample_id}: {exc}") from exc
         if not answer.strip():
@@ -154,6 +178,7 @@ class SmolVLM2Adapter:
             generated_tokens=len(tokens),
             finish_reason=reason,
             prompt=prompt,
+            yes_no_probs=probs,
         )
 
     def close(self) -> None:

@@ -1,5 +1,3 @@
-"""Local runtimes for the Qwen3 and Phi-4 MMHal notebook protocols."""
-
 from dataclasses import dataclass
 import gc
 import json
@@ -8,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from .base import GenerationRequest, GenerationResult, ModelAdapterError, ModelIdentity, ModelInputError
+from .base import GenerationRequest, GenerationResult, ModelAdapterError, ModelIdentity, ModelInputError, move_inputs_to
 
 
 @dataclass(frozen=True)
@@ -53,9 +51,23 @@ MMHAL_MODELS = {
 
 
 class MMHalModelAdapter:
-    def __init__(self, profile: MMHalModel) -> None:
+    def __init__(
+        self,
+        profile: MMHalModel,
+        *,
+        device: str | None = None,
+        cache_dir: Path | str | None = None,
+        local_files_only: bool | None = None,
+        allow_float16_fallback: bool = False,
+    ) -> None:
         self.profile = profile
-        self.device = os.environ.get("VLM_DEVICE", "cuda:0")
+        self.device = device or os.environ.get("VLM_DEVICE", "cuda:0")
+        self.allow_float16_fallback = bool(allow_float16_fallback)
+        self.cache_dir = Path(cache_dir).expanduser() if cache_dir is not None else os.environ.get("VLM_HF_CACHE_DIR")
+        if local_files_only is None:
+            self.local_files_only = os.environ.get("VLM_ALLOW_DOWNLOAD", "").lower() not in {"1", "true", "yes"}
+        else:
+            self.local_files_only = bool(local_files_only)
         self._model = None
         self._processor = None
         self._torch = None
@@ -83,14 +95,13 @@ class MMHalModelAdapter:
             with torch.cuda.device(device):
                 gib = 1024 ** 3
                 available, _ = torch.cuda.mem_get_info(device)
-                # Reserve space for image activations and generation on the display GPU.
                 gpu_budget = min(8 * gib, available - 2 * gib)
                 if gpu_budget < gib:
                     raise ModelAdapterError("Less than 3 GiB of GPU memory is free for this model")
                 shared = {
                     "revision": self.profile.revision,
-                    "cache_dir": os.environ.get("VLM_HF_CACHE_DIR"),
-                    "local_files_only": os.environ.get("VLM_ALLOW_DOWNLOAD", "").lower() not in {"1", "true", "yes"},
+                    "cache_dir": self.cache_dir,
+                    "local_files_only": self.local_files_only,
                     "trust_remote_code": phi,
                 }
                 self._processor = AutoProcessor.from_pretrained(self.profile.repo, **shared)
@@ -107,40 +118,79 @@ class MMHalModelAdapter:
                         low_cpu_mem_usage=True, **shared, **load_options,
                     ).eval()
                 else:
-                    if not torch.cuda.is_bf16_supported(including_emulation=False):
+                    if torch.cuda.is_bf16_supported(including_emulation=False):
+                        model_dtype = torch.bfloat16
+                    elif self.allow_float16_fallback:
+                        model_dtype = torch.float16
+                    else:
                         raise ModelAdapterError("Qwen3 MMHal requires native BF16")
                     self._model = Qwen3VLForConditionalGeneration.from_pretrained(
-                        self.profile.repo, dtype=torch.bfloat16, **shared, **load_options,
+                        self.profile.repo, dtype=model_dtype, **shared, **load_options,
                     ).eval()
         except (ImportError, OSError, ValueError, RuntimeError) as exc:
             self.close()
             raise ModelAdapterError(f"Could not load {self.profile.repo}: {exc}") from exc
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
-        if request.image_path is None:
+        if request.image_path is None and not request.allow_text_only:
             raise ModelInputError("MMHal inference requires a local image")
+        if request.image_path is not None and not request.image_path.is_file():
+            raise ModelInputError("Input image file does not exist")
         self.load()
         from PIL import Image
 
         start = perf_counter()
         try:
-            with Image.open(request.image_path) as source:
-                original = source.convert("RGB")
-            with original:
-                if self.profile.python_env:
-                    prompt = f"<|user|><|image_1|>{request.question}<|end|><|assistant|>"
-                    original.thumbnail((720, 720), Image.Resampling.LANCZOS)
-                    self._torch.cuda.empty_cache()
-                    inputs = self._processor(text=prompt, images=original, return_tensors="pt")
-                    inputs = {key: tensor.to(self._model.device) for key, tensor in inputs.items() if tensor is not None}
+            original = None
+            if request.image_path is not None:
+                with Image.open(request.image_path) as source:
+                    original = source.convert("RGB")
+            if self.profile.python_env:
+                if original is None:
+                    prompt = f"<|user|>{request.question}<|end|><|assistant|>"
+                    inputs = self._processor(text=prompt, return_tensors="pt")
                 else:
+                    with original:
+                        prompt = f"<|user|><|image_1|>{request.question}<|end|><|assistant|>"
+                        original.thumbnail((720, 720), Image.Resampling.LANCZOS)
+                        self._torch.cuda.empty_cache()
+                        inputs = self._processor(text=prompt, images=original, return_tensors="pt")
+                inputs = move_inputs_to(inputs, self._model.device)
+            elif original is None:
+                messages = [{"role": "user", "content": [{"type": "text", "text": request.question}]}]
+                prompt = self._processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                try:
+                    raw = self._processor(text=[prompt], padding=True, return_tensors="pt")
+                except (TypeError, ValueError):
+                    tokenizer = getattr(self._processor, "tokenizer", None) or self._processor
+                    try:
+                        raw = tokenizer([prompt], padding=True, return_tensors="pt")
+                    except (TypeError, ValueError):
+                        raw = tokenizer(prompt, return_tensors="pt")
+                inputs = move_inputs_to(raw, self.device)
+            else:
+                with original:
                     prompt, inputs = self._qwen_inputs(original, request.question, Image.Resampling.LANCZOS)
+            generate_kwargs = {"max_new_tokens": request.max_new_tokens, "do_sample": False}
+            if request.output_scores:
+                generate_kwargs["return_dict_in_generate"] = True
+                generate_kwargs["output_scores"] = True
             with self._torch.no_grad():
-                sequence = self._model.generate(**inputs, max_new_tokens=request.max_new_tokens, do_sample=False)
+                outputs = self._model.generate(**inputs, **generate_kwargs)
+            sequence = outputs.sequences if hasattr(outputs, "sequences") else outputs
             tokens = sequence[:, inputs["input_ids"].shape[1]:]
             text = self._processor.batch_decode(
                 tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False,
             )[0].strip()
+            probs = None
+            if request.output_scores:
+                tokenizer = getattr(self._processor, "tokenizer", None) or self._processor
+                from worker.hallusion.probs import extract_yes_no_probs
+
+                scores = getattr(outputs, "scores", None)
+                if not scores:
+                    raise ModelAdapterError(f"{self.profile.repo} returned no scores on {request.sample_id}")
+                probs = extract_yes_no_probs(scores[0], tokenizer)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ModelAdapterError(f"{self.profile.repo} failed on {request.sample_id}: {exc}") from exc
         if not text:
@@ -154,7 +204,15 @@ class MMHalModelAdapter:
         if self.profile.python_env:
             del inputs, sequence, tokens
             self._torch.cuda.empty_cache()
-        return GenerationResult(request.sample_id, text, (perf_counter() - start) * 1000, length, reason, prompt)
+        return GenerationResult(
+            request.sample_id,
+            text,
+            (perf_counter() - start) * 1000,
+            length,
+            reason,
+            prompt,
+            probs,
+        )
 
     def _qwen_inputs(self, image, question: str, resampling):
         longest = max(image.size)
@@ -168,8 +226,8 @@ class MMHalModelAdapter:
                 {"type": "image", "image": resized}, {"type": "text", "text": question},
             ]}]
             prompt = self._processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            inputs = self._processor(text=[prompt], images=[resized], padding=True, return_tensors="pt").to(self.device)
-            return prompt, inputs
+            raw = self._processor(text=[prompt], images=[resized], padding=True, return_tensors="pt")
+            return prompt, move_inputs_to(raw, self.device)
         finally:
             if resized is not image:
                 resized.close()

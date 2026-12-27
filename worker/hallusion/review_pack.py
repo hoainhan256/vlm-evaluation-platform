@@ -1,0 +1,792 @@
+"""Manual review pack export, reviewer agreement, and gold scoring for HallusionBench."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+import argparse
+import csv
+import hashlib
+import io
+from pathlib import Path
+from typing import Any
+
+from .schemas import (
+    HallusionSchemaError,
+    atomic_write_json,
+    atomic_write_text,
+    guard_distinct_paths,
+    read_jsonl,
+    validate_contract_a_record,
+    validate_contract_e_record,
+    write_jsonl,
+)
+from .splits import canonical_group_id
+
+REVIEW_COLUMNS = (
+    "annotation_id",
+    "sample_id",
+    "run_id",
+    "dataset_id",
+    "model_id",
+    "image_ref",
+    "question",
+    "response",
+    "label",
+    "reason",
+    "evidence",
+    "annotator_id",
+    "annotation_status",
+    "review_status",
+)
+VALID_REVIEW_LABELS = frozenset({"correct", "false_premise", "unclear"})
+VERDICT_TO_LABEL = {
+    "supported": "correct",
+    "contradicted": "false_premise",
+    "uncertain": "unclear",
+}
+REVIEW_SUBCATEGORIES = ("ocr", "table")
+SELECTION_REPORT_NAME = "manual_review_selection.json"
+AGREEMENT_REPORT_NAME = "reviewer_agreement.json"
+DISAGREEMENTS_NAME = "disagreements.csv"
+SCORE_REPORT_NAME = "review_score.json"
+EXAMPLES_JSON_NAME = "review_examples.json"
+EXAMPLES_MD_NAME = "review_examples.md"
+
+
+def _review_file_names(target: int) -> tuple[str, str, str]:
+    """Return the review export filenames so they always match the requested target."""
+    return (
+        f"manual_review_{target}.csv",
+        f"manual_review_{target}.jsonl",
+        SELECTION_REPORT_NAME,
+    )
+
+
+def _stable_key(seed: int, value: str) -> str:
+    return hashlib.sha256(f"{seed}:{value}".encode("utf-8")).hexdigest()
+
+
+def _is_flagged(prediction: Mapping[str, Any]) -> bool:
+    """Flag only rows where a detector reported a conflict, never confirming evidence."""
+    signals = prediction.get("signals", {})
+    if signals.get("d1_invariant_flag") == 1:
+        return True
+    if signals.get("ocr_conflict_signal") == 1:
+        return True
+    return any(
+        str(finding.get("detector_id", "")).startswith(("hb-d1", "hb-ocr"))
+        and str(finding.get("verdict", "")) == "contradicted"
+        for finding in prediction.get("findings", [])
+    )
+
+
+def _group_summary(group_id: str, rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    risk_counts = Counter(row["prediction"]["risk_band"] for row in rows)
+    visual_counts = Counter(str(row["record"]["visual_input"]) for row in rows)
+    flagged_rows = sum(1 for row in rows if _is_flagged(row["prediction"]))
+    subcategories = {row["record"]["subcategory"] for row in rows}
+    if len(subcategories) != 1:
+        raise ValueError(f"Review group {group_id} spans multiple subcategories: {subcategories}")
+    return {
+        "group_id": group_id,
+        "subcategory": next(iter(subcategories)),
+        "rows": list(rows),
+        "size": len(rows),
+        "risk_counts": dict(risk_counts),
+        "visual_counts": dict(visual_counts),
+        "flagged_rows": flagged_rows,
+    }
+
+
+def _selection_score(
+    group: Mapping[str, Any],
+    *,
+    current_risk: Counter[str],
+    current_visual: Counter[str],
+    current_flagged: int,
+    current_size: int,
+    quota: int,
+    seed: int,
+) -> tuple[float, str]:
+    risk_target = quota / 3.0
+    visual_target = quota / 2.0
+    flagged_target = quota / 3.0
+    score = 0.0
+    for band, count in group["risk_counts"].items():
+        deficit = max(0.0, risk_target - current_risk[band])
+        score += 3.0 * deficit * count / max(risk_target, 1.0)
+    for visual_input, count in group["visual_counts"].items():
+        deficit = max(0.0, visual_target - current_visual[visual_input])
+        score += 2.0 * deficit * count / max(visual_target, 1.0)
+    flagged_deficit = max(0.0, flagged_target - current_flagged)
+    score += flagged_deficit * group["flagged_rows"] / max(flagged_target, 1.0)
+    score -= 5.0 * max(0, current_size + group["size"] - quota)
+    return score, _stable_key(seed, group["group_id"])
+
+
+def _select_groups(
+    groups: Sequence[dict[str, Any]],
+    *,
+    target: int,
+    minimum: int,
+    maximum: int,
+    seed: int,
+) -> list[dict[str, Any]]:
+    remaining = {group["group_id"]: group for group in groups}
+    selected: dict[str, dict[str, Any]] = {}
+    quota_per_subcategory = target // len(REVIEW_SUBCATEGORIES)
+
+    def total() -> int:
+        return sum(group["size"] for group in selected.values())
+
+    def subcategory_counts() -> Counter[str]:
+        return Counter(item["subcategory"] for item in selected.values())
+
+    def over_quota_subcategory() -> str | None:
+        counts = subcategory_counts()
+        over = [
+            name for name in REVIEW_SUBCATEGORIES if counts.get(name, 0) > quota_per_subcategory
+        ]
+        if not over:
+            return None
+        return max(over, key=lambda name: (counts[name], name))
+
+    for subcategory_index, subcategory in enumerate(REVIEW_SUBCATEGORIES):
+        quota = quota_per_subcategory
+        if subcategory_index < target % len(REVIEW_SUBCATEGORIES):
+            quota += 1
+        current_risk: Counter[str] = Counter()
+        current_visual: Counter[str] = Counter()
+        current_flagged = 0
+        current_size = 0
+        while current_size < quota:
+            selected_total = total()
+            candidates = [
+                group
+                for group in remaining.values()
+                if group["subcategory"] == subcategory
+                # The cap applies to the combined selection, not one subcategory.
+                and selected_total + group["size"] <= maximum
+            ]
+            if not candidates:
+                break
+            group = max(
+                candidates,
+                key=lambda item: _selection_score(
+                    item,
+                    current_risk=current_risk,
+                    current_visual=current_visual,
+                    current_flagged=current_flagged,
+                    current_size=current_size,
+                    quota=quota,
+                    seed=seed,
+                ),
+            )
+            selected[group["group_id"]] = group
+            remaining.pop(group["group_id"])
+            current_risk.update(group["risk_counts"])
+            current_visual.update(group["visual_counts"])
+            current_flagged += group["flagged_rows"]
+            current_size += group["size"]
+
+    while total() > maximum:
+        over = over_quota_subcategory()
+        removable = sorted(
+            selected.values(),
+            key=lambda group: (
+                0 if over is not None and group["subcategory"] == over else 1,
+                -group["size"],
+                _stable_key(seed, group["group_id"]),
+            ),
+        )
+        selected.pop(removable[0]["group_id"])
+
+    while total() > target:
+        current_total = total()
+        over = over_quota_subcategory()
+        candidates = [
+            group
+            for group in selected.values()
+            if current_total - group["size"] >= minimum
+            and abs(current_total - group["size"] - target) < abs(current_total - target)
+        ]
+        if not candidates:
+            break
+        group = min(
+            candidates,
+            key=lambda item: (
+                0 if over is not None and item["subcategory"] == over else 1,
+                abs(current_total - item["size"] - target),
+                _stable_key(seed, item["group_id"]),
+            ),
+        )
+        selected.pop(group["group_id"])
+
+    while total() < minimum:
+        current_total = total()
+        candidates = [
+            group
+            for group in remaining.values()
+            if current_total + group["size"] <= maximum
+        ]
+        if not candidates:
+            break
+        group = max(
+            candidates,
+            key=lambda item: (
+                -abs(current_total + item["size"] - target),
+                _stable_key(seed, item["group_id"]),
+            ),
+        )
+        selected[group["group_id"]] = group
+        remaining.pop(group["group_id"])
+
+    while total() < target:
+        current_total = total()
+        candidates = [
+            group
+            for group in remaining.values()
+            if current_total + group["size"] <= maximum
+            and abs(current_total + group["size"] - target) < abs(current_total - target)
+        ]
+        if not candidates:
+            break
+        group = min(
+            candidates,
+            key=lambda item: (
+                abs(current_total + item["size"] - target),
+                _stable_key(seed, item["group_id"]),
+            ),
+        )
+        selected[group["group_id"]] = group
+        remaining.pop(group["group_id"])
+
+    return sorted(selected.values(), key=lambda group: group["group_id"])
+
+
+def _review_row(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "annotation_id": f"ann::{record['run_id']}::{record['sample_id']}",
+        "sample_id": record["sample_id"],
+        "run_id": record["run_id"],
+        "dataset_id": "hallusionbench",
+        "model_id": record["model_id"],
+        "image_ref": record["image_ref"] or "",
+        "question": record["question"],
+        "response": record["raw_response"] or "",
+        "label": "",
+        "reason": "",
+        "evidence": "",
+        "annotator_id": "",
+        "annotation_status": "UNLABELED",
+        "review_status": "PENDING",
+    }
+
+
+def _write_csv(path: Path, fieldnames: Sequence[str], rows: Sequence[Mapping[str, Any]]) -> Path:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=list(fieldnames), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return atomic_write_text(path, "\ufeff" + buffer.getvalue())
+
+
+def build_review_pack(
+    records_a: Sequence[Mapping[str, Any]],
+    predictions: Sequence[Mapping[str, Any]],
+    output_dir: Path,
+    *,
+    target: int = 70,
+    minimum: int = 50,
+    maximum: int = 80,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Export a blinded Test-only review pack selected by whole canonical group IDs."""
+    if not 0 < minimum <= target <= maximum:
+        raise ValueError("Review bounds must satisfy 0 < minimum <= target <= maximum")
+    output_dir = Path(output_dir)
+    prediction_by_sample: dict[str, dict[str, Any]] = {}
+    for prediction in predictions:
+        validated = validate_contract_e_record(prediction)
+        if validated["sample_id"] in prediction_by_sample:
+            raise ValueError(f"Duplicate prediction sample_id: {validated['sample_id']}")
+        prediction_by_sample[validated["sample_id"]] = validated
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    skipped: Counter[str] = Counter()
+    seen: set[str] = set()
+    for record in records_a:
+        validated = validate_contract_a_record(record)
+        sample_id = validated["sample_id"]
+        if sample_id in seen:
+            raise ValueError(f"Duplicate Contract A sample_id in review pack: {sample_id}")
+        seen.add(sample_id)
+        prediction = prediction_by_sample.get(sample_id)
+        if prediction is None:
+            skipped["missing_prediction"] += 1
+            continue
+        prediction_run_id = str(prediction.get("run_id") or "")
+        if prediction_run_id != validated["run_id"]:
+            raise ValueError(
+                f"Prediction run_id {prediction_run_id!r} does not match Contract A "
+                f"run_id {validated['run_id']!r} for sample_id {sample_id}"
+            )
+        if prediction["split"] != "test":
+            skipped["not_test"] += 1
+            continue
+        if validated["subcategory"] not in REVIEW_SUBCATEGORIES:
+            skipped["subcategory_out_of_scope"] += 1
+            continue
+        if validated["visual_input"] not in {1, 2}:
+            skipped["visual_input_out_of_scope"] += 1
+            continue
+        if prediction["risk_band"] == "excluded":
+            skipped["excluded_prediction"] += 1
+            continue
+        grouped[canonical_group_id(validated)].append(
+            {"record": validated, "prediction": prediction}
+        )
+
+    groups = [_group_summary(group_id, rows) for group_id, rows in sorted(grouped.items())]
+    selected_groups = _select_groups(
+        groups,
+        target=target,
+        minimum=minimum,
+        maximum=maximum,
+        seed=seed,
+    )
+    selected_rows = [
+        row
+        for group in selected_groups
+        for row in sorted(group["rows"], key=lambda item: item["record"]["sample_id"])
+    ]
+    selected_rows.sort(
+        key=lambda row: (canonical_group_id(row["record"]), row["record"]["sample_id"])
+    )
+    reviewer_rows = [_review_row(row["record"]) for row in selected_rows]
+
+    by_subcategory = Counter(row["record"]["subcategory"] for row in selected_rows)
+    by_visual = Counter(str(row["record"]["visual_input"]) for row in selected_rows)
+    by_risk = Counter(row["prediction"]["risk_band"] for row in selected_rows)
+    flagged = sum(1 for row in selected_rows if _is_flagged(row["prediction"]))
+    quota = target // len(REVIEW_SUBCATEGORIES)
+    report = {
+        "schema_version": "1.0",
+        "seed": seed,
+        "bounds": {"target": target, "minimum": minimum, "maximum": maximum},
+        "counts": {
+            "total": len(selected_rows),
+            "groups": len(selected_groups),
+            "by_subcategory": {name: by_subcategory.get(name, 0) for name in REVIEW_SUBCATEGORIES},
+            "by_visual_input": dict(sorted(by_visual.items())),
+            "by_risk_band": dict(sorted(by_risk.items())),
+            "flagged_rows": flagged,
+        },
+        "deviations": {
+            "exact_target": len(selected_rows) == target,
+            "below_minimum": len(selected_rows) < minimum,
+            "above_maximum": len(selected_rows) > maximum,
+            "subcategory_quota": {
+                name: by_subcategory.get(name, 0) - quota for name in REVIEW_SUBCATEGORIES
+            },
+        },
+        "skipped": dict(sorted(skipped.items())),
+        "selected_group_ids": [group["group_id"] for group in selected_groups],
+        "selected_sample_ids": [row["record"]["sample_id"] for row in selected_rows],
+        "selection_strata": [
+            {
+                "group_id": group["group_id"],
+                "subcategory": group["subcategory"],
+                "size": group["size"],
+                "risk_counts": group["risk_counts"],
+                "visual_counts": group["visual_counts"],
+                "flagged_rows": group["flagged_rows"],
+            }
+            for group in selected_groups
+        ],
+    }
+
+    csv_name, jsonl_name, report_name = _review_file_names(target)
+    csv_path = _write_csv(output_dir / csv_name, REVIEW_COLUMNS, reviewer_rows)
+    jsonl_rows = [
+        {
+            "record_uid": f"{row['run_id']}::{row['sample_id']}",
+            **row,
+        }
+        for row in reviewer_rows
+    ]
+    jsonl_path = write_jsonl(output_dir / jsonl_name, jsonl_rows)
+    report_path = atomic_write_json(output_dir / report_name, report)
+    return {
+        "csv": csv_path,
+        "jsonl": jsonl_path,
+        "selection_report": report_path,
+        "selected_sample_ids": report["selected_sample_ids"],
+        "report": report,
+    }
+
+
+def _read_review_csv(path: Path) -> dict[str, dict[str, str]]:
+    required = {"sample_id", "label", "reason", "evidence", "annotator_id"}
+    rows: dict[str, dict[str, str]] = {}
+    with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None or not required <= set(reader.fieldnames):
+            raise ValueError(f"Review CSV {path} is missing required columns: {sorted(required)}")
+        for row in reader:
+            sample_id = (row.get("sample_id") or "").strip()
+            if not sample_id:
+                raise ValueError(f"Review CSV {path} contains a blank sample_id")
+            if sample_id in rows:
+                raise ValueError(f"Review CSV {path} contains duplicate sample_id {sample_id}")
+            label = (row.get("label") or "").strip().lower()
+            if label and label not in VALID_REVIEW_LABELS:
+                raise ValueError(f"Review CSV {path} has invalid label {label!r} for {sample_id}")
+            # Store trimmed values so spreadsheet padding cannot change the outcome.
+            cleaned = {key: (value or "").strip() for key, value in row.items()}
+            cleaned["label"] = label
+            rows[sample_id] = cleaned
+    return rows
+
+
+def _cohen_kappa(labels_a: Sequence[str], labels_b: Sequence[str]) -> tuple[float | None, str | None]:
+    if not labels_a:
+        return None, "no_shared_labels"
+    total = len(labels_a)
+    observed = sum(left == right for left, right in zip(labels_a, labels_b)) / total
+    categories = sorted(set(labels_a) | set(labels_b))
+    expected = sum(
+        (labels_a.count(category) / total) * (labels_b.count(category) / total)
+        for category in categories
+    )
+    if expected == 1.0:
+        return None, "no_expected_disagreement"
+    return (observed - expected) / (1.0 - expected), None
+
+
+def compare_reviewers(
+    review_a: Path,
+    review_b: Path,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Compare two independent reviews without overwriting either reviewer file."""
+    rows_a = _read_review_csv(review_a)
+    rows_b = _read_review_csv(review_b)
+    shared_ids = sorted(
+        sample_id
+        for sample_id in set(rows_a) & set(rows_b)
+        if rows_a[sample_id]["label"] and rows_b[sample_id]["label"]
+    )
+    disagreements = [
+        {
+            "sample_id": sample_id,
+            "reviewer_a_label": rows_a[sample_id]["label"],
+            "reviewer_b_label": rows_b[sample_id]["label"],
+            "reviewer_a_reason": rows_a[sample_id]["reason"],
+            "reviewer_b_reason": rows_b[sample_id]["reason"],
+            "reviewer_a_evidence": rows_a[sample_id]["evidence"],
+            "reviewer_b_evidence": rows_b[sample_id]["evidence"],
+        }
+        for sample_id in shared_ids
+        if rows_a[sample_id]["label"] != rows_b[sample_id]["label"]
+    ]
+    kappa, reason = _cohen_kappa(
+        [rows_a[sample_id]["label"] for sample_id in shared_ids],
+        [rows_b[sample_id]["label"] for sample_id in shared_ids],
+    )
+    report = {
+        "schema_version": "1.0",
+        "reviewer_a": str(review_a),
+        "reviewer_b": str(review_b),
+        "samples_a": len(rows_a),
+        "samples_b": len(rows_b),
+        "shared_samples": len(shared_ids),
+        "only_in_a": sorted(set(rows_a) - set(rows_b)),
+        "only_in_b": sorted(set(rows_b) - set(rows_a)),
+        "missing_labels": {
+            "reviewer_a": sum(1 for row in rows_a.values() if not row["label"]),
+            "reviewer_b": sum(1 for row in rows_b.values() if not row["label"]),
+        },
+        "disagreement_count": len(disagreements),
+        "cohen_kappa": kappa,
+        "cohen_kappa_reason": reason,
+    }
+    output_dir = Path(output_dir)
+    report_path = atomic_write_json(output_dir / AGREEMENT_REPORT_NAME, report)
+    disagreements_path = _write_csv(
+        output_dir / DISAGREEMENTS_NAME,
+        (
+            "sample_id",
+            "reviewer_a_label",
+            "reviewer_b_label",
+            "reviewer_a_reason",
+            "reviewer_b_reason",
+            "reviewer_a_evidence",
+            "reviewer_b_evidence",
+        ),
+        disagreements,
+    )
+    return {"report": report, "report_path": report_path, "disagreements": disagreements_path}
+
+
+_OUTCOME_TABLE = {
+    "false_premise": {
+        "false_premise": "true_positive",
+        "correct": "false_negative",
+        "unclear": "uncertain_on_false_premise",
+    },
+    "correct": {
+        "false_premise": "false_positive",
+        "correct": "true_negative",
+        "unclear": "uncertain_on_correct",
+    },
+    "unclear": {
+        "false_premise": "false_positive_on_unclear",
+        "correct": "correct_on_unclear",
+        "unclear": "unclear_matched",
+    },
+}
+
+
+def _outcome(gold_label: str, detector_label: str) -> str:
+    row = _OUTCOME_TABLE.get(gold_label)
+    if row is None:
+        raise ValueError(f"Unsupported gold label: {gold_label!r}")
+    outcome = row.get(detector_label)
+    if outcome is None:
+        raise ValueError(f"Unsupported detector label: {detector_label!r}")
+    return outcome
+
+
+def _metrics(outcomes: Counter[str]) -> dict[str, float | None]:
+    tp = outcomes["true_positive"]
+    fp = outcomes["false_positive"]
+    false_premise_total = (
+        tp
+        + outcomes["false_negative"]
+        + outcomes["uncertain_on_false_premise"]
+    )
+    precision = tp / (tp + fp) if tp + fp else None
+    recall = tp / false_premise_total if false_premise_total else None
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if precision is not None and recall is not None and precision + recall
+        else None
+    )
+    return {"precision": precision, "recall": recall, "f1": f1}
+
+
+def score_against_gold(
+    final_review: Path,
+    predictions: Sequence[Mapping[str, Any]],
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Score frozen Test predictions against adjudicated review labels; never refits a model."""
+    review_rows = _read_review_csv(final_review)
+    prediction_by_sample: dict[str, dict[str, Any]] = {}
+    for prediction in predictions:
+        validated = validate_contract_e_record(prediction)
+        if validated["split"] != "test":
+            continue
+        if validated["sample_id"] in prediction_by_sample:
+            raise ValueError(f"Duplicate prediction sample_id: {validated['sample_id']}")
+        prediction_by_sample[validated["sample_id"]] = validated
+
+    outcomes: Counter[str] = Counter()
+    counts: Counter[str] = Counter()
+    examples_by_outcome: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sample_id in sorted(review_rows):
+        review = review_rows[sample_id]
+        if not review["label"]:
+            counts["missing_gold_label"] += 1
+            continue
+        prediction = prediction_by_sample.get(sample_id)
+        if prediction is None:
+            counts["missing_prediction"] += 1
+            continue
+        review_run_id = review.get("run_id", "")
+        prediction_run_id = str(prediction.get("run_id") or "")
+        if review_run_id and prediction_run_id and review_run_id != prediction_run_id:
+            counts["missing_prediction"] += 1
+            continue
+        findings = list(prediction["findings"])
+        finding = next(
+            (
+                item
+                for item in findings
+                if str(item.get("detector_id", "")).startswith("hb-prob")
+            ),
+            findings[0] if findings else None,
+        )
+        if prediction["is_technical_error"]:
+            outcome = "technical_error"
+            counts["technical_error"] += 1
+        elif prediction["is_format_violation"]:
+            outcome = "format_violation"
+            counts["format_violation"] += 1
+        elif prediction["data_quality_flag"] is not None:
+            outcome = "dataset_issue"
+            counts["dataset_issue"] += 1
+        elif prediction["risk_band"] == "excluded":
+            outcome = "excluded_missing_evidence"
+            counts["excluded_missing_evidence"] += 1
+        else:
+            detector_label = VERDICT_TO_LABEL[prediction["verdict"]]
+            outcome = _outcome(review["label"], detector_label)
+            outcomes[outcome] += 1
+        if review["reason"] and review["evidence"] and finding is not None:
+            examples_by_outcome[outcome].append(
+                {
+                    "sample_id": sample_id,
+                    "gold_label": review["label"],
+                    "reason": review["reason"],
+                    "evidence": review["evidence"],
+                    "detector_verdict": prediction["verdict"],
+                    "detector_claim": finding["claim"],
+                    "detector_evidence": finding["evidence"],
+                    "outcome": outcome,
+                }
+            )
+
+    selected_examples: list[dict[str, Any]] = []
+    outcome_names = sorted(examples_by_outcome)
+    index = 0
+    while len(selected_examples) < 8:
+        added = False
+        for outcome in outcome_names:
+            if index < len(examples_by_outcome[outcome]):
+                selected_examples.append(examples_by_outcome[outcome][index])
+                added = True
+                if len(selected_examples) == 8:
+                    break
+        if not added:
+            break
+        index += 1
+
+    report = {
+        "schema_version": "1.0",
+        "split": "test",
+        "counts": {
+            "reviewed": len(review_rows),
+            "scored": sum(outcomes.values()),
+            "technical_error": counts["technical_error"],
+            "format_violation": counts["format_violation"],
+            "dataset_issue": counts["dataset_issue"],
+            "excluded_missing_evidence": counts["excluded_missing_evidence"],
+            "missing_gold_label": counts["missing_gold_label"],
+            "missing_prediction": counts["missing_prediction"],
+        },
+        "outcomes": dict(sorted(outcomes.items())),
+        "metrics": _metrics(outcomes),
+        "examples": {
+            "selected": len(selected_examples),
+            "requested_minimum": 6,
+            "shortfall": max(0, 6 - len(selected_examples)),
+        },
+    }
+    output_dir = Path(output_dir)
+    report_path = atomic_write_json(output_dir / SCORE_REPORT_NAME, report)
+    examples_path = atomic_write_json(output_dir / EXAMPLES_JSON_NAME, selected_examples)
+    markdown_lines = ["# HallusionBench review examples", ""]
+    for example in selected_examples:
+        markdown_lines.extend(
+            [
+                f"## {example['sample_id']} — {example['outcome']}",
+                "",
+                f"- Gold label: `{example['gold_label']}`",
+                f"- Reason: {example['reason']}",
+                f"- Evidence: {example['evidence']}",
+                f"- Detector verdict: `{example['detector_verdict']}`",
+                f"- Detector evidence: {example['detector_evidence']}",
+                "",
+            ]
+        )
+    markdown_path = atomic_write_text(
+        output_dir / EXAMPLES_MD_NAME,
+        "\n".join(markdown_lines),
+    )
+    return {
+        "report": report,
+        "report_path": report_path,
+        "examples": examples_path,
+        "examples_markdown": markdown_path,
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Export a review pack, compare reviewers, or score adjudicated labels."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    export_parser = subparsers.add_parser("export")
+    export_parser.add_argument("--baseline", type=Path, required=True)
+    export_parser.add_argument("--predictions", type=Path, required=True)
+    export_parser.add_argument("--output-dir", type=Path, required=True)
+    export_parser.add_argument("--target", type=int, default=70)
+    export_parser.add_argument("--minimum", type=int, default=50)
+    export_parser.add_argument("--maximum", type=int, default=80)
+    export_parser.add_argument("--seed", type=int, default=42)
+
+    compare_parser = subparsers.add_parser("compare")
+    compare_parser.add_argument("--review-a", type=Path, required=True)
+    compare_parser.add_argument("--review-b", type=Path, required=True)
+    compare_parser.add_argument("--output-dir", type=Path, required=True)
+
+    score_parser = subparsers.add_parser("score")
+    score_parser.add_argument("--final-review", type=Path, required=True)
+    score_parser.add_argument("--predictions", type=Path, required=True)
+    score_parser.add_argument("--output-dir", type=Path, required=True)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "export":
+            csv_name, jsonl_name, report_name = _review_file_names(args.target)
+            guard_distinct_paths(
+                [args.baseline, args.predictions],
+                [
+                    args.output_dir / csv_name,
+                    args.output_dir / jsonl_name,
+                    args.output_dir / report_name,
+                ],
+            )
+            build_review_pack(
+                read_jsonl(args.baseline),
+                read_jsonl(args.predictions),
+                args.output_dir,
+                target=args.target,
+                minimum=args.minimum,
+                maximum=args.maximum,
+                seed=args.seed,
+            )
+        elif args.command == "compare":
+            if Path(args.review_a).resolve() == Path(args.review_b).resolve():
+                raise ValueError("--review-a and --review-b must be different files")
+            guard_distinct_paths(
+                [args.review_a, args.review_b],
+                [
+                    args.output_dir / AGREEMENT_REPORT_NAME,
+                    args.output_dir / DISAGREEMENTS_NAME,
+                ],
+            )
+            compare_reviewers(args.review_a, args.review_b, args.output_dir)
+        else:
+            guard_distinct_paths(
+                [args.final_review, args.predictions],
+                [
+                    args.output_dir / SCORE_REPORT_NAME,
+                    args.output_dir / EXAMPLES_JSON_NAME,
+                    args.output_dir / EXAMPLES_MD_NAME,
+                ],
+            )
+            score_against_gold(
+                args.final_review,
+                read_jsonl(args.predictions),
+                args.output_dir,
+            )
+    except (HallusionSchemaError, OSError, ValueError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
