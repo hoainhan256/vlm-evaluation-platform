@@ -160,6 +160,29 @@ test('MMHal B06 auto-judging supports API and Local judge modes without leaking 
     assert.equal(runAfterLocal.benchmark.protocol, 'mmhal-local-judge-v1');
     assert.equal(runAfterLocal.samples[0].evaluation.result.judge, 'Local:Qwen3-VL-4B-Instruct');
     assert.equal(runAfterLocal.samples[1].evaluation.result.score, 4);
+
+    // 3. Verify /api/activity reports active detect jobs and clears once done
+    const activityEmpty = await fetch(`http://127.0.0.1:${server.address().port}/api/activity`).then((r) => r.json());
+    assert.deepEqual(activityEmpty.active, []);
+    const activeDetect = await store.createJob({
+      run_id: runId,
+      kind: 'detect',
+      runner: 'd04-local',
+      sample_ids: ['mmhal-000', 'mmhal-001'],
+      detect_config: { backend: 'tri-jury-api', api_model: 'gemini-2.5-flash' },
+    });
+    await store.updateJob(activeDetect.job_id, {
+      status: 'running',
+      phase: 'detecting',
+      result: { processed_sample_ids: ['mmhal-000'], missing_inference_sample_ids: [], technical_error_count: 0, attempted_count: 1 },
+    }, 'queued');
+    const activityLive = await fetch(`http://127.0.0.1:${server.address().port}/api/activity`).then((r) => r.json());
+    assert.equal(activityLive.active.length, 1);
+    assert.equal(activityLive.active[0].kind, 'detect');
+    assert.equal(activityLive.active[0].run_id, runId);
+    assert.equal(activityLive.active[0].completed, 1);
+    assert.equal(activityLive.active[0].total, 2);
+    assert.equal(activityLive.active[0].route, 'detect');
   } finally {
     server?.close();
     await pilot?.close();

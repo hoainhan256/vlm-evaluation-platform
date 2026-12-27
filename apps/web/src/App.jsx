@@ -19,7 +19,12 @@ function metricIcon(key) {
   return 'chart';
 }
 
-export function App({ detectMode = false }) {
+export function App({
+  detectMode = false,
+  focusTarget = null,
+  activeTasks = [],
+  onActiveRunChange = null,
+}) {
   const [initial] = useState(() => readUrlState());
   const [runs, setRuns] = useState(null);
   const [runId, setRunId] = useState(initial.runId);
@@ -45,13 +50,39 @@ export function App({ detectMode = false }) {
         const list = detectMode ? allRuns.filter((item) => item.can_detect) : allRuns;
         setRuns(list);
         const requested = list.some((item) => item.run_id === initial.runId);
-        setRunId(requested ? initial.runId : list[0]?.run_id ?? '');
+        const runningDetect = detectMode
+          ? activeTasks.find((task) => task.kind === 'detect' && list.some((item) => item.run_id === task.run_id))
+          : null;
+        setRunId((current) => {
+          if (current && list.some((item) => item.run_id === current)) return current;
+          if (requested) return initial.runId;
+          if (runningDetect) return runningDetect.run_id;
+          return list[0]?.run_id ?? '';
+        });
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(err.message);
       });
     return () => controller.abort();
   }, [initial, detectMode]);
+
+  useEffect(() => {
+    if (!detectMode || !focusTarget?.runId) return;
+    setModelFilter('');
+    setDatasetFilter('');
+    setFilter('all');
+    setError('');
+    setRunId((current) => {
+      if (current === focusTarget.runId) return current;
+      setRun(null);
+      setCaseId('');
+      return focusTarget.runId;
+    });
+  }, [detectMode, focusTarget]);
+
+  useEffect(() => {
+    if (onActiveRunChange) onActiveRunChange(runId);
+  }, [onActiveRunChange, runId]);
 
   useEffect(() => {
     if (!runId) return;

@@ -516,6 +516,186 @@ body { margin: 0; }
 .app-shell .detect-status { margin: 12px 0 0; }
 .app-shell .detect-running p { margin: 0; }
 .app-shell .detect-running p + p { margin-top: 4px; }
+.app-shell .detect-running-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.app-shell .detect-progress-bar {
+  height: 9px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(8, 123, 145, .15);
+}
+.app-shell .detect-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #315cff, #7655f7 60%, #23c9e8);
+  transition: width 260ms ease-out;
+}
+
+/* Global active-task rail and sidebar live running indicator. */
+.app-shell .app-active-rail {
+  width: calc(100% - 252px);
+  margin: 0 0 0 252px;
+  padding: 20px clamp(24px, 3.2vw, 50px) 0;
+}
+.app-shell.has-active-tasks > main {
+  padding-top: 18px;
+}
+.app-shell .active-tasks-bar {
+  display: grid;
+  gap: 10px;
+}
+.app-shell .active-task-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(170px, .75fr) auto;
+  align-items: center;
+  gap: 14px 18px;
+  padding: 14px 18px;
+  border: 1px solid rgba(125, 224, 248, .55);
+  border-radius: 15px;
+  background:
+    radial-gradient(ellipse at 95% 0%, rgba(35, 201, 232, .22), transparent 45%),
+    linear-gradient(115deg, #131c44 0%, #2d266e 58%, #124869 100%);
+  color: #f3f7ff;
+  box-shadow: 0 14px 32px rgba(24, 31, 86, .2);
+}
+.app-shell .active-task-main { min-width: 0; }
+.app-shell .active-task-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.app-shell .active-task-head strong {
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: .95rem;
+  font-weight: 750;
+}
+.app-shell .active-task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid rgba(132, 237, 255, .42);
+  border-radius: 999px;
+  background: rgba(35, 201, 232, .18);
+  color: #a6f2ff;
+  font-size: .72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.app-shell .active-task-sub {
+  margin: 5px 0 0;
+  color: #cfd9f8;
+  font-size: .81rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.app-shell .active-task-progress {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.app-shell .active-task-counts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: #d6e2ff;
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .active-task-counts strong { color: #fff; font-size: .9rem; }
+.app-shell .active-task-meter {
+  height: 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .16);
+}
+.app-shell .active-task-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #23c9e8, #9b87ff);
+  transition: width 260ms ease-out;
+}
+.app-shell .active-task-btn {
+  min-height: 40px;
+  white-space: nowrap;
+}
+.app-shell .active-task-card button.secondary {
+  border-color: rgba(188, 206, 255, .45);
+  background: rgba(255, 255, 255, .12);
+  color: #eef5ff;
+}
+.app-shell .active-task-card button.secondary:hover {
+  background: rgba(255, 255, 255, .2);
+  border-color: #8deeff;
+}
+.app-shell .active-pulse-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #35e5ff;
+  box-shadow: 0 0 0 3px rgba(53, 229, 255, .28);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+.app-shell .active-pulse-dot.is-teal {
+  background: #087b91;
+  box-shadow: 0 0 0 3px rgba(8, 123, 145, .2);
+}
+.app-shell .nav-live-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  flex: none;
+  border-radius: 50%;
+  background: #35e5ff;
+  box-shadow: 0 0 10px rgba(53, 229, 255, .9);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+.app-shell .sidebar-active-card {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: auto;
+  padding: 12px 13px;
+  border: 1px solid rgba(115, 222, 248, .42);
+  border-radius: 13px;
+  background: linear-gradient(145deg, rgba(35, 201, 232, .18), rgba(118, 85, 247, .26));
+  color: #f3f7ff;
+  text-align: left;
+  cursor: pointer;
+}
+.app-shell .sidebar-active-card:hover {
+  border-color: #8deeff;
+  background: linear-gradient(145deg, rgba(35, 201, 232, .26), rgba(118, 85, 247, .36));
+}
+.app-shell .sidebar-active-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #9af0ff;
+  font-size: .72rem;
+  font-weight: 700;
+}
+.app-shell .sidebar-active-title {
+  color: #fff;
+  font-size: .82rem;
+  line-height: 1.35;
+}
+.app-shell .sidebar-active-meta {
+  color: #cbd8fa;
+  font-size: .74rem;
+  font-variant-numeric: tabular-nums;
+}
 .app-shell .mmhal-judging {
   margin: 18px 0;
   padding: 18px 20px;
@@ -1279,6 +1459,9 @@ body { margin: 0; }
   .app-shell .main-tabs a span { white-space: nowrap; }
   .app-shell .main-tabs a::before { width: 16px; font-size: .85rem; }
   .app-shell > main { width: 100%; margin: 0; padding: 28px 24px 48px; }
+  .app-shell .app-active-rail { width: 100%; margin: 0; padding: 14px 24px 0; }
+  .app-shell .sidebar-active-card { display: none; }
+  .app-shell .active-task-card { grid-template-columns: minmax(0, 1fr); }
   .app-shell .create-layout, .app-shell .monitor-layout { grid-template-columns: minmax(0, 1fr); }
   .app-shell-create .hub-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-shell .summary { position: static; }
@@ -1294,6 +1477,7 @@ body { margin: 0; }
   .app-shell .main-tabs { justify-content: flex-start; flex-wrap: wrap; gap: 3px; }
   .app-shell .main-tabs a { min-height: 36px; padding: 6px 8px; font-size: .72rem; }
   .app-shell > main { padding: 23px 15px 40px; }
+  .app-shell .app-active-rail { padding: 12px 15px 0; }
   .app-shell .choice { grid-template-columns: auto minmax(0, 1fr); }
   .app-shell .chips { grid-column: 2; justify-content: flex-start; }
   .app-shell .job-detail { padding: 14px; }

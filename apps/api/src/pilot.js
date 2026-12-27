@@ -201,9 +201,15 @@ export async function createLocalPilot(store, env = process.env, {
       processed_sample_ids: [], missing_inference_sample_ids: [], technical_error_count: 0, attempted_count: 0,
     };
     let failed = false;
+    let customError = null;
     try {
       const raw = await readRawRun(job.run_id);
       if (!raw) throw new Error('Missing benchmark output');
+      const needsApiKey = job.detect_config?.backend === 'tri-jury-api';
+      if (needsApiKey && !ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey()) {
+        customError = 'API server vừa khởi động lại nên API key nhập tạm trên web không còn trong bộ nhớ. Các mẫu đã chạy theo lô vẫn được lưu nguyên; hãy nhập lại API key (hoặc thêm GEMINI_API_KEY vào .env) rồi bấm tiếp tục các mẫu còn lại.';
+        throw new Error(customError);
+      }
       const detectOpts = {
         ...(job.detect_config ?? {}),
         ...(ephemeralDetectKeys.has(job.job_id) ? { api_key: ephemeralDetectKeys.get(job.job_id) } : {}),
@@ -230,7 +236,7 @@ export async function createLocalPilot(store, env = process.env, {
       status: ok ? 'completed' : 'failed',
       finished_at: new Date().toISOString(),
       result,
-      error: ok ? null : 'Lượt Detect chưa hoàn tất. Kết quả đã lưu theo lô vẫn có thể xem. Hãy kiểm tra lại các mẫu còn lại.',
+      error: ok ? null : (customError || 'Lượt Detect chưa hoàn tất. Kết quả đã lưu theo lô vẫn có thể xem. Hãy kiểm tra lại các mẫu còn lại.'),
     }, 'running');
   }
 
@@ -292,6 +298,84 @@ export async function createLocalPilot(store, env = process.env, {
 
   router.get('/models', (_request, response) => response.json({ models }));
   router.get('/datasets', (_request, response) => response.json({ datasets }));
+  router.get('/activity', async (_request, response) => {
+    const jobs = await managedJobs();
+    const inferByRun = new Map();
+    for (const job of jobs) {
+      if (isInference(job) && !inferByRun.has(job.run_id)) inferByRun.set(job.run_id, job);
+    }
+    const activeTasks = [];
+    for (const job of jobs) {
+      if (!active(job)) continue;
+      if (isDetection(job)) {
+        const raw = await readRawRun(job.run_id);
+        const run = raw?.run;
+        const backend = job.detect_config?.backend ?? null;
+        const methodText = backend === 'tri-jury-api'
+          ? `Tri-Jury v1 · API (${job.detect_config?.api_model || GEMINI_DEFAULTS.model})`
+          : backend === 'tri-jury'
+            ? 'Tri-Jury v1 · Gemma-4-12B cục bộ'
+            : 'Kiểm tra theo giao thức';
+        activeTasks.push({
+          id: job.job_id,
+          kind: 'detect',
+          status: job.status,
+          phase: job.phase ?? 'detecting',
+          run_id: job.run_id,
+          job_id: job.job_id,
+          backend,
+          title: `Detect ảo giác · ${run?.dataset?.label || 'Benchmark'}`,
+          subtitle: `${run?.model?.label || job.run_id} · ${methodText}`,
+          completed: job.result?.attempted_count ?? 0,
+          total: job.sample_ids.length,
+          started_at: job.started_at ?? job.created_at ?? null,
+          route: 'detect',
+        });
+      } else if (isInference(job)) {
+        const view = await publicJob(job);
+        const prog = view.progress ?? { outputs: 0, requested: job.sample_ids.length };
+        activeTasks.push({
+          id: job.job_id,
+          kind: 'infer',
+          status: job.status,
+          phase: job.phase ?? job.status,
+          run_id: job.run_id,
+          job_id: job.job_id,
+          monitor_job_id: job.job_id,
+          title: `Chạy benchmark · ${job.dataset?.label || 'Dataset'}`,
+          subtitle: job.model?.label || job.run_id,
+          completed: prog.outputs ?? 0,
+          total: prog.requested ?? job.sample_ids.length,
+          started_at: job.started_at ?? job.created_at ?? null,
+          route: 'monitor',
+        });
+      }
+    }
+    for (const runId of autoJudgeJobs.keys()) {
+      const judgeJob = await readAutoJudgeStatus(runId);
+      if (!judgeJob || judgeJob.status !== 'running') continue;
+      const raw = await readRawRun(runId);
+      const run = raw?.run;
+      const monitorJob = inferByRun.get(runId);
+      activeTasks.push({
+        id: judgeJob.job_id,
+        kind: 'judge',
+        status: 'running',
+        phase: 'judging',
+        run_id: runId,
+        job_id: judgeJob.job_id,
+        monitor_job_id: monitorJob?.job_id ?? null,
+        title: `Chấm điểm MMHal (B06) · ${judgeJob.judge_label}`,
+        subtitle: `${run?.model?.label || runId} · ${run?.dataset?.label || 'MMHal-Bench'}`,
+        completed: judgeJob.completed_count ?? 0,
+        total: judgeJob.total_count ?? 0,
+        started_at: judgeJob.started_at ?? null,
+        route: 'monitor',
+      });
+    }
+    response.set('Cache-Control', 'no-store');
+    return response.json({ active: activeTasks });
+  });
   router.get('/hugging-face/execution', (_request, response) => response.json({
     local: env.VLM_HF_BENCHMARK !== '0', kaggle: env.VLM_HF_BENCHMARK !== '0' && store.mode === 'mongo' && hub.kaggleConfigured,
     phi4_local: Boolean(env.VLM_PHI4_PYTHON), max_samples: hubLimit,

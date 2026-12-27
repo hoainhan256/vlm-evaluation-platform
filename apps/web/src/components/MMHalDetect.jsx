@@ -29,6 +29,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [apiVisionMode, setApiVisionMode] = useState(GEMINI_DEFAULTS.vision_mode);
   const [apiKey, setApiKey] = useState('');
   const seenResult = useRef('');
+  const syncedJobId = useRef('');
   const mmhal = isMMHal(run);
 
   const queryParams = mmhal ? new URLSearchParams({
@@ -64,13 +65,24 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
   useEffect(() => {
     if (pendingJob === job?.job_id) setPendingJob(null);
+    if (waiting && job?.detect_config?.backend && syncedJobId.current !== job.job_id) {
+      syncedJobId.current = job.job_id;
+      const cfg = job.detect_config;
+      if (cfg.backend !== backend) setBackend(cfg.backend);
+      if (cfg.backend === 'tri-jury-api') {
+        if (cfg.api_provider) setApiProvider(cfg.api_provider);
+        if (cfg.api_base_url) setApiBaseUrl(cfg.api_base_url);
+        if (cfg.api_model) setApiModel(cfg.api_model);
+        if (cfg.api_vision_mode) setApiVisionMode(cfg.api_vision_mode);
+      }
+    }
     if (data) onState({ runId: run.run_id, errors: data.errors });
     const resultKey = job && `${job.job_id}:${job.result?.attempted_count ?? 0}:${waiting}`;
     if (job && (!waiting || job.result) && seenResult.current !== resultKey) {
       seenResult.current = resultKey;
       onComplete(run.run_id);
     }
-  }, [data, job, waiting, pendingJob, onState, onComplete, run.run_id]);
+  }, [data, job, waiting, pendingJob, backend, onState, onComplete, run.run_id]);
 
   function onProviderChange(nextProvider) {
     setApiProvider(nextProvider);
@@ -229,9 +241,27 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       {remainingCount > 0 && !validCount && <p className="field-error detect-status">Nhập số nguyên từ 1 đến {remainingCount}.</p>}
       {busy && (
         <div className="notice detect-status detect-running" role="status">
-          <p>{waiting && job.depends_on && job.status === 'queued'
-            ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…' : 'Đang kiểm tra dữ liệu…'}</p>
-          {waiting && <p>Đã xử lý <strong>{job.result?.attempted_count ?? 0}/{job.sample_ids.length}</strong> mẫu trong lượt Detect này.</p>}
+          <div className="detect-running-head">
+            <span className="active-pulse-dot is-teal" aria-hidden="true" />
+            <strong>
+              {waiting && job.depends_on && job.status === 'queued'
+                ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…'
+                : 'Đang kiểm tra ảo giác…'}
+            </strong>
+          </div>
+          {waiting && (() => {
+            const total = job.sample_ids.length || 0;
+            const done = job.result?.attempted_count ?? 0;
+            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            return (
+              <>
+                <p>Đã xử lý <strong>{done}/{total}</strong> mẫu ({pct}%) trong lượt Detect này{job.detect_config?.backend === 'tri-jury-api' ? ` · API (${job.detect_config.api_model || apiModel})` : ''}.</p>
+                <div className="detect-progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+                  <span style={{ width: `${Math.max(pct, done === 0 ? 4 : pct)}%` }} />
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
       {job?.status === 'completed' && <p className="notice detect-status" role="status">
