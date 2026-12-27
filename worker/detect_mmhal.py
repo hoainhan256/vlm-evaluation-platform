@@ -11,8 +11,7 @@ import sys
 from pathlib import Path
 
 from d03 import mmhal_api as api_det
-from d03 import mmhal_gemma4 as g4_det
-from d03.mmhal_jury import METHOD, MODELS, Models, verify, verify_batch, release_cuda_model
+from d03.mmhal_jury import METHOD, METHOD_API, MODELS, Models, verify, verify_batch, release_cuda_model
 from d03.tasks import check_tasks
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
@@ -86,26 +85,20 @@ def _contract_findings(findings: list[dict], detector_id: str) -> list[dict[str,
 
 def _resolve_mmhal_backend(mmhal_backend: str | None, api_config: dict | None) -> tuple[str, str, str, str]:
     backend = (mmhal_backend or "tri-jury").strip().lower()
-    if backend == "gemma4-local":
-        return (
-            backend,
-            g4_det.METHOD,
-            " + ".join(g4_det.MODELS),
-            "+".join(g4_det.MODELS.values()),
-        )
-    if backend == "api-judge":
+    if backend == "tri-jury-api":
         cfg = api_config or {}
         provider = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
         defaults = api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
-        model_name = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or os.getenv("BEEKNOEE_MODEL") or defaults["model"]).strip()
+        model_name = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
+        base_models = [k for k in MODELS if "gemma-4" not in k.lower()]
         return (
             backend,
-            api_det.METHOD,
-            f"{provider}:{model_name}",
-            "api",
+            METHOD_API,
+            " + ".join(base_models + [f"{provider}:{model_name}"]),
+            "+".join([MODELS[k] for k in base_models] + ["api"]),
         )
     if backend != "tri-jury":
-        raise D04Error(f"Chế độ MMHal không hợp lệ: {backend}")
+        raise D04Error(f"Chế độ MMHal Tri-Jury v1 không hợp lệ: {backend}")
     return (
         "tri-jury",
         METHOD,
@@ -167,59 +160,31 @@ def detect_mmhal(
 
         if batch_items:
             try:
-                if backend == "api-judge":
-                    cfg = api_config or {}
-                    models = api_det.Models(
-                        provider=cfg.get("provider") or api_det.DEFAULT_PROVIDER,
-                        base_url=cfg.get("base_url") or None,
-                        model=cfg.get("model") or None,
-                        vision_mode=cfg.get("vision_mode") or "auto",
-                        load_dino=True,
-                    )
-                    for sid, q, a, rgb in batch_items:
-                        try:
-                            aud, fnd = api_det.verify(q, a, rgb, models)
-                            audits[sid] = aud
-                            precomputed[sid] = _contract_findings(fnd, method)
-                        except (api_det.APIRequestError, RuntimeError, ValueError, OSError) as err:
-                            errors[sid] = str(err)
-                            print(f"{sid}: {type(err).__name__}", file=sys.stderr)
-                elif backend == "gemma4-local":
-                    import torch
+                import torch
 
-                    models = g4_det.Models(load_dino=True, dino_device="cpu")
-                    with torch.inference_mode():
-                        for sid, q, a, rgb in batch_items:
-                            try:
-                                aud, fnd = g4_det.verify(q, a, rgb, models, enable_small_count_probe=False)
-                                audits[sid] = aud
-                                precomputed[sid] = _contract_findings(fnd, method)
-                            except (RuntimeError, ValueError, OSError) as err:
-                                errors[sid] = f"MMHal Gemma-4 ({type(err).__name__}): kiểm tra VRAM 8GB, trọng số Gemma-4 và DINO."
-                                print(f"{sid}: {type(err).__name__}", file=sys.stderr)
+                if backend == "tri-jury-api":
+                    models = Models(tiebreaker="api", api_config=api_config)
                 else:
-                    import torch
-
                     models = Models()
-                    with torch.inference_mode():
-                        if len(batch_items) == 1:
-                            sid, q, a, rgb = batch_items[0]
-                            aud, fnd = verify(q, a, rgb, models)
+                with torch.inference_mode():
+                    if len(batch_items) == 1:
+                        sid, q, a, rgb = batch_items[0]
+                        aud, fnd = verify(q, a, rgb, models)
+                        audits[sid] = aud
+                        precomputed[sid] = _contract_findings(fnd, method)
+                    else:
+                        batch_out = verify_batch(batch_items, models)
+                        for sid, (aud, fnd) in batch_out.items():
                             audits[sid] = aud
                             precomputed[sid] = _contract_findings(fnd, method)
-                        else:
-                            batch_out = verify_batch(batch_items, models)
-                            for sid, (aud, fnd) in batch_out.items():
-                                audits[sid] = aud
-                                precomputed[sid] = _contract_findings(fnd, method)
             except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError) as error:
                 load_failed = True
-                if backend == "api-judge":
+                if isinstance(error, api_det.APIRequestError):
                     msg = str(error)
                 else:
                     msg = (
-                        f"MMHal ({type(error).__name__}): kiểm tra ảnh, bộ nhớ, Qwen3-VL, SmolVLM2, "
-                        "InternVL3.5, Gemma-4, DINO, bitsandbytes và định dạng đầu ra."
+                        f"MMHal Tri-Jury ({type(error).__name__}): kiểm tra ảnh, bộ nhớ, Qwen3-VL, SmolVLM2, "
+                        "InternVL3.5, Gemma-4/API key, DINO và định dạng đầu ra."
                     )
                 for sid, _, _, _ in batch_items:
                     if sid not in precomputed and sid not in errors:
@@ -323,7 +288,7 @@ def main() -> None:
     source.add_argument("--meta", type=Path)
     source.add_argument("--hub-images", type=Path)
     parser.add_argument("--tasks", type=Path)
-    parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "gemma4-local", "api-judge"))
+    parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "tri-jury-api"))
     parser.add_argument("--api-provider", default=api_det.DEFAULT_PROVIDER)
     parser.add_argument("--api-base-url", default="")
     parser.add_argument("--api-model", default="")
@@ -368,7 +333,7 @@ def main() -> None:
                     "model": args.api_model,
                     "vision_mode": args.api_vision_mode,
                 }
-                if args.mmhal_backend == "api-judge"
+                if args.mmhal_backend == "tri-jury-api"
                 else None
             )
             result = detect_mmhal(

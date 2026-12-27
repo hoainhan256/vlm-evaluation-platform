@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
-import { BEEKNOEE_DEFAULTS, MMHAL_BACKENDS, isMMHal } from '../../../shared/tasks.mjs';
+import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal } from '../../../shared/tasks.mjs';
 import { validateBundle } from './contracts.js';
 import { canDetect, eligibleSample, createPilotDetector, isHubSample, normalizeMMHalBackend } from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
@@ -376,11 +376,11 @@ export async function createLocalPilot(store, env = process.env, {
     const reqBackend = typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null;
     const readOpts = isMMHal(raw.run) && reqBackend ? {
       backend: reqBackend,
-      ...(reqBackend === 'api-judge' ? {
-        api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : BEEKNOEE_DEFAULTS.provider,
-        api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url),
-        api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model),
-        api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : BEEKNOEE_DEFAULTS.vision_mode,
+      ...(reqBackend === 'tri-jury-api' ? {
+        api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : GEMINI_DEFAULTS.provider,
+        api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url),
+        api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model),
+        api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : GEMINI_DEFAULTS.vision_mode,
       } : {}),
     } : undefined;
     const state = await detector.read(raw.run, readOpts);
@@ -390,13 +390,13 @@ export async function createLocalPilot(store, env = process.env, {
       remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
         && sample.response?.trim() && eligibleSample(sample, raw.run) && !checked.has(sample.sample_id)).length,
       detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision, backend: state.mmhal_backend ?? null } : null,
-      api_key_configured: Boolean(env.MMHAL_API_KEY || env.BEEKNOEE_API_KEY || env.OPENAI_API_KEY),
+      api_key_configured: Boolean(env.MMHAL_API_KEY || env.GEMINI_API_KEY || env.BEEKNOEE_API_KEY || env.OPENAI_API_KEY),
       mmhal_backends: MMHAL_BACKENDS,
-      beeknoee_defaults: {
-        provider: BEEKNOEE_DEFAULTS.provider,
-        base_url: env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url,
-        model: env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model,
-        vision_mode: BEEKNOEE_DEFAULTS.vision_mode,
+      api_defaults: {
+        provider: GEMINI_DEFAULTS.provider,
+        base_url: env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url,
+        model: env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model,
+        vision_mode: GEMINI_DEFAULTS.vision_mode,
       },
       errors: (state?.rows ?? []).filter((row) => row.error).map((row) => ({
         sample_id: row.sample_id, error: row.error,
@@ -422,21 +422,22 @@ export async function createLocalPilot(store, env = process.env, {
       let runtimeApiKey = null;
       if (isMMHal(run)) {
         const chosen = backend ?? 'tri-jury';
-        if (!['tri-jury', 'gemma4-local', 'api-judge'].includes(chosen)) {
-          return response.status(400).json({ error: 'Chọn chế độ kiểm tra MMHal hợp lệ (tri-jury, gemma4-local, api-judge).' });
+        if (!['tri-jury', 'tri-jury-api'].includes(chosen)) {
+          return response.status(400).json({ error: 'Chọn chế độ phân xử Tri-Jury v1 hợp lệ (tri-jury hoặc tri-jury-api).' });
         }
         detectConfig = { backend: chosen };
-        if (chosen === 'api-judge') {
-          const provider = ['beeknoee', 'openai-compatible'].includes(api_provider) ? api_provider : BEEKNOEE_DEFAULTS.provider;
-          const baseUrl = String(api_base_url || env.MMHAL_API_BASE_URL || env.BEEKNOEE_BASE_URL || BEEKNOEE_DEFAULTS.base_url).trim();
-          const model = String(api_model || env.MMHAL_API_MODEL || env.BEEKNOEE_MODEL || BEEKNOEE_DEFAULTS.model).trim();
-          const visionMode = ['auto', 'api_vision', 'local_vision_bridge'].includes(api_vision_mode) ? api_vision_mode : 'auto';
+        if (chosen === 'tri-jury-api') {
+          const provider = Object.hasOwn(API_PROVIDER_PRESETS, api_provider) ? api_provider : GEMINI_DEFAULTS.provider;
+          const preset = API_PROVIDER_PRESETS[provider];
+          const baseUrl = String(api_base_url || env.MMHAL_API_BASE_URL || preset.base_url).trim();
+          const model = String(api_model || env.MMHAL_API_MODEL || preset.model).trim();
+          const visionMode = ['auto', 'api_vision', 'local_vision_bridge'].includes(api_vision_mode) ? api_vision_mode : preset.vision_mode;
           if (!/^https?:\/\//i.test(baseUrl) || !model) {
             return response.status(400).json({ error: 'Nhập API Base URL (http/https) và tên model API hợp lệ.' });
           }
           runtimeApiKey = typeof api_key === 'string' && api_key.trim() ? api_key.trim() : null;
-          if (!runtimeApiKey && !env.MMHAL_API_KEY && !env.BEEKNOEE_API_KEY && !env.OPENAI_API_KEY) {
-            return response.status(400).json({ error: 'Thiếu API key: nhập API key trên giao diện hoặc đặt BEEKNOEE_API_KEY / MMHAL_API_KEY trong .env.' });
+          if (!runtimeApiKey && !env.MMHAL_API_KEY && !env.GEMINI_API_KEY && !env.BEEKNOEE_API_KEY && !env.OPENAI_API_KEY) {
+            return response.status(400).json({ error: 'Thiếu API key: nhập API key trên giao diện hoặc đặt GEMINI_API_KEY / MMHAL_API_KEY trong .env.' });
           }
           detectConfig = { backend: chosen, api_provider: provider, api_base_url: baseUrl, api_model: model, api_vision_mode: visionMode };
         }

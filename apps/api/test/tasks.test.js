@@ -96,7 +96,7 @@ test('MMHal Tri-Jury v1 preserves both an accurate direct answer and a false ext
     assert.equal(mmhalType(row.findings[1]), 'Nhận dạng đối tượng');
     assert.equal(mmhalType(row.findings[2]), 'Bối cảnh');
     assert.equal(mmhalType({ detector_id: 'mmhal-visual-v10', claim: '[count] two' }), 'Số lượng');
-    assert.equal(mmhalType({ detector_id: 'mmhal-gemma4-vg-v1', claim: '[identity] cat' }), 'Nhận dạng đối tượng');
+    assert.equal(mmhalType({ detector_id: 'mmhal-tri-jury-api-v1', claim: '[identity] cat' }), 'Nhận dạng đối tượng');
     assert.equal(mmhalType({ detector_id: 'mmhal-api-judge-v1', claim: '[scene] night' }), 'Bối cảnh');
     assert.deepEqual(await readFile(join(root, 'r', 'run-bundle.json')), bytes);
   } finally {
@@ -104,7 +104,7 @@ test('MMHal Tri-Jury v1 preserves both an accurate direct answer and a false ext
   }
 });
 
-test('MMHal supports gemma4-local and api-judge (Beeknoee) with separate sidecars and no secret leakage', async () => {
+test('MMHal Tri-Jury v1 supports local Gemma-4 and API tie-breaker (Gemini) with separate sidecars and no secret leakage', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mmhal-backends-'));
   try {
     const run = { run_id: 'r', source: 'worker', dataset: { id: 'mmhal' }, samples: [
@@ -116,11 +116,11 @@ test('MMHal supports gemma4-local and api-judge (Beeknoee) with separate sidecar
     const seenCalls = [];
     const detector = createPilotDetector({ root, invoke: async (args, opts) => {
       seenCalls.push({ args, extraEnv: opts?.extraEnv });
-      const isApi = args.includes('api-judge');
-      const detId = isApi ? 'mmhal-api-judge-v1' : 'mmhal-gemma4-vg-v1';
+      const isApi = args.includes('tri-jury-api');
+      const detId = isApi ? 'mmhal-tri-jury-api-v1' : 'mmhal-tri-jury-v1';
       return JSON.stringify({
-        detector_id: detId, model_id: isApi ? 'beeknoee:bee-tok/deepseek-v4.1-flash-1214' : 'gemma4',
-        model_revision: isApi ? 'api' : 'rev', missing_inference_sample_ids: [],
+        detector_id: detId, model_id: isApi ? 'qwen3 + internvl + gemini:gemini-2.5-flash' : 'tri-jury-local',
+        model_revision: isApi ? 'rev+api' : 'rev', missing_inference_sample_ids: [],
         rows: [{
           sample_id: 's', audit: { main: 'wrong', direct: 'Three cats.', observation: 'Two cats.', reason: 'Count' },
           findings: [{ detector_id: detId, claim: '[count] Three cats.', verdict: 'contradicted', evidence: 'Only two.' }],
@@ -128,20 +128,20 @@ test('MMHal supports gemma4-local and api-judge (Beeknoee) with separate sidecar
       });
     } });
     const fp = createHash('sha256').update(bytes).digest('hex');
-    await detector.execute({ run, bytes, fingerprint: fp }, ['s'], { backend: 'gemma4-local' });
-    const g4Saved = JSON.parse(await readFile(join(root, 'r', 'd04-mmhal-gemma4-local-v1.json'), 'utf8'));
-    assert.equal(g4Saved.detector_id, 'mmhal-gemma4-vg-v1');
+    await detector.execute({ run, bytes, fingerprint: fp }, ['s'], { backend: 'tri-jury' });
+    const localSaved = JSON.parse(await readFile(join(root, 'r', 'd04-mmhal-tri-jury-v1.json'), 'utf8'));
+    assert.equal(localSaved.detector_id, 'mmhal-tri-jury-v1');
 
-    const secret = 'sk-bee-do-not-leak-123';
+    const secret = 'AIzaSy-do-not-leak-test-key-123';
     await detector.execute({ run, bytes, fingerprint: fp }, ['s'], {
-      backend: 'api-judge', api_provider: 'beeknoee', api_base_url: 'https://platform.beeknoee.com/v1',
-      api_model: 'bee-tok/deepseek-v4.1-flash-1214', api_vision_mode: 'auto', api_key: secret,
+      backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      api_model: 'gemini-2.5-flash', api_vision_mode: 'api_vision', api_key: secret,
     });
-    const apiRaw = await readFile(join(root, 'r', 'd04-mmhal-api-judge-v1.json'), 'utf8');
+    const apiRaw = await readFile(join(root, 'r', 'd04-mmhal-tri-jury-api-v1.json'), 'utf8');
     assert.ok(!apiRaw.includes(secret), 'API key must NEVER be persisted in sidecar JSON');
     assert.ok(!seenCalls[1].args.join(' ').includes(secret), 'API key must NEVER be passed via CLI args');
     assert.equal(seenCalls[1].extraEnv.MMHAL_API_KEY, secret);
-    assert.equal(JSON.parse(apiRaw).detector_id, 'mmhal-api-judge-v1');
+    assert.equal(JSON.parse(apiRaw).detector_id, 'mmhal-tri-jury-api-v1');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

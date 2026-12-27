@@ -9,8 +9,7 @@ const digest = (data) => createHash('sha256').update(data).digest('hex');
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MMHAL_SIDECARS = {
   'tri-jury': 'd04-mmhal-tri-jury-v1.json',
-  'gemma4-local': 'd04-mmhal-gemma4-local-v1.json',
-  'api-judge': 'd04-mmhal-api-judge-v1.json',
+  'tri-jury-api': 'd04-mmhal-tri-jury-api-v1.json',
 };
 export const normalizeMMHalBackend = (backend) => (Object.hasOwn(MMHAL_SIDECARS, backend) ? backend : 'tri-jury');
 export const isHubSample = (sample) => Boolean(sample.metadata?.hub_protocol);
@@ -37,12 +36,12 @@ function sampleSignature(run, sample, context, configKey = null) {
 
 function apiConfigKey(options = {}) {
   const backend = normalizeMMHalBackend(options.backend);
-  if (backend !== 'api-judge') return null;
+  if (backend !== 'tri-jury-api') return null;
   return [
-    options.api_provider || 'beeknoee',
+    options.api_provider || 'gemini',
     (options.api_base_url || '').trim(),
     (options.api_model || '').trim(),
-    options.api_vision_mode || 'auto',
+    options.api_vision_mode || 'api_vision',
   ];
 }
 
@@ -143,7 +142,7 @@ export function createPilotDetector({ root, invoke }) {
         const invokeOpts = { maxBuffer: 4 * 1024 * 1024 };
         if (isMMHal(run)) {
           if (backend !== 'tri-jury') extraArgs.push('--mmhal-backend', backend);
-          if (backend === 'api-judge') {
+          if (backend === 'tri-jury-api') {
             if (options.api_provider) extraArgs.push('--api-provider', options.api_provider);
             if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);
             if (options.api_model) extraArgs.push('--api-model', options.api_model);

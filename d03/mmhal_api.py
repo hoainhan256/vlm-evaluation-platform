@@ -37,20 +37,28 @@ from PIL import Image
 from d03 import mmhal_gemma4 as g4
 
 METHOD = "mmhal-api-judge-v1"
-DEFAULT_PROVIDER = "beeknoee"
+DEFAULT_PROVIDER = "gemini"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
 BEEKNOEE_BASE_URL = "https://platform.beeknoee.com/v1"
 BEEKNOEE_DEFAULT_MODEL = "bee-tok/deepseek-v4.1-flash-1214"
 DEFAULT_TIMEOUT_SEC = 120
 MAX_IMAGE_SIDE = 1120
+TURN1_MAX_TOKENS = 1500
+TURN2_MAX_TOKENS = 2048
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
+    "gemini": {
+        "base_url": GEMINI_BASE_URL,
+        "model": GEMINI_DEFAULT_MODEL,
+    },
     "beeknoee": {
         "base_url": BEEKNOEE_BASE_URL,
         "model": BEEKNOEE_DEFAULT_MODEL,
     },
     "openai-compatible": {
-        "base_url": BEEKNOEE_BASE_URL,
-        "model": BEEKNOEE_DEFAULT_MODEL,
+        "base_url": GEMINI_BASE_URL,
+        "model": GEMINI_DEFAULT_MODEL,
     },
 }
 
@@ -95,12 +103,13 @@ def _resolve_api_key(explicit_key: str | None = None) -> str:
     key = (
         (explicit_key or "").strip()
         or os.getenv("MMHAL_API_KEY", "").strip()
+        or os.getenv("GEMINI_API_KEY", "").strip()
         or os.getenv("BEEKNOEE_API_KEY", "").strip()
         or os.getenv("OPENAI_API_KEY", "").strip()
     )
     if not key:
         raise RuntimeError(
-            "Thiếu API key cho chế độ API Judge. Hãy đặt biến môi trường MMHAL_API_KEY hoặc BEEKNOEE_API_KEY "
+            "Thiếu API key cho Giám khảo phân xử API. Hãy đặt biến môi trường GEMINI_API_KEY hoặc MMHAL_API_KEY "
             "trong .env (hoặc nhập tạm thời trên giao diện Detect)."
         )
     return key
@@ -165,13 +174,12 @@ class Models:
         self.provider = (provider or DEFAULT_PROVIDER).strip().lower()
         defaults = PROVIDER_DEFAULTS.get(self.provider, PROVIDER_DEFAULTS[DEFAULT_PROVIDER])
         self.base_url = _normalize_base_url(
-            base_url or os.getenv("MMHAL_API_BASE_URL") or os.getenv("BEEKNOEE_BASE_URL") or defaults["base_url"],
+            base_url or os.getenv("MMHAL_API_BASE_URL") or defaults["base_url"],
             self.provider,
         )
         self.model_name = (
             (model or "").strip()
             or os.getenv("MMHAL_API_MODEL", "").strip()
-            or os.getenv("BEEKNOEE_MODEL", "").strip()
             or defaults["model"]
         )
         self.vision_mode = (vision_mode or os.getenv("MMHAL_API_VISION_MODE") or "auto").strip().lower()
@@ -426,7 +434,7 @@ def verify(
                 g4.BLIND_ANCHOR_SYSTEM,
                 {"question": q},
                 image=rgb,
-                max_tokens=450,
+                max_tokens=TURN1_MAX_TOKENS,
             )
             models._vision_supported = True
             anchor = g4.parse_json_robust(raw_t1, ("direct_visual_answer",)) or {
@@ -453,14 +461,14 @@ def verify(
             g4.GROUNDED_AUDIT_SYSTEM,
             {"question": q, "visual_anchor": anchor, "candidate_answer": a},
             image=rgb,
-            max_tokens=700,
+            max_tokens=TURN2_MAX_TOKENS,
         )
     else:
         raw_t2 = models.chat(
             TEXT_BRIDGE_AUDIT_SYSTEM,
             {"question": q, "visual_anchor": anchor, "candidate_answer": a},
             image=None,
-            max_tokens=700,
+            max_tokens=TURN2_MAX_TOKENS,
         )
 
     parsed_t2 = g4.parse_json_robust(raw_t2, ("hallucinations",)) or {}

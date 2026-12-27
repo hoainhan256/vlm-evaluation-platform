@@ -31,11 +31,13 @@ from typing import Any, Callable, Iterable
 
 from PIL import Image
 
+from d03 import mmhal_api as api_det
 from d03 import mmhal_atom as atom
 from d03 import mmhal_gemma4 as g4
 from d03 import mmhal_v10 as v10
 
 METHOD = "mmhal-tri-jury-v1"
+METHOD_API = "mmhal-tri-jury-api-v1"
 
 MODELS: dict[str, str] = {
     **v10.MODELS,
@@ -143,7 +145,14 @@ def _norm_claim_key(claim: str) -> str:
     return re.sub(r"\s+", " ", body.casefold()).strip()[:120]
 
 
-def _normalize_finding(finding: dict[str, Any], voter_label: str, *, force_verdict: str | None = None, prefix: str = "") -> dict[str, Any]:
+def _normalize_finding(
+    finding: dict[str, Any],
+    voter_label: str,
+    *,
+    force_verdict: str | None = None,
+    prefix: str = "",
+    detector_id: str = METHOD,
+) -> dict[str, Any]:
     claim = str(finding.get("claim") or "[other] visual detail").strip()
     if not _KIND_RE.match(claim):
         kind = str(finding.get("kind") or "other").strip().lower()
@@ -151,7 +160,7 @@ def _normalize_finding(finding: dict[str, Any], voter_label: str, *, force_verdi
     ev = str(finding.get("evidence") or "").strip()
     ev_out = f"[{voter_label}] {prefix}{ev}".strip() if ev else f"[{voter_label}] {prefix}".strip()
     out: dict[str, Any] = {
-        "detector_id": METHOD,
+        "detector_id": detector_id,
         "claim": claim,
         "verdict": force_verdict or str(finding.get("verdict") or "uncertain"),
         "evidence": ev_out,
@@ -234,6 +243,9 @@ def combine_jury_votes(
     gemma4_res: tuple[dict[str, Any] | None, list[dict[str, Any]] | None] | None = None,
     *,
     voter_errors: dict[str, str] | None = None,
+    tiebreaker_name: str = "gemma4_12b",
+    tiebreaker_label: str = "Gemma-4-12B-HD",
+    method_id: str = METHOD,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Pure unweighted 2-of-3 majority fusion with grounded evidence and bounding-box merging."""
     a10, f10 = v10_res
@@ -266,26 +278,26 @@ def combine_jury_votes(
         agreeing = ["v10_qwen3", "internvl35"]
         agree_sources = []
     else:
-        # Disagreement (1-1 tie): Voter 3 Gemma-4-12B breaks the tie.
+        # Disagreement (1-1 tie): Voter 3 (Local Gemma-4-12B or API model) breaks the tie.
         if bg4:
             route = "tie_break_flag"
             final_flag = True
             if b10:
-                agreeing = ["v10_qwen3", "gemma4_12b"]
+                agreeing = ["v10_qwen3", tiebreaker_name]
                 agree_sources = [
                     ("Qwen3-VL+DINO", a10, f10),
-                    ("Gemma-4-12B-HD", ag4, fg4),
+                    (tiebreaker_label, ag4, fg4),
                 ]
             else:
-                agreeing = ["internvl35", "gemma4_12b"]
+                agreeing = ["internvl35", tiebreaker_name]
                 agree_sources = [
                     ("InternVL3.5+DINO", aiv, fiv),
-                    ("Gemma-4-12B-HD", ag4, fg4),
+                    (tiebreaker_label, ag4, fg4),
                 ]
         else:
             route = "tie_break_clean"
             final_flag = False
-            agreeing = ["internvl35" if not biv else "v10_qwen3", "gemma4_12b"] if g4_invoked else []
+            agreeing = ["internvl35" if not biv else "v10_qwen3", tiebreaker_name] if g4_invoked else []
             agree_sources = []
 
     findings: list[dict[str, Any]] = []
@@ -297,7 +309,7 @@ def combine_jury_votes(
             for item in _contradicted_findings(vfindings):
                 key = _norm_claim_key(str(item.get("claim") or ""))
                 # Keep distinct findings (or attach second voter's corroborating evidence if same span)
-                norm = _normalize_finding(item, label)
+                norm = _normalize_finding(item, label, detector_id=method_id)
                 if key and key in seen_claims:
                     for existing in findings:
                         if _norm_claim_key(existing["claim"]) == key:
@@ -322,6 +334,7 @@ def combine_jury_votes(
                         dissent_label,
                         force_verdict="uncertain",
                         prefix="Hội đồng 2/3 không xác nhận mâu thuẫn (chỉ 1/3 giám khảo cảnh báo): ",
+                        detector_id=method_id,
                     )
                 )
         else:
@@ -330,7 +343,7 @@ def combine_jury_votes(
             for label, src in (("InternVL3.5+DINO", fiv), ("Qwen3-VL+DINO", f10)):
                 for item in (src or []):
                     if item.get("verdict") in ("supported", "uncertain"):
-                        picked.append(_normalize_finding(item, label))
+                        picked.append(_normalize_finding(item, label, detector_id=method_id))
                         if len(picked) >= 4:
                             break
                 if picked:
@@ -340,7 +353,7 @@ def combine_jury_votes(
     if not findings:
         findings.append(
             dict(
-                detector_id=METHOD,
+                detector_id=method_id,
                 claim="[other] Đã kiểm tra toàn bộ câu trả lời",
                 verdict="supported" if not partial else "uncertain",
                 evidence=(
@@ -377,14 +390,14 @@ def combine_jury_votes(
 
     scope_notes = [
         (
-            f"Hội đồng 3 họ mô hình (Qwen3-VL-4B · InternVL3.5-8B · Gemma-4-12B-HD): "
+            f"Tri-Jury v1 (Qwen3-VL-4B · InternVL3.5-8B · phân xử: {tiebreaker_label}): "
             f"{route} (phiếu: v10={int(b10)}, internvl={int(biv)}, "
-            f"gemma4={'chưa cần gọi' if bg4 is None else int(bg4)})."
+            f"tiebreaker={'chưa cần gọi' if bg4 is None else int(bg4)})."
         )
     ]
 
     audit: dict[str, Any] = {
-        "method": METHOD,
+        "method": method_id,
         "direct": direct,
         "main": main_val,
         "reason": main_reason,
@@ -399,7 +412,9 @@ def combine_jury_votes(
             "route": route,
             "final_flag": final_flag,
             "gemma4_invoked": g4_invoked,
-            "votes": {"v10": b10, "internvl": biv, "gemma4": bg4},
+            "tiebreaker_invoked": g4_invoked,
+            "tiebreaker_label": tiebreaker_label,
+            "votes": {"v10": b10, "internvl": biv, "gemma4": bg4, "tiebreaker": bg4},
             "agreeing_voters": agreeing,
             "voter_methods": {
                 "v10": (a10 or {}).get("method", v10.METHOD),
@@ -422,6 +437,8 @@ class Models:
     def __init__(
         self,
         *,
+        tiebreaker: str = "gemma4",
+        api_config: dict[str, Any] | None = None,
         v10_factory: Callable[[], Any] | None = None,
         internvl_factory: Callable[[], Any] | None = None,
         gemma4_factory: Callable[[], Any] | None = None,
@@ -429,6 +446,21 @@ class Models:
         internvl_verify: Callable[..., tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
         gemma4_verify: Callable[..., tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
     ):
+        self.tiebreaker = (tiebreaker or "gemma4").strip().lower()
+        if self.tiebreaker not in ("gemma4", "api"):
+            raise ValueError(f"Unsupported Tri-Jury tiebreaker: {tiebreaker}")
+        self.api_config = dict(api_config or {})
+        self.method_id = METHOD_API if self.tiebreaker == "api" else METHOD
+        if self.tiebreaker == "api":
+            prov = (self.api_config.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
+            defaults = api_det.PROVIDER_DEFAULTS.get(prov, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
+            mname = (self.api_config.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
+            self.tiebreaker_name = f"api_{prov}"
+            self.tiebreaker_label = f"API ({mname})"
+        else:
+            self.tiebreaker_name = "gemma4_12b"
+            self.tiebreaker_label = "Gemma-4-12B-HD"
+
         self._v10_factory = v10_factory
         self._internvl_factory = internvl_factory
         self._gemma4_factory = gemma4_factory
@@ -436,9 +468,12 @@ class Models:
         self.internvl_verify = internvl_verify or (
             lambda q, a, img, m: atom.verify(q, a, img, m, run_direct_audit=True)
         )
-        self.gemma4_verify = gemma4_verify or (
-            lambda q, a, img, m: g4.verify(q, a, img, m, enable_small_count_probe=False)
-        )
+        if gemma4_verify is not None:
+            self.gemma4_verify = gemma4_verify
+        elif self.tiebreaker == "api":
+            self.gemma4_verify = lambda q, a, img, m: api_det.verify(q, a, img, m)
+        else:
+            self.gemma4_verify = lambda q, a, img, m: g4.verify(q, a, img, m, enable_small_count_probe=False)
         self._active_name: str | None = None
         self._active_model: Any = None
 
@@ -468,6 +503,14 @@ class Models:
         if name == "gemma4":
             if self._gemma4_factory is not None:
                 return self._gemma4_factory()
+            if self.tiebreaker == "api":
+                return api_det.Models(
+                    provider=self.api_config.get("provider") or api_det.DEFAULT_PROVIDER,
+                    base_url=self.api_config.get("base_url") or None,
+                    model=self.api_config.get("model") or None,
+                    vision_mode=self.api_config.get("vision_mode") or "auto",
+                    load_dino=True,
+                )
             with _temp_env(
                 VLM_DINO_CACHE_DIR=_default_dino_cache_dir(),
                 HF_HUB_OFFLINE=os.getenv("HF_HUB_OFFLINE", "1"),
@@ -529,7 +572,16 @@ def verify(
             errors["gemma4"] = f"{type(err).__name__}: {str(err)[:160]}"
             g4_res = (None, [])
 
-    return combine_jury_votes(rgb.size, v10_res, iv_res, g4_res, voter_errors=errors)
+    return combine_jury_votes(
+        rgb.size,
+        v10_res,
+        iv_res,
+        g4_res,
+        voter_errors=errors,
+        tiebreaker_name=models.tiebreaker_name,
+        tiebreaker_label=models.tiebreaker_label,
+        method_id=models.method_id,
+    )
 
 
 def verify_batch(
@@ -612,5 +664,8 @@ def verify_batch(
             iv_map[iid],
             g4_map.get(iid),
             voter_errors=err_map[iid],
+            tiebreaker_name=mgr.tiebreaker_name,
+            tiebreaker_label=mgr.tiebreaker_label,
+            method_id=mgr.method_id,
         )
     return results

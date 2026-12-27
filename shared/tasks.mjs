@@ -19,34 +19,51 @@ export const MMHAL_BACKENDS = [
   {
     id: 'tri-jury',
     detector_id: 'mmhal-tri-jury-v1',
-    label: 'Hội đồng 3 họ cục bộ (Tri-Jury v1 — Khuyên dùng)',
-    description: 'Qwen3-VL-4B + InternVL3.5-8B, gọi Gemma-4-12B-HD phân xử khi bất đồng + Grounding DINO.',
+    label: 'Tri-Jury v1 · Phân xử bằng Gemma-4-12B cục bộ (Mặc định)',
+    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), dùng Gemma-4-12B-HD cục bộ phân xử khi 2 giám khảo bất đồng.',
   },
   {
-    id: 'gemma4-local',
-    detector_id: 'mmhal-gemma4-vg-v1',
-    label: 'Gemma-4-12B cục bộ (1 model HD + DINO)',
-    description: 'Chạy trực tiếp Gemma-4-12B-IT (560-HD Thinking) cục bộ + Grounding DINO định vị vùng ảnh.',
-  },
-  {
-    id: 'api-judge',
-    detector_id: 'mmhal-api-judge-v1',
-    label: 'Mô hình API (Beeknoee DeepSeek Free / OpenAI-compatible)',
-    description: 'Gọi API tương thích OpenAI (hỗ trợ sẵn Beeknoee miễn phí; tự động nối VLM cục bộ đọc ảnh nếu model API chỉ hỗ trợ văn bản).',
+    id: 'tri-jury-api',
+    detector_id: 'mmhal-tri-jury-api-v1',
+    label: 'Tri-Jury v1 · Phân xử bằng Mô hình API (Gemini / OpenAI-compatible)',
+    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), chỉ gọi Mô hình API phân xử trên ~30% ca bất đồng (hỗ trợ sẵn Google Gemini và API tương thích OpenAI).',
   },
 ];
 
-export const BEEKNOEE_DEFAULTS = {
-  provider: 'beeknoee',
-  base_url: 'https://platform.beeknoee.com/v1',
-  model: 'bee-tok/deepseek-v4.1-flash-1214',
-  vision_mode: 'auto',
+export const API_PROVIDER_PRESETS = {
+  gemini: {
+    provider: 'gemini',
+    label: 'Google Gemini (AI Studio / Google Cloud $10 credit)',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    vision_mode: 'api_vision',
+    key_placeholder: 'AIza...',
+  },
+  beeknoee: {
+    provider: 'beeknoee',
+    label: 'Beeknoee (DeepSeek / OpenAI-compatible)',
+    base_url: 'https://platform.beeknoee.com/v1',
+    model: 'bee-tok/deepseek-v4.1-flash-1214',
+    vision_mode: 'auto',
+    key_placeholder: 'sk-bee-...',
+  },
+  'openai-compatible': {
+    provider: 'openai-compatible',
+    label: 'OpenAI-compatible tùy chỉnh',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    vision_mode: 'auto',
+    key_placeholder: 'API key...',
+  },
 };
+
+export const GEMINI_DEFAULTS = API_PROVIDER_PRESETS.gemini;
+export const BEEKNOEE_DEFAULTS = API_PROVIDER_PRESETS.beeknoee;
 
 export function mmhalType(finding) {
   if (![
     'mmhal-grounded-v3', 'mmhal-visual-v4', 'mmhal-visual-v5', 'mmhal-visual-v6', 'mmhal-visual-v10',
-    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-api-judge-v1',
+    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1', 'mmhal-api-judge-v1',
   ].includes(finding.detector_id)) return null;
   return mmhalLabels[finding.claim.match(/^\[(\w+)\]/)?.[1]] ?? mmhalLabels.other;
 }

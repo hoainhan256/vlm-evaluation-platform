@@ -9,16 +9,15 @@
 
 ## MMHal riêng cho lượt local và Shengcao1006/MMHal-Bench
 
-### Tri-Jury v1 (Mặc định) · Gemma-4 Local · API Judge (Beeknoee / OpenAI-compatible)
+### Tri-Jury v1 (Phương pháp chốt duy nhất — 2 tùy chọn giám khảo phân xử)
 
-Worker (`worker/detect_mmhal.py`) và giao diện Web (`MMHalDetect.jsx`) hỗ trợ 3 chế độ kiểm chứng MMHal độc lập với điểm benchmark và đáp án chuẩn, mỗi chế độ lưu file sidecar riêng để không lẫn cache:
+Worker (`worker/detect_mmhal.py`) và giao diện Web (`MMHalDetect.jsx`) sử dụng thống nhất kiến trúc **Tri-Jury v1** (`d03/mmhal_jury.py`: Giám khảo 1 `d03/mmhal_v10.py` + Giám khảo 2 `d03/mmhal_atom.py` `InternVL3.5-8B`, chỉ gọi Giám khảo 3 phân xử trên `~30%` ca bất đồng) với 2 tùy chọn cho Giám khảo 3 (lưu sidecar riêng để không lẫn cache):
 
-1. **`tri-jury` (`mmhal-tri-jury-v1`, mặc định — `d04-mmhal-tri-jury-v1.json`):** Hội đồng 3 họ mô hình độc lập đoản mạch (`d03/mmhal_jury.py`): Giám khảo 1 `d03/mmhal_v10.py` (`Qwen3-VL-4B` + `SmolVLM2` + DINO) + Giám khảo 2 `d03/mmhal_atom.py` (`InternVL3.5-8B` + DINO), chỉ gọi Giám khảo 3 `d03/mmhal_gemma4.py` (`Gemma-4-12B-IT` 560-HD Thinking + DINO) khi 1 và 2 bất đồng (`~30%` mẫu). Đỉnh VRAM `<= 7.1 GiB` trên GPU 8 GB.
-   - Đánh giá niêm phong trên 192 mẫu `Qwen3 + Phi4` (review GPT-6): **Recall 80.0% (40/50)**, FP 11/115, Precision 78.4%, F1 79.2%, khớp chi tiết 40/40 (100%), bounding box 36/40 (90%).
-   - Đối chiếu trên 164 mẫu đồng thuận 2 người độc lập (`κ = 0.7524`): **Recall 64.9% (48/74)**, FP 7/90, **Precision 87.3%**, **F1 74.4%**, `κ = 0.584`.
+1. **`tri-jury` (`mmhal-tri-jury-v1`, mặc định — `d04-mmhal-tri-jury-v1.json`):** Giám khảo 3 phân xử bằng **`Gemma-4-12B-IT` 560-HD cục bộ** + DINO (`<= 7.1 GiB` VRAM trên GPU 8 GB).
+   - Bộ 192 mẫu `Qwen3 + Phi4` (review GPT-6): **Recall 80.0% (40/50)**, FP 11/115, Precision 78.4%, F1 79.2%, khớp chi tiết 40/40 (100%), bounding box 36/40 (90%).
+   - 164 mẫu đồng thuận 2 người độc lập (`κ = 0.7524`): **Recall 64.9% (48/74)**, FP 7/90, **Precision 87.3%**, **F1 74.4%**, `κ = 0.584`.
    - Chuyển giao ngoài họ `SmolVLM2` (96 mẫu): **Recall 91.2% (31/34)**, **Precision 93.9% (2/37 FP)**, **F1 92.5%**, bounding box 31/31 (100%), `0 OOM / 0 TechErr`.
-2. **`gemma4-local` (`mmhal-gemma4-vg-v1` — `d04-mmhal-gemma4-local-v1.json`):** Chạy trực tiếp `Gemma-4-12B-IT` 560-HD cục bộ + DINO (`d03/mmhal_gemma4.py`, 1 model duy nhất, `<= 6.6 GiB` VRAM).
-3. **`api-judge` (`mmhal-api-judge-v1` — `d04-mmhal-api-judge-v1.json`):** Gọi API tương thích OpenAI (`d03/mmhal_api.py`), tích hợp sẵn cấu hình **Beeknoee miễn phí** (`https://platform.beeknoee.com/v1`, mặc định `bee-tok/deepseek-v4.1-flash-1214`). Đặt `BEEKNOEE_API_KEY` hoặc `MMHAL_API_KEY` trong `.env` (hoặc nhập tạm thời trên giao diện; không lưu vào DB, sidecar hay Git). Ở chế độ đọc ảnh `auto`, hệ thống ưu tiên Vision API trực tiếp và tự động chuyển sang cơ chế VLM cục bộ đọc ảnh mù + API phân tích nếu model API chỉ hỗ trợ văn bản.
+2. **`tri-jury-api` (`mmhal-tri-jury-api-v1` — `d04-mmhal-tri-jury-api-v1.json`):** Giám khảo 3 phân xử bằng **Mô hình API** (`d03/mmhal_api.py`), hỗ trợ sẵn preset **Google Gemini** (`https://generativelanguage.googleapis.com/v1beta/openai`, mặc định `gemini-2.5-flash` / `gemini-2.5-pro`, `max_tokens=1500/2048` cho thinking) và mọi endpoint OpenAI-compatible (gồm Beeknoee). Đặt `GEMINI_API_KEY` hoặc `MMHAL_API_KEY` trong `.env` hoặc nhập trực tiếp trên giao diện (không lưu vào DB/sidecar/Git). Vì chỉ gọi API trên `~30%` ca bất đồng, chi phí API giảm ~70%.
 
 ### V10 · kiểm chứng từng chi tiết trên ảnh (được giữ nguyên làm Giám khảo 1)
 

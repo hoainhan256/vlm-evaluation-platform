@@ -252,6 +252,30 @@ class TestMMHalJury(unittest.TestCase):
             self.assertEqual(by_id["hf-0002"]["audit"]["jury"]["route"], "agree_clean")
             self.assertFalse(any(f["verdict"] == "contradicted" for f in by_id["hf-0002"]["findings"]))
 
+    def test_tri_jury_api_tiebreaker_mode_short_circuits_and_labels_gemini(self):
+        api_calls = []
+        mgr = jury.Models(
+            tiebreaker="api",
+            api_config={"provider": "gemini", "model": "gemini-2.5-flash"},
+            v10_factory=lambda: "m10",
+            internvl_factory=lambda: "miv",
+            gemma4_factory=lambda: "mapi",
+            v10_verify=lambda q, a, img, m: _clean("mmhal-visual-v10"),
+            internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[count] five dogs", "Only 2 dogs") if "disagree" in q else _clean("mmhal-atom-v17"),
+            gemma4_verify=lambda q, a, img, m: api_calls.append(q) or _contrad("mmhal-api-judge-v1", "[count] five dogs", "Only 2 visible", [[10, 10, 80, 80]]),
+        )
+        # Agree clean -> API tie-breaker NOT called!
+        a1, _ = jury.verify("agree clean", "Two dogs.", _mk_img(), mgr)
+        self.assertEqual(a1["method"], jury.METHOD_API)
+        self.assertEqual(len(api_calls), 0)
+        # Disagreement -> Gemini API tie-breaker called and labeled cleanly!
+        a2, f2 = jury.verify("disagree case", "Five dogs.", _mk_img(), mgr)
+        self.assertEqual(len(api_calls), 1)
+        self.assertEqual(a2["method"], jury.METHOD_API)
+        self.assertEqual(a2["jury"]["tiebreaker_label"], "API (gemini-2.5-flash)")
+        self.assertEqual(f2[0]["detector_id"], jury.METHOD_API)
+        self.assertIn("API (gemini-2.5-flash)", f2[0]["evidence"])
+
 
 if __name__ == "__main__":
     unittest.main()

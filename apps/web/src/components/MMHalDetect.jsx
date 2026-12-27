@@ -1,4 +1,4 @@
-import { BEEKNOEE_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan, labels } from '../../../../shared/tasks.mjs';
+import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan, labels } from '../../../../shared/tasks.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { usePolling } from '../benchmark/usePolling';
 
@@ -20,17 +20,17 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [count, setCount] = useState('');
   const [error, setError] = useState('');
   const [backend, setBackend] = useState('tri-jury');
-  const [apiProvider, setApiProvider] = useState(BEEKNOEE_DEFAULTS.provider);
-  const [apiBaseUrl, setApiBaseUrl] = useState(BEEKNOEE_DEFAULTS.base_url);
-  const [apiModel, setApiModel] = useState(BEEKNOEE_DEFAULTS.model);
-  const [apiVisionMode, setApiVisionMode] = useState(BEEKNOEE_DEFAULTS.vision_mode);
+  const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
+  const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
+  const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
+  const [apiVisionMode, setApiVisionMode] = useState(GEMINI_DEFAULTS.vision_mode);
   const [apiKey, setApiKey] = useState('');
   const seenResult = useRef('');
   const mmhal = isMMHal(run);
 
   const queryParams = mmhal ? new URLSearchParams({
     backend,
-    ...(backend === 'api-judge' ? {
+    ...(backend === 'tri-jury-api' ? {
       api_provider: apiProvider,
       api_base_url: apiBaseUrl,
       api_model: apiModel,
@@ -55,7 +55,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const canInspectSelected = selected && canInspect(selected) && (selected.status === 'completed'
     || (selected.status === 'failed' && !selected.metadata.hub_protocol));
   const selectedBackendMeta = MMHAL_BACKENDS.find((item) => item.id === backend) ?? MMHAL_BACKENDS[0];
-  const apiReady = backend !== 'api-judge' || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
+  const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
+  const apiReady = backend !== 'tri-jury-api' || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
 
   useEffect(() => {
@@ -70,9 +71,11 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
   function onProviderChange(nextProvider) {
     setApiProvider(nextProvider);
-    if (nextProvider === 'beeknoee') {
-      setApiBaseUrl(data?.beeknoee_defaults?.base_url || BEEKNOEE_DEFAULTS.base_url);
-      setApiModel(data?.beeknoee_defaults?.model || BEEKNOEE_DEFAULTS.model);
+    const preset = API_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setApiBaseUrl(preset.base_url);
+      setApiModel(preset.model);
+      setApiVisionMode(preset.vision_mode);
     }
   }
 
@@ -83,7 +86,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       const payload = mmhal ? {
         ...selection,
         backend,
-        ...(backend === 'api-judge' ? {
+        ...(backend === 'tri-jury-api' ? {
           api_provider: apiProvider,
           api_base_url: apiBaseUrl.trim(),
           api_model: apiModel.trim(),
@@ -109,7 +112,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           <p>{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
           <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
             <label>
-              Bộ giám khảo MMHal
+              Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)
               <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
                 {MMHAL_BACKENDS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
@@ -117,39 +120,40 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
               </select>
             </label>
           </div>
-          {backend === 'api-judge' && (
+          {backend === 'tri-jury-api' && (
             <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.6rem' }}>
               <label>
-                Nhà cung cấp API
+                Nhà cung cấp API phân xử
                 <select value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
-                  <option value="beeknoee">Beeknoee (DeepSeek miễn phí)</option>
-                  <option value="openai-compatible">OpenAI-compatible tùy chỉnh</option>
+                  {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                    <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                  ))}
                 </select>
               </label>
               <label>
                 API Base URL
                 <input type="url" value={apiBaseUrl} disabled={busy}
-                  placeholder="https://platform.beeknoee.com/v1"
+                  placeholder={providerMeta.base_url}
                   onChange={(e) => setApiBaseUrl(e.target.value)} />
               </label>
               <label>
                 Model ID
                 <input type="text" value={apiModel} disabled={busy}
-                  placeholder="bee-tok/deepseek-v4.1-flash-1214"
+                  placeholder={providerMeta.model}
                   onChange={(e) => setApiModel(e.target.value)} />
               </label>
               <label>
                 Chế độ đọc ảnh
                 <select value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
+                  <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
                   <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
-                  <option value="api_vision">Chỉ Vision API (model hỗ trợ ảnh)</option>
                   <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
                 </select>
               </label>
               <label>
                 API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}
                 <input type="password" value={apiKey} disabled={busy} autoComplete="off"
-                  placeholder={data?.api_key_configured ? 'Đang dùng BEEKNOEE_API_KEY / MMHAL_API_KEY' : 'sk-bee-...'}
+                  placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
                   onChange={(e) => setApiKey(e.target.value)} />
               </label>
             </div>
@@ -184,7 +188,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           </button>
         )}
       </div>
-      {backend === 'api-judge' && !apiReady && <p>Nhập API key (hoặc cấu hình <code>BEEKNOEE_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy chế độ API.</p>}
+      {backend === 'tri-jury-api' && !apiReady && <p>Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
       {remainingCount > 0 && !validCount && <p>Nhập số nguyên từ 1 đến {remainingCount}.</p>}
       {busy && <p role="status">{waiting && job.depends_on && job.status === 'queued'
         ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…' : 'Đang kiểm tra dữ liệu…'}</p>}
