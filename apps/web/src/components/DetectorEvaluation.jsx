@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { VerdictBadge } from './VerdictBadge';
 import { UiIcon } from './UiIcon.jsx';
+import { HelpTooltip } from './HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
 
 const LABELS = {
   false_premise: 'Có lỗi',
@@ -91,11 +93,14 @@ function EvaluationReport({ report, baseline }) {
       <div className="evaluation-table-wrap"><EvaluationMatrix matrix={overall.confusion_matrix} /></div>
       <section className="evaluation-samples" aria-label="Kết quả từng mẫu">
         <h2>Kết quả từng mẫu</h2>
-        <label htmlFor="d05-outcome">Lọc theo kết quả</label>
-        <select id="d05-outcome" value={filter} onChange={(event) => setFilter(event.target.value)}>
-          <option value="all">Tất cả</option>
-          {OUTCOMES.map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-        </select>
+        <div className="eval-control-row">
+          <label htmlFor="d05-outcome">Lọc theo kết quả</label>
+          <HelpTooltip {...TOOLTIPS.evaluationFilter} />
+          <select id="d05-outcome" value={filter} onChange={(event) => setFilter(event.target.value)}>
+            <option value="all">Tất cả</option>
+            {OUTCOMES.map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+          </select>
+        </div>
         <p className="muted" role="status">{filtered.length} / {samples.length} mẫu</p>
         {filtered.length > 0 ? <div className="evaluation-table-wrap">
           <table className="evaluation-cases">
@@ -137,11 +142,14 @@ function PairedEvaluation({ baseline }) {
         </table>
       </div>
       <p className="muted">Hai phiên bản detector kiểm tra cùng các câu trả lời đã lưu và được đối chiếu với cùng một bộ nhãn.</p>
-      <label htmlFor="d05-version">Chi tiết phiên bản </label>
-      <select id="d05-version" value={version} onChange={(event) => setVersion(event.target.value)}>
-        <option value="after">D03 v2</option>
-        <option value="before">D03 v1</option>
-      </select>
+      <div className="eval-control-row">
+        <label htmlFor="d05-version">Chi tiết phiên bản</label>
+        <HelpTooltip {...TOOLTIPS.d05Version} />
+        <select id="d05-version" value={version} onChange={(event) => setVersion(event.target.value)}>
+          <option value="after">D03 v2</option>
+          <option value="before">D03 v1</option>
+        </select>
+      </div>
       <EvaluationReport key={version} report={report} baseline={version === 'after' ? baseline : null} />
     </>
   );

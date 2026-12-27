@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { UiIcon } from '../components/UiIcon.jsx';
+import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
 
 const PROTOCOLS = [
   ['yes-no', 'Có / Không (Yes/No)'],
@@ -267,7 +269,11 @@ export function HuggingFaceSources({ backend, onCreated }) {
       {preview && (
         <fieldset className="panel hub-source">
           <legend>Cách chấm</legend>
-          {preview.preset ? <p className="panel-help">Giao thức đã chọn · {PRESET_PROTOCOLS[protocol]}</p> : <label className="field">Giao thức
+          {preview.preset ? <p className="panel-help">Giao thức đã chọn · {PRESET_PROTOCOLS[protocol]}</p> : <label className="field">
+            <span className="field-label-row">
+              <span>Giao thức</span>
+              <HelpTooltip {...TOOLTIPS.hubProtocol} />
+            </span>
             <select value={protocol} disabled={Boolean(busy)}
               onChange={(event) => { setProtocol(event.target.value); setMapping(({ image, question }) => ({ image, question })); resetResult(); }}>
               {PROTOCOLS.filter(([id]) => id !== 'mmhal' || preview.columns.some(({ kind }) => kind === 'text-list'))
@@ -301,7 +307,11 @@ export function HuggingFaceSources({ backend, onCreated }) {
           <legend>Phạm vi và nơi chạy</legend>
           <p className="panel-help">Đã kiểm tra tương thích sơ bộ trên {result.rowsChecked} mẫu xem trước.</p>
           <div className="field-row">
-            <label className="field">Nơi chạy
+            <label className="field">
+              <span className="field-label-row">
+                <span>Nơi chạy</span>
+                <HelpTooltip {...TOOLTIPS.hubExecution} />
+              </span>
               <select value={execution} disabled={Boolean(busy)} onChange={(event) => setExecution(event.target.value)}>
                 <option value="local">Local</option>
                 <option value="kaggle" disabled={!availability?.kaggle}>Kaggle</option>

@@ -5,6 +5,8 @@ import { sampleIdFor } from './catalog.js';
 import { buildJobPayload } from './jobs.js';
 import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validateScope } from './selection.js';
 import { UiIcon } from '../components/UiIcon.jsx';
+import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
 
 const LARGE_RUN = 100;
 const FIRST_TRIAL_MAX = 8;
@@ -142,7 +144,7 @@ function ScopeFieldset({ scope, onChange, dataset, check }) {
   const { errors } = check;
   return (
     <fieldset className="panel">
-      <legend><span className="form-step-number">03</span><UiIcon name="layers" size={18} />Phạm vi mẫu</legend>
+      <legend><span className="form-step-number">03</span><UiIcon name="layers" size={18} />Phạm vi mẫu<HelpTooltip {...TOOLTIPS.scopeMode} /></legend>
       <div className="segmented">
         {SCOPE_MODES.map((mode) => (
           <label key={mode.id} className={scope.mode === mode.id ? 'is-checked' : ''}>
@@ -299,9 +301,12 @@ export function CreateBenchmarkView({ backend, onCreated }) {
           : 'Chọn model và dataset đã cấu hình trên máy.'}</p>
       </section>
       {backend.mode === 'http' && (
-        <div className="segmented" aria-label="Nguồn benchmark">
-          <button type="button" className="secondary" aria-pressed={showHub} onClick={() => setSource('hub')}>Hugging Face</button>
-          <button type="button" className="secondary" aria-pressed={!showHub} onClick={() => setSource('preset')}>Cấu hình cục bộ</button>
+        <div className="source-bar">
+          <div className="segmented" aria-label="Nguồn benchmark">
+            <button type="button" className="secondary" aria-pressed={showHub} onClick={() => setSource('hub')}>Hugging Face</button>
+            <button type="button" className="secondary" aria-pressed={!showHub} onClick={() => setSource('preset')}>Cấu hình cục bộ</button>
+          </div>
+          <HelpTooltip {...TOOLTIPS.benchmarkSource} />
         </div>
       )}
       {showHub && <HuggingFaceSources backend={backend} onCreated={onCreated} />}

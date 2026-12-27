@@ -1,6 +1,8 @@
 import { CASE_FILTERS, filterCases, summarizeCases } from '../lib/cases';
 import { verdictShort } from '../labels';
 import { UiIcon } from './UiIcon.jsx';
+import { HelpTooltip } from './HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
 
 const VERDICT_ICONS = { contradicted: 'triangleAlert', supported: 'check', uncertain: 'clock' };
 
@@ -26,7 +28,10 @@ export function CaseList({ cases, filter, onFilterChange, caseId, onSelect }) {
         })}
       </div>
 
-      <h2>Ca ({visible.length})</h2>
+      <div className="case-list-head">
+        <h2>Ca ({visible.length})</h2>
+        <HelpTooltip {...TOOLTIPS.caseFilters} />
+      </div>
       {visible.length === 0 && <p className="muted">Không có ca khớp bộ lọc.</p>}
 
       {visible.map((item) => (

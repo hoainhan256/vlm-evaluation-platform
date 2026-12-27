@@ -2,6 +2,8 @@ import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan
 import { useEffect, useRef, useState } from 'react';
 import { usePolling } from '../benchmark/usePolling';
 import { UiIcon } from './UiIcon.jsx';
+import { HelpTooltip } from './HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -116,18 +118,30 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           <p className="detect-controls-desc">{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
           <div className="detect-config">
             <label className="detect-field">
-              <span>Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)</span>
+              <span className="field-label-row">
+                <span>Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)</span>
+                <HelpTooltip {...TOOLTIPS.mmhalBackend} />
+              </span>
               <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
                 {MMHAL_BACKENDS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
                 ))}
               </select>
             </label>
+            <p className="detect-mode-hint">
+              <UiIcon name={backend === 'tri-jury' ? 'shield' : 'sparkles'} size={16} />
+              <span>{backend === 'tri-jury'
+                ? 'Khuyên dùng khi muốn chạy 100% offline trên máy, miễn phí và bảo mật tuyệt đối ảnh gốc.'
+                : 'Khuyên dùng khi muốn phân xử nhanh hơn ở ~30% ca bất đồng bằng mô hình đám mây (VD: Gemini 2.5 Flash/Pro).'}</span>
+            </p>
           </div>
           {backend === 'tri-jury-api' && (
             <div className="detect-api-grid">
               <label className="detect-field">
-                <span>Nhà cung cấp API phân xử</span>
+                <span className="field-label-row">
+                  <span>Nhà cung cấp API phân xử</span>
+                  <HelpTooltip {...TOOLTIPS.apiProvider} />
+                </span>
                 <select value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
                   {Object.values(API_PROVIDER_PRESETS).map((preset) => (
                     <option key={preset.provider} value={preset.provider}>{preset.label}</option>
@@ -135,7 +149,10 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                 </select>
               </label>
               <label className="detect-field">
-                <span>Chế độ đọc ảnh</span>
+                <span className="field-label-row">
+                  <span>Chế độ đọc ảnh</span>
+                  <HelpTooltip {...TOOLTIPS.apiVisionMode} />
+                </span>
                 <select value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
                   <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
                   <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
@@ -143,19 +160,28 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                 </select>
               </label>
               <label className="detect-field">
-                <span>API Base URL</span>
+                <span className="field-label-row">
+                  <span>API Base URL</span>
+                  <HelpTooltip {...TOOLTIPS.apiBaseUrl} />
+                </span>
                 <input type="url" value={apiBaseUrl} disabled={busy}
                   placeholder={providerMeta.base_url}
                   onChange={(e) => setApiBaseUrl(e.target.value)} />
               </label>
               <label className="detect-field">
-                <span>Model ID</span>
+                <span className="field-label-row">
+                  <span>Model ID</span>
+                  <HelpTooltip {...TOOLTIPS.apiModel} />
+                </span>
                 <input type="text" value={apiModel} disabled={busy}
                   placeholder={providerMeta.model}
                   onChange={(e) => setApiModel(e.target.value)} />
               </label>
               <label className="detect-field detect-field-wide">
-                <span>API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}</span>
+                <span className="field-label-row">
+                  <span>API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}</span>
+                  <HelpTooltip {...TOOLTIPS.apiKey} />
+                </span>
                 <input type="password" value={apiKey} disabled={busy} autoComplete="off"
                   placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
                   onChange={(e) => setApiKey(e.target.value)} />
@@ -175,7 +201,10 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       </div>
       <div className="detect-actions">
         <label className="detect-field detect-count">
-          <span>Số mẫu cần kiểm tra</span>
+          <span className="field-label-row">
+            <span>Số mẫu cần kiểm tra</span>
+            <HelpTooltip {...TOOLTIPS.detectActions} />
+          </span>
           <input type="number" min={1} max={remainingCount} step={1} value={count}
             placeholder={String(requestedCount)}
             disabled={busy || !remainingCount} onChange={(event) => setCount(event.target.value)} />

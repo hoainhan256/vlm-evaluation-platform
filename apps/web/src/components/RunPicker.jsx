@@ -1,7 +1,13 @@
+import { HelpTooltip } from './HelpTooltip.jsx';
+import { TOOLTIPS } from '../lib/tooltips.js';
+
 export function RunPicker({ runs, value, onChange }) {
   return (
     <label className="run-select">
-      Lượt chạy
+      <span className="field-label-row">
+        <span>Lượt chạy</span>
+        <HelpTooltip {...TOOLTIPS.runPicker} tone="dark" />
+      </span>
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         {runs.map((item) => (
           <option key={item.run_id} value={item.run_id}>
