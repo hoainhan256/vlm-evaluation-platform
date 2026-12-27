@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { VerdictBadge } from './VerdictBadge';
+import { UiIcon } from './UiIcon.jsx';
 
 const LABELS = {
   false_premise: 'Có lỗi',
@@ -17,6 +18,14 @@ const OUTCOMES = [
   ['technical_error', 'Lỗi kỹ thuật'],
   ['missing_prediction', 'Thiếu dự đoán'],
 ];
+
+function outcomeIcon(id) {
+  if (id === 'true_positive' || id === 'true_negative') return 'check';
+  if (id === 'false_negative' || id === 'false_positive') return 'triangleAlert';
+  if (id === 'uncertain_total') return 'clock';
+  if (id === 'technical_error' || id === 'missing_prediction') return 'xCircle';
+  return 'gauge';
+}
 
 function EvaluationMatrix({ matrix }) {
   const labels = Object.keys(LABELS);
@@ -71,7 +80,7 @@ function EvaluationReport({ report, baseline }) {
           {' '}{experiment.draft_reasons} lý do còn dạng nháp và {experiment.unidentified_reviewers} mẫu thiếu định danh người duyệt.</p>
       )}
       <section className="metrics" aria-label="Thống kê đánh giá detector">
-        {OUTCOMES.map(([id, label]) => <div key={id}><span>{label}</span><strong>{NUMBER.format(counts[id])}</strong></div>)}
+        {OUTCOMES.map(([id, label]) => <div key={id}><UiIcon className="kpi-icon" name={outcomeIcon(id)} size={24} /><span>{label}</span><strong>{NUMBER.format(counts[id])}</strong></div>)}
       </section>
       <p className="muted"><strong>{overall.ground_truth_distribution.false_premise - counts.true_positive}
         {' / '}{overall.ground_truth_distribution.false_premise} ca có lỗi chưa được phát hiện.</strong>
@@ -155,14 +164,25 @@ export function DetectorEvaluation() {
   }, []);
 
   return (
-    <main>
+    <main className="detector-evaluation-page">
       <section className="intro">
-        <h1>Kiểm thử detector</h1>
+        <h1><UiIcon name="shield" size={32} />Kiểm thử detector</h1>
         <p>Xem báo cáo D05 về độ chính xác của detector trên tập mẫu đã rà soát.</p>
-        <p><a href="#/detect">Chọn lượt benchmark để chạy Detect ảo giác</a></p>
       </section>
       {report ? (report.after ? <PairedEvaluation baseline={report} /> : <EvaluationReport report={report} />) : error
-        ? <p className="notice" role="alert">{error}</p> : <p role="status">Đang đọc kết quả D05…</p>}
+        ? (error.startsWith('Chưa có kết quả D05 cục bộ') ? (
+          <section className="route-empty detector-empty-state" aria-labelledby="detector-empty-title">
+            <span className="route-empty-icon"><UiIcon name="shield" size={32} /></span>
+            <div className="route-empty-copy">
+              <span className="route-empty-eyebrow">Báo cáo D05</span>
+              <h2 id="detector-empty-title">Chưa có báo cáo kiểm thử</h2>
+              <p>D05 đo độ chính xác của detector trên các mẫu đã được review và có kết quả Detect tương ứng.</p>
+              <p>Để tạo báo cáo, cần có tập mẫu đã review cùng đầu ra detector được lưu từ lượt benchmark phù hợp.</p>
+              <a className="primary route-empty-action" href="#/detect">Mở Detect ảo giác</a>
+            </div>
+          </section>
+        ) : <p className="notice notice-error" role="alert">{error}</p>)
+        : <p role="status">Đang đọc kết quả D05…</p>}
     </main>
   );
 }

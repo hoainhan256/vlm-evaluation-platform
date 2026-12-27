@@ -5,9 +5,19 @@ import { CaseList } from './components/CaseList';
 import { RunPicker } from './components/RunPicker';
 import { MMHalDetect } from './components/MMHalDetect';
 import { DetectionSummary } from './components/DetectionSummary';
+import { UiIcon } from './components/UiIcon.jsx';
 import { CASE_FILTERS, filterCases, pickDefaultCase, toCase } from './lib/cases';
 import { formatMetric } from './lib/format';
 import { readUrlState, writeUrlState } from './lib/url';
+
+function metricIcon(key) {
+  const value = String(key).toLowerCase();
+  if (value.includes('precision')) return 'gauge';
+  if (value.includes('recall')) return 'scanEye';
+  if (value.includes('f1')) return 'activity';
+  if (value.includes('accuracy')) return 'check';
+  return 'chart';
+}
 
 export function App({ detectMode = false }) {
   const [initial] = useState(() => readUrlState());
@@ -115,22 +125,38 @@ export function App({ detectMode = false }) {
   }
 
   return (
-      <main>
-        <section className="intro">
-          <h1>{detectMode ? 'Phát hiện ảo giác' : 'Kết quả đánh giá mô hình'}</h1>
-          <p>{detectMode
-            ? 'Chọn mô hình, dataset và lượt benchmark đã lưu để kiểm tra câu trả lời theo giao thức tương ứng.'
-            : 'Xem điểm benchmark và đối chiếu từng câu trả lời với bằng chứng.'}</p>
-        </section>
+      <main className={detectMode ? 'detect-page' : 'results-page'}>
+        <div className={detectMode ? 'detect-page-heading' : 'results-heading'}>
+          <section className="intro">
+            <h1><UiIcon name={detectMode ? 'scanEye' : 'chart'} size={32} />{detectMode ? 'Phát hiện ảo giác' : 'Kết quả đánh giá mô hình'}</h1>
+            <p>{detectMode
+              ? 'Chọn mô hình, dataset và lượt benchmark đã lưu để kiểm tra câu trả lời theo giao thức tương ứng.'
+              : 'Tổng quan hiệu năng và kiểm tra chi tiết từng mẫu trong lượt đánh giá.'}</p>
+          </section>
+          {visibleRuns?.length > 0 && (
+            <RunPicker runs={visibleRuns} value={runId} onChange={changeRun} />
+          )}
+        </div>
 
         {error && (
           <p className="notice error" role="alert">{error}</p>
         )}
         {!error && !runs && <p role="status">Đang tải kết quả…</p>}
         {runs?.length === 0 && (
-          <p>{detectMode
-            ? 'Chưa có lượt benchmark đủ điều kiện. Hãy chạy benchmark trước.'
-            : 'Chưa có lượt chạy. Hãy nạp dữ liệu mẫu theo README.'}</p>
+          detectMode ? (
+            <section className="route-empty detect-empty-state" aria-labelledby="detect-empty-title">
+              <span className="route-empty-icon"><UiIcon name="scanEye" size={32} /></span>
+              <div className="route-empty-copy">
+                <span className="route-empty-eyebrow">Chưa sẵn sàng</span>
+                <h2 id="detect-empty-title">Chưa có lượt benchmark đủ điều kiện</h2>
+                <p>Detect cần một lượt benchmark đã lưu có câu trả lời và dữ liệu ảnh phù hợp để kiểm tra bằng chứng.</p>
+                <p>Hãy tạo lượt benchmark trước, sau đó quay lại đây để chọn lượt cần kiểm tra.</p>
+                <a className="primary route-empty-action" href="#/create">Tạo benchmark</a>
+              </div>
+            </section>
+          ) : (
+            <p>Chưa có lượt chạy. Hãy nạp dữ liệu mẫu theo README.</p>
+          )
         )}
 
         {detectMode && runs?.length > 0 && (
@@ -151,13 +177,38 @@ export function App({ detectMode = false }) {
             </label>
           </div>
         )}
-        {visibleRuns?.length > 0 && (
-          <RunPicker runs={visibleRuns} value={runId} onChange={changeRun} />
-        )}
-
         {run && (
           <>
-            {run.source === 'synthetic_demo' && (
+            {!detectMode && <section className="results-overview" aria-label="Tổng quan lượt benchmark">
+              {run.source === 'synthetic_demo' && (
+                <p className="notice">
+                  Dữ liệu giả lập dùng để thử giao diện. Điểm và nhận xét bên dưới là ví dụ minh họa.
+                </p>
+              )}
+              <div className="metrics">
+                <div>
+                  <UiIcon className="kpi-icon" name="image" size={24} />
+                  <span>Số mẫu có đầu ra</span>
+                  <strong>{run.progress.outputs} / {run.progress.requested}</strong>
+                </div>
+                {(run.benchmark?.metrics ?? []).map((metric) => (
+                  <div key={metric.key}>
+                    <UiIcon className="kpi-icon" name={metricIcon(metric.key)} size={24} />
+                    <span>{metric.label}</span>
+                    <strong>{formatMetric(metric)}</strong>
+                  </div>
+                ))}
+              </div>
+              {run.benchmark && (
+                <p className="protocol">
+                  Giao thức <code>{run.benchmark.protocol}</code>
+                  <span aria-hidden="true"> · </span>
+                  {run.benchmark.evaluated_samples} mẫu được chấm
+                </p>
+              )}
+            </section>}
+
+            {detectMode && run.source === 'synthetic_demo' && (
               <p className="notice">
                 Dữ liệu giả lập dùng để thử giao diện. Điểm và nhận xét bên dưới là ví dụ minh họa.
               </p>
@@ -168,27 +219,7 @@ export function App({ detectMode = false }) {
             {detectMode && <DetectionSummary cases={cases}
               errors={detection?.runId === run.run_id ? detection.errors : []} onInspect={inspectFinding} />}
 
-            {!detectMode && <div className="metrics">
-              <div>
-                <span>Số mẫu có đầu ra</span>
-                <strong>{run.progress.outputs} / {run.progress.requested}</strong>
-              </div>
-              {(run.benchmark?.metrics ?? []).map((metric) => (
-                <div key={metric.key}>
-                  <span>{metric.label}</span>
-                  <strong>{formatMetric(metric)}</strong>
-                </div>
-              ))}
-            </div>}
-
-            {!detectMode && run.benchmark && (
-              <p className="protocol">
-                Giao thức: <code>{run.benchmark.protocol}</code> ·{' '}
-                {run.benchmark.evaluated_samples} mẫu được chấm
-              </p>
-            )}
-
-            <div className="workspace">
+            <div className={`workspace${detectMode ? '' : ' results-workspace'}`}>
               <CaseList
                 cases={cases}
                 filter={filter}

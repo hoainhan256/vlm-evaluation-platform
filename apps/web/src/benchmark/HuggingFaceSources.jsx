@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { UiIcon } from '../components/UiIcon.jsx';
 
 const PROTOCOLS = [
   ['yes-no', 'Có / Không (Yes/No)'],
@@ -58,7 +59,7 @@ function RepositoryField({ kind, label, value, onChange, backend, disabled, chil
 
   return (
     <fieldset className="panel hub-source">
-      <legend>{label}</legend>
+      <legend><UiIcon name={kind === 'model' ? 'brain' : 'database'} size={18} />{label}</legend>
       {value ? (
         <div className="hub-selected">
           <div><span>Đã chọn</span><strong>{value}</strong></div>
@@ -74,7 +75,7 @@ function RepositoryField({ kind, label, value, onChange, backend, disabled, chil
               onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); search(); } }}
               onChange={(event) => { setMatches([]); setFeedback(null); setQuery(event.target.value); }} />
             <button type="button" className="secondary" disabled={disabled || searching || !term} onClick={() => search()}>
-              {searching ? 'Đang tìm…' : 'Tìm'}
+              <UiIcon name={searching ? 'activity' : 'search'} size={16} />{searching ? 'Đang tìm…' : 'Tìm'}
             </button>
           </div>
           {feedback?.text && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'field-error' : 'field-hint'}>
@@ -253,6 +254,16 @@ export function HuggingFaceSources({ backend, onCreated }) {
             onClick={() => split ? chooseSplit(selected) : loadSplits(dataset)}>Thử đọc lại dataset</button>
         )}
       </RepositoryField>
+      {!model && !dataset && (
+        <aside className="hub-empty-state" role="status">
+          <span className="hub-empty-icon"><UiIcon name="layers" size={24} /></span>
+          <div>
+            <span className="hub-empty-eyebrow">Bắt đầu cấu hình</span>
+            <h2>Chưa chọn model hoặc dataset</h2>
+            <p>Tìm một model và một dataset trên Hugging Face. Sau khi chọn, giao diện sẽ mở phần split, ánh xạ dữ liệu và kiểm tra tương thích bằng thông tin thật.</p>
+          </div>
+        </aside>
+      )}
       {preview && (
         <fieldset className="panel hub-source">
           <legend>Cách chấm</legend>

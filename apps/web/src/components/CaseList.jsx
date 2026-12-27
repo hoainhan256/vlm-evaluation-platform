@@ -1,5 +1,8 @@
 import { CASE_FILTERS, filterCases, summarizeCases } from '../lib/cases';
 import { verdictShort } from '../labels';
+import { UiIcon } from './UiIcon.jsx';
+
+const VERDICT_ICONS = { contradicted: 'triangleAlert', supported: 'check', uncertain: 'clock' };
 
 export function CaseList({ cases, filter, onFilterChange, caseId, onSelect }) {
   const visible = filterCases(cases, filter);
@@ -36,11 +39,9 @@ export function CaseList({ cases, filter, onFilterChange, caseId, onSelect }) {
           <span className="case-line">
             <strong>{item.sample_id}</strong>
             {item.verdict && (
-              <span
-                className={`dot ${item.verdict}`}
-                title={verdictShort[item.verdict]}
-                aria-label={verdictShort[item.verdict]}
-              />
+              <span className={`badge ${item.verdict}`} title={verdictShort[item.verdict]}>
+                <UiIcon name={VERDICT_ICONS[item.verdict]} size={16} />{verdictShort[item.verdict]}
+              </span>
             )}
           </span>
           <span>{item.question}</span>

@@ -1,20 +1,21 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App as ResultsView } from './App';
-import './styles.css';
 import './benchmark/benchmark.css';
+import './styles.css';
 import { CreateBenchmarkView } from './benchmark/CreateBenchmarkView.jsx';
 import { MonitorView } from './benchmark/MonitorView.jsx';
 import { createBackend } from './benchmark/client.js';
 import { DetectorEvaluation } from './components/DetectorEvaluation.jsx';
+import { UiIcon } from './components/UiIcon.jsx';
 
 const backend = createBackend();
 const VIEWS = [
-  { id: 'results', label: 'Kết quả' },
-  { id: 'create', label: 'Tạo benchmark' },
-  { id: 'monitor', label: 'Theo dõi' },
-  { id: 'detect', label: 'Detect ảo giác' },
-  { id: 'detector-evaluation', label: 'Kiểm thử detector' },
+  { id: 'results', label: 'Kết quả', icon: 'chart' },
+  { id: 'create', label: 'Tạo benchmark', icon: 'plusCircle' },
+  { id: 'monitor', label: 'Theo dõi', icon: 'activity' },
+  { id: 'detect', label: 'Detect ảo giác', icon: 'scanEye' },
+  { id: 'detector-evaluation', label: 'Kiểm thử detector', icon: 'shield' },
 ];
 
 function readRoute() {
@@ -36,13 +37,16 @@ function useHashRoute() {
 function App() {
   const [route, go] = useHashRoute();
   return (
-    <>
+    <div className={`app-shell app-shell-${route.view}`}>
       <header>
         <div className="masthead">
-          <strong>VLM Evaluation Lab</strong>
+          <strong><UiIcon name="brain" size={20} className="brand-icon" />VLM Evaluation Lab</strong>
           <nav className="main-tabs" aria-label="Chức năng chính">
             {VIEWS.map((item) => (
-              <a key={item.id} href={`#/${item.id}`} aria-current={route.view === item.id ? 'page' : undefined}>{item.label}</a>
+              <a key={item.id} href={`#/${item.id}`} aria-current={route.view === item.id ? 'page' : undefined}>
+                <UiIcon name={item.icon} size={18} />
+                <span>{item.label}</span>
+              </a>
             ))}
           </nav>
         </div>
@@ -52,7 +56,7 @@ function App() {
       {route.view === 'create' && <CreateBenchmarkView backend={backend} onCreated={(job) => go('monitor', job.job_id)} />}
       {route.view === 'monitor' && <MonitorView backend={backend} jobId={route.param} onSelect={(id) => go('monitor', id)} />}
       {route.view === 'detector-evaluation' && <DetectorEvaluation />}
-    </>
+    </div>
   );
 }
 

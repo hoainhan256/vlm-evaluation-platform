@@ -4,6 +4,9 @@ import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
 import { CaseStateNotice } from './CaseStateNotice';
 import { FindingCard } from './FindingCard';
+import { UiIcon } from './UiIcon.jsx';
+
+const STATUS_ICONS = { queued: 'clock', running: 'activity', completed: 'check', failed: 'xCircle' };
 
 function SampleImage({ imageRef, imageUrl, question, unavailable }) {
   const [broken, setBroken] = useState(false);
@@ -29,10 +32,10 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
     <article className="detail">
       <div className="detail-title">
         <kbd>{sample.sample_id}</kbd>
-        <span>{statusLabels[sample.status]}</span>
+        <span className={`status status-${sample.status}`}><UiIcon name={STATUS_ICONS[sample.status] ?? 'clock'} size={16} />{statusLabels[sample.status]}</span>
       </div>
 
-      <h2>{sample.question}</h2>
+      <h2><UiIcon name="scanEye" size={24} />{sample.question}</h2>
 
       <div className="sample-body">
         <div>
@@ -40,19 +43,24 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
             question={sample.question} unavailable={sample.metadata?.image_unavailable} />
           {mmmu && sample.metadata.image_count > 1 && <p>Ảnh xem trước ghép từ {sample.metadata.image_count} ảnh của câu hỏi.</p>}
         </div>
-        <div>
-          {mmmu && <><h3>Các lựa chọn</h3><ol type="A">
+        <div className="sample-content">
+          {mmmu && <section className="sample-field"><h3><UiIcon name="layers" size={16} />Các lựa chọn</h3><ol type="A">
             {sample.metadata.options.map((option, index) => <li key={index}>{option}</li>)}
-          </ol></>}
-          <h3>Câu trả lời mô hình</h3>
-          <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
+          </ol></section>}
 
-          <h3>Tham chiếu</h3>
-          <p>{sample.reference ?? 'Chưa có tham chiếu.'}</p>
+          <section className="sample-field">
+            <h3><UiIcon name="activity" size={16} />Câu trả lời mô hình</h3>
+            <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
+          </section>
+
+          <section className="sample-field">
+            <h3><UiIcon name="database" size={16} />Tham chiếu</h3>
+            <p>{sample.reference ?? 'Chưa có tham chiếu.'}</p>
+          </section>
 
           {sample.evaluation && (
-            <>
-              <h3>Kết quả chấm</h3>
+            <section className="sample-field">
+              <h3><UiIcon name="gauge" size={16} />Kết quả chấm</h3>
               {mmmu ? (
                 <p>{score.prediction ? (score.is_correct ? 'Đúng' : 'Sai') : 'Đầu ra không đúng định dạng lựa chọn.'}</p>
               ) : typeof score?.score === 'number' ? (
@@ -63,19 +71,19 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
               ) : (
                 <pre>{JSON.stringify(score, null, 2)}</pre>
               )}
-            </>
+            </section>
           )}
 
           {!mmmu && sample.metadata && Object.keys(sample.metadata).length > 0 && (
-            <>
-              <h3>Metadata</h3>
+            <section className="sample-field">
+              <h3><UiIcon name="code" size={16} />Metadata</h3>
               <pre>{JSON.stringify(sample.metadata, null, 2)}</pre>
-            </>
+            </section>
           )}
         </div>
       </div>
 
-      <><h3>Phát hiện theo mẫu</h3>
+      <><h3><UiIcon name="scanEye" size={16} />Phát hiện theo mẫu</h3>
         {sample.findings.length > 0 && <p>{planFor(sample).tasks.map((task) => labels[task]).join(' · ')}</p>}
         {detectionError
           ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>

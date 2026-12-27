@@ -5,16 +5,18 @@ import { formatDateTime, formatDuration, formatMetric, toMs } from './format.js'
 import { PHASE_LABELS, STATUS_LABELS, bucketStatuses, buildRetryPayload, isActive, summarizeProgress } from './jobs.js';
 import { describeSelection } from './selection.js';
 import { usePolling } from './usePolling.js';
+import { UiIcon } from '../components/UiIcon.jsx';
 
 const FAST_MS = 1000;
 const IDLE_MS = 5000;
 const PAGE_SIZE = 50;
 
 function StatusBadge({ status, phase }) {
+  const iconName = status === 'completed' ? 'check' : status === 'failed' ? 'xCircle' : status === 'running' ? 'activity' : 'clock';
   if (status === 'running' && phase === 'kaggle_queued') {
-    return <span className="status status-queued">Chờ GPU Kaggle</span>;
+    return <span className="status status-queued"><UiIcon name="clock" size={16} />Chờ GPU Kaggle</span>;
   }
-  return <span className={`status status-${status}`}>{STATUS_LABELS[status] ?? status}</span>;
+  return <span className={`status status-${status}`}><UiIcon name={iconName} size={16} />{STATUS_LABELS[status] ?? status}</span>;
 }
 
 function Meter({ progress, label }) {
@@ -359,7 +361,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
   return (
     <main className="benchmark">
       <section className="intro">
-        <h1>Theo dõi tiến độ</h1>
+        <h1><UiIcon name="activity" size={32} />Theo dõi tiến độ</h1>
         <p>Xem job đang chờ, đang chạy, hoàn tất hoặc thất bại, và các mẫu bị lỗi.</p>
       </section>
       <BackendNotice backend={backend} />
@@ -370,7 +372,14 @@ export function MonitorView({ backend, jobId, onSelect }) {
       {jobsPoll.loading && !jobsPoll.data && !jobsPoll.error && <p role="status">Đang tải danh sách job…</p>}
 
       {jobsPoll.data && jobs.length === 0 && (
-        <p className="empty">Chưa có job nào. <a href="#/create">Tạo benchmark</a> để bắt đầu.</p>
+        <section className="empty monitor-empty-state" aria-labelledby="monitor-empty-title">
+          <span className="monitor-empty-icon"><UiIcon name="clock" size={32} /></span>
+          <div className="empty-copy">
+            <h2 id="monitor-empty-title">Chưa có job nào</h2>
+            <p>Các lượt benchmark mới sẽ xuất hiện tại đây cùng trạng thái, tiến độ và số mẫu.</p>
+            <a className="empty-action primary" href="#/create"><UiIcon name="plusCircle" size={18} />Tạo benchmark</a>
+          </div>
+        </section>
       )}
 
       {jobs.length > 0 && (
