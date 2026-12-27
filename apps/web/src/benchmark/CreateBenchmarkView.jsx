@@ -4,6 +4,7 @@ import { HuggingFaceSources } from './HuggingFaceSources.jsx';
 import { sampleIdFor } from './catalog.js';
 import { buildJobPayload } from './jobs.js';
 import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validateScope } from './selection.js';
+import { UiIcon } from '../components/UiIcon.jsx';
 
 const LARGE_RUN = 100;
 const FIRST_TRIAL_MAX = 8;
@@ -51,17 +52,29 @@ function ModelFieldset({ models, value, onChange }) {
   );
   return (
     <fieldset className="panel">
-      <legend>Model</legend>
+      <legend><span className="form-step-number">01</span><UiIcon name="brain" size={18} />Model</legend>
       <p className="panel-help">Chọn một model đã có trên máy. Model chưa tải về không chọn được.</p>
-      <div className="choice-group">
-        <h3>Model chạy trên máy</h3>
-        {local.map(render)}
-      </div>
-      {fake.length > 0 && (
-        <div className="choice-group">
-          <h3>Model giả để thử luồng chạy</h3>
-          {fake.map(render)}
+      {models.length === 0 ? (
+        <div className="catalog-empty" role="status">
+          <span className="catalog-empty-icon"><UiIcon name="brain" size={24} /></span>
+          <div>
+            <h3>Chưa có model khả dụng</h3>
+            <p>Danh mục hiện chưa cung cấp model để tạo lượt benchmark.</p>
+          </div>
         </div>
+      ) : (
+        <>
+          <div className="choice-group">
+            <h3>Model chạy trên máy</h3>
+            {local.map(render)}
+          </div>
+          {fake.length > 0 && (
+            <div className="choice-group">
+              <h3>Model giả để thử luồng chạy</h3>
+              {fake.map(render)}
+            </div>
+          )}
+        </>
       )}
     </fieldset>
   );
@@ -70,7 +83,7 @@ function ModelFieldset({ models, value, onChange }) {
 function DatasetFieldset({ datasets, value, onChange }) {
   return (
     <fieldset className="panel">
-      <legend>Dataset</legend>
+      <legend><span className="form-step-number">02</span><UiIcon name="database" size={18} />Dataset</legend>
       <div className="choice-group">
         {datasets.map((dataset) => (
           <Choice
@@ -86,6 +99,15 @@ function DatasetFieldset({ datasets, value, onChange }) {
             ]}
           />
         ))}
+        {datasets.length === 0 && (
+          <div className="catalog-empty" role="status">
+            <span className="catalog-empty-icon"><UiIcon name="database" size={24} /></span>
+            <div>
+              <h3>Chưa có dataset khả dụng</h3>
+              <p>Danh mục hiện chưa cung cấp dataset để tạo lượt benchmark.</p>
+            </div>
+          </div>
+        )}
       </div>
     </fieldset>
   );
@@ -120,12 +142,12 @@ function ScopeFieldset({ scope, onChange, dataset, check }) {
   const { errors } = check;
   return (
     <fieldset className="panel">
-      <legend>Phạm vi mẫu</legend>
+      <legend><span className="form-step-number">03</span><UiIcon name="layers" size={18} />Phạm vi mẫu</legend>
       <div className="segmented">
         {SCOPE_MODES.map((mode) => (
           <label key={mode.id} className={scope.mode === mode.id ? 'is-checked' : ''}>
             <input type="radio" name="scope-mode" value={mode.id} checked={scope.mode === mode.id} onChange={() => set({ mode: mode.id })} />
-            <span>{mode.label}</span>
+            <span><UiIcon name={{ first: 'layers', random: 'shuffle', range: 'activity', list: 'code', all: 'database' }[mode.id]} size={16} />{mode.label}</span>
           </label>
         ))}
       </div>
@@ -196,14 +218,14 @@ function collectNotes({ model, dataset, check }) {
 function Summary({ model, dataset, check, notes, blockers, submitting, submitError }) {
   return (
     <aside className="summary" aria-label="Tóm tắt lượt chạy">
-      <h2>Tóm tắt lượt chạy</h2>
+      <h2><UiIcon name="settings" size={20} />Tóm tắt lượt chạy</h2>
       <dl>
-        <div><dt>Model</dt><dd>{model ? model.label : 'Chưa chọn'}</dd></div>
-        <div><dt>Dataset</dt><dd>{dataset ? dataset.label : 'Chưa chọn'}</dd></div>
-        <div><dt>Phạm vi</dt><dd>{check.ok ? describeSelection(check.selection, dataset.total) : 'Chưa hợp lệ'}</dd></div>
-        <div><dt>Số mẫu</dt><dd>{check.ok ? check.positions.length.toLocaleString('vi-VN') : '—'}</dd></div>
+        <div><dt><UiIcon name="brain" size={16} />Model</dt><dd>{model ? model.label : 'Chưa chọn'}</dd></div>
+        <div><dt><UiIcon name="database" size={16} />Dataset</dt><dd>{dataset ? dataset.label : 'Chưa chọn'}</dd></div>
+        <div><dt><UiIcon name="layers" size={16} />Phạm vi</dt><dd>{check.ok ? describeSelection(check.selection, dataset.total) : 'Chưa hợp lệ'}</dd></div>
+        <div><dt><UiIcon name="image" size={16} />Số mẫu</dt><dd>{check.ok ? check.positions.length.toLocaleString('vi-VN') : '—'}</dd></div>
         {check.ok && check.selection.mode !== 'first' && check.selection.mode !== 'range' && (
-          <div><dt>Vị trí</dt><dd>{formatPositions(check.positions, 4)}</dd></div>
+          <div><dt><UiIcon name="code" size={16} />Vị trí</dt><dd>{formatPositions(check.positions, 4)}</dd></div>
         )}
       </dl>
       {notes.length > 0 && (
@@ -213,7 +235,7 @@ function Summary({ model, dataset, check, notes, blockers, submitting, submitErr
       )}
       {submitError && <p className="notice notice-error" role="alert">{submitError}</p>}
       <button type="submit" className="primary" disabled={blockers.length > 0 || submitting}>
-        {submitting ? 'Đang tạo job…' : 'Bắt đầu chạy'}
+        <UiIcon name={submitting ? 'activity' : 'chart'} size={18} />{submitting ? 'Đang tạo job…' : 'Bắt đầu chạy'}
       </button>
       {blockers.length > 0 && !submitting && <p className="blocker">{blockers[0]}</p>}
     </aside>
@@ -272,7 +294,7 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   return (
     <main className="benchmark">
       <section className="intro">
-        <h1>Tạo benchmark</h1>
+        <h1><UiIcon name="plusCircle" size={32} />Tạo benchmark</h1>
         <p>{showHub ? 'Tìm model và dataset trên Hugging Face, sau đó chọn chạy Local hoặc Kaggle.'
           : 'Chọn model và dataset đã cấu hình trên máy.'}</p>
       </section>

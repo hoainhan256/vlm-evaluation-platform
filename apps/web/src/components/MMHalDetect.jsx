@@ -1,6 +1,7 @@
 import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan, labels } from '../../../../shared/tasks.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { usePolling } from '../benchmark/usePolling';
+import { UiIcon } from './UiIcon.jsx';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -105,14 +106,17 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   }
 
   return (
-    <section className="notice detect-controls">
-      <h2>Kiểm tra câu trả lời</h2>
+    <section className="panel detect-controls" aria-labelledby="detect-controls-heading">
+      <div className="detect-controls-head">
+        <h2 id="detect-controls-heading"><UiIcon name="shield" size={20} />Kiểm tra câu trả lời</h2>
+        {mmhal && <span className="chip detect-method-chip">{selectedBackendMeta.detector_id}</span>}
+      </div>
       {mmhal ? (
         <>
-          <p>{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
-          <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-            <label>
-              Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)
+          <p className="detect-controls-desc">{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
+          <div className="detect-config">
+            <label className="detect-field">
+              <span>Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)</span>
               <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
                 {MMHAL_BACKENDS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
@@ -121,37 +125,37 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             </label>
           </div>
           {backend === 'tri-jury-api' && (
-            <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.6rem' }}>
-              <label>
-                Nhà cung cấp API phân xử
+            <div className="detect-api-grid">
+              <label className="detect-field">
+                <span>Nhà cung cấp API phân xử</span>
                 <select value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
                   {Object.values(API_PROVIDER_PRESETS).map((preset) => (
                     <option key={preset.provider} value={preset.provider}>{preset.label}</option>
                   ))}
                 </select>
               </label>
-              <label>
-                API Base URL
-                <input type="url" value={apiBaseUrl} disabled={busy}
-                  placeholder={providerMeta.base_url}
-                  onChange={(e) => setApiBaseUrl(e.target.value)} />
-              </label>
-              <label>
-                Model ID
-                <input type="text" value={apiModel} disabled={busy}
-                  placeholder={providerMeta.model}
-                  onChange={(e) => setApiModel(e.target.value)} />
-              </label>
-              <label>
-                Chế độ đọc ảnh
+              <label className="detect-field">
+                <span>Chế độ đọc ảnh</span>
                 <select value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
                   <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
                   <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
                   <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
                 </select>
               </label>
-              <label>
-                API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}
+              <label className="detect-field">
+                <span>API Base URL</span>
+                <input type="url" value={apiBaseUrl} disabled={busy}
+                  placeholder={providerMeta.base_url}
+                  onChange={(e) => setApiBaseUrl(e.target.value)} />
+              </label>
+              <label className="detect-field">
+                <span>Model ID</span>
+                <input type="text" value={apiModel} disabled={busy}
+                  placeholder={providerMeta.model}
+                  onChange={(e) => setApiModel(e.target.value)} />
+              </label>
+              <label className="detect-field detect-field-wide">
+                <span>API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}</span>
                 <input type="password" value={apiKey} disabled={busy} autoComplete="off"
                   placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
                   onChange={(e) => setApiKey(e.target.value)} />
@@ -160,45 +164,53 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           )}
         </>
       ) : (
-        <>
+        <div className="detect-controls-desc">
           <p>Tự chọn phép kiểm tra theo từng câu hỏi. Trong {plans.length} đầu ra, {plans.length - visual} mẫu dùng nhãn đã lưu và {visual} mẫu cần đọc ảnh.</p>
           {visual > 0 && <p>SmolVLM2 kiểm tra chi tiết trên ảnh. Thiếu tham chiếu độc lập sẽ giữ trạng thái chưa kết luận.</p>}
-        </>
+        </div>
       )}
-      {selected && <p>Mẫu {selected.sample_id} · {runPlan(run, selected).tasks.map((id) => labels[id]).join(' · ')}</p>}
-      {data && <p>Còn {remainingCount} mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</p>}
+      <div className="detect-meta">
+        {selected && <span className="detect-meta-item"><UiIcon name="scanEye" size={16} />Mẫu <strong>{selected.sample_id}</strong> · {runPlan(run, selected).tasks.map((id) => labels[id]).join(' · ')}</span>}
+        {data && <span className="detect-meta-item"><UiIcon name="layers" size={16} />Còn <strong>{remainingCount}</strong> mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</span>}
+      </div>
       <div className="detect-actions">
-        <label className="detect-count">
-          Số mẫu cần kiểm tra
+        <label className="detect-field detect-count">
+          <span>Số mẫu cần kiểm tra</span>
           <input type="number" min={1} max={remainingCount} step={1} value={count}
             placeholder={String(requestedCount)}
             disabled={busy || !remainingCount} onChange={(event) => setCount(event.target.value)} />
         </label>
-        <button type="button" className="primary" disabled={busy || !validCount || !apiReady}
-          onClick={() => start({ scope: 'next', count: requestedCount })}>
-          Kiểm tra theo số lượng
-        </button>
-        <button type="button" className="secondary" disabled={busy || !remainingCount || !apiReady}
-          onClick={() => start({ scope: 'all' })}>
-          Kiểm tra toàn bộ mẫu còn lại ({remainingCount})
-        </button>
-        {canInspectSelected && (
-          <button type="button" className="secondary" disabled={busy || !apiReady} onClick={() => start({ sample_ids: [selected.sample_id] })}>
-            {selected.status === 'failed' ? 'Suy luận lại và kiểm tra mẫu này' : 'Chỉ kiểm tra mẫu đang xem'}
+        <div className="detect-buttons">
+          <button type="button" className="primary" disabled={busy || !validCount || !apiReady}
+            onClick={() => start({ scope: 'next', count: requestedCount })}>
+            Kiểm tra theo số lượng
           </button>
-        )}
+          <button type="button" className="secondary" disabled={busy || !remainingCount || !apiReady}
+            onClick={() => start({ scope: 'all' })}>
+            Kiểm tra toàn bộ mẫu còn lại ({remainingCount})
+          </button>
+          {canInspectSelected && (
+            <button type="button" className="secondary" disabled={busy || !apiReady} onClick={() => start({ sample_ids: [selected.sample_id] })}>
+              {selected.status === 'failed' ? 'Suy luận lại và kiểm tra mẫu này' : 'Chỉ kiểm tra mẫu đang xem'}
+            </button>
+          )}
+        </div>
       </div>
-      {backend === 'tri-jury-api' && !apiReady && <p>Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
-      {remainingCount > 0 && !validCount && <p>Nhập số nguyên từ 1 đến {remainingCount}.</p>}
-      {busy && <p role="status">{waiting && job.depends_on && job.status === 'queued'
-        ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…' : 'Đang kiểm tra dữ liệu…'}</p>}
-      {waiting && <p>Đã xử lý {job.result?.attempted_count ?? 0}/{job.sample_ids.length} mẫu trong lượt Detect này.</p>}
-      {job?.status === 'completed' && <p role="status">
+      {backend === 'tri-jury-api' && !apiReady && <p className="notice detect-status">Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
+      {remainingCount > 0 && !validCount && <p className="field-error detect-status">Nhập số nguyên từ 1 đến {remainingCount}.</p>}
+      {busy && (
+        <div className="notice detect-status detect-running" role="status">
+          <p>{waiting && job.depends_on && job.status === 'queued'
+            ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…' : 'Đang kiểm tra dữ liệu…'}</p>
+          {waiting && <p>Đã xử lý <strong>{job.result?.attempted_count ?? 0}/{job.sample_ids.length}</strong> mẫu trong lượt Detect này.</p>}
+        </div>
+      )}
+      {job?.status === 'completed' && <p className="notice detect-status" role="status">
         Đã kiểm tra {job.result.processed_sample_ids.length} mẫu.
         {job.result.technical_error_count > 0 && ` Lỗi kỹ thuật ở ${job.result.technical_error_count} mẫu.`}
         {job.result.missing_inference_sample_ids.length > 0 && ` Còn ${job.result.missing_inference_sample_ids.length} mẫu thiếu đầu ra.`}
       </p>}
-      {(error || job?.error || pollError) && <p role="alert">{error || job?.error || pollError.message}</p>}
+      {(error || job?.error || pollError) && <p className="notice error detect-status" role="alert">{error || job?.error || pollError.message}</p>}
     </section>
   );
 }

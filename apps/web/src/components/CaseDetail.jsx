@@ -4,6 +4,9 @@ import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
 import { CaseStateNotice } from './CaseStateNotice';
 import { FindingCard } from './FindingCard';
+import { UiIcon } from './UiIcon.jsx';
+
+const STATUS_ICONS = { queued: 'clock', running: 'activity', completed: 'check', failed: 'xCircle' };
 
 function SampleImage({ imageRef, imageUrl, question, unavailable }) {
   const [broken, setBroken] = useState(false);
@@ -19,19 +22,29 @@ function SampleImage({ imageRef, imageUrl, question, unavailable }) {
 function RegionEvidence({ audit, url }) {
   if (!url || !audit?.regions?.length) return null;
   const [w, h] = audit.size;
-  return audit.regions.map(({ boxes, claim, evidence, conflict }, index) => (
-    <details key={index} open={conflict}>
-      <summary>{conflict ? 'Vùng mâu thuẫn' : 'Vùng hỗ trợ'} · {claim}</summary>
-      <svg viewBox={`0 0 ${w} ${h}`} width="100%" role="img" aria-label={claim}>
-        <image href={url} width={w} height={h} />
-        {boxes.map(([x, y, right, bottom], i) => (
-          <rect key={i} x={x} y={y} width={right-x} height={bottom-y} fill="none"
-            stroke={conflict ? '#ff4928' : '#0cccbc'} vectorEffect="non-scaling-stroke" strokeWidth="3" />
-        ))}
-      </svg>
-      <p>{evidence}</p>
-    </details>
-  ));
+  return (
+    <div className="region-evidence-list">
+      {audit.regions.map(({ boxes, claim, evidence, conflict }, index) => (
+        <details key={index} open={conflict} className={`region-evidence ${conflict ? 'is-conflict' : 'is-supported'}`}>
+          <summary>
+            <span className={`badge ${conflict ? 'contradicted' : 'supported'}`}>
+              <UiIcon name={conflict ? 'triangleAlert' : 'check'} size={16} />
+              {conflict ? 'Vùng mâu thuẫn' : 'Vùng hỗ trợ'}
+            </span>
+            <span className="region-claim">{claim}</span>
+          </summary>
+          <svg viewBox={`0 0 ${w} ${h}`} width="100%" role="img" aria-label={claim}>
+            <image href={url} width={w} height={h} />
+            {boxes.map(([x, y, right, bottom], i) => (
+              <rect key={i} x={x} y={y} width={right - x} height={bottom - y} fill="none"
+                stroke={conflict ? '#ff4928' : '#0cccbc'} vectorEffect="non-scaling-stroke" strokeWidth="3" />
+            ))}
+          </svg>
+          {evidence && <p>{evidence}</p>}
+        </details>
+      ))}
+    </div>
+  );
 }
 
 export function CaseDetail({ sample, imageUrl, detectionError }) {
@@ -48,10 +61,10 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
     <article className="detail">
       <div className="detail-title">
         <kbd>{sample.sample_id}</kbd>
-        <span>{statusLabels[sample.status]}</span>
+        <span className={`status status-${sample.status}`}><UiIcon name={STATUS_ICONS[sample.status] ?? 'clock'} size={16} />{statusLabels[sample.status]}</span>
       </div>
 
-      <h2>{sample.question}</h2>
+      <h2><UiIcon name="scanEye" size={24} />{sample.question}</h2>
 
       <div className="sample-body">
         <div>
@@ -60,19 +73,24 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
           <RegionEvidence audit={audit} url={imageUrl} />
           {mmmu && sample.metadata.image_count > 1 && <p>Ảnh xem trước ghép từ {sample.metadata.image_count} ảnh của câu hỏi.</p>}
         </div>
-        <div>
-          {mmmu && <><h3>Các lựa chọn</h3><ol type="A">
+        <div className="sample-content">
+          {mmmu && <section className="sample-field"><h3><UiIcon name="layers" size={16} />Các lựa chọn</h3><ol type="A">
             {sample.metadata.options.map((option, index) => <li key={index}>{option}</li>)}
-          </ol></>}
-          <h3>Câu trả lời mô hình</h3>
-          <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
+          </ol></section>}
 
-          <h3>Tham chiếu</h3>
-          <p>{sample.reference ?? 'Chưa có tham chiếu.'}</p>
+          <section className="sample-field">
+            <h3><UiIcon name="activity" size={16} />Câu trả lời mô hình</h3>
+            <p>{sample.response ?? 'Chưa có đầu ra.'}</p>
+          </section>
+
+          <section className="sample-field">
+            <h3><UiIcon name="database" size={16} />Tham chiếu</h3>
+            <p>{sample.reference ?? 'Chưa có tham chiếu.'}</p>
+          </section>
 
           {sample.evaluation && (
-            <>
-              <h3>Kết quả chấm</h3>
+            <section className="sample-field">
+              <h3><UiIcon name="gauge" size={16} />Kết quả chấm</h3>
               {mmmu ? (
                 <p>{score.prediction ? (score.is_correct ? 'Đúng' : 'Sai') : 'Đầu ra không đúng định dạng lựa chọn.'}</p>
               ) : typeof score?.score === 'number' ? (
@@ -83,33 +101,35 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
               ) : (
                 <pre>{JSON.stringify(score, null, 2)}</pre>
               )}
-            </>
+            </section>
           )}
 
           {!mmmu && sample.metadata && Object.keys(metadata).length > 0 && (
-            <>
-              <h3>Metadata</h3>
+            <section className="sample-field">
+              <h3><UiIcon name="code" size={16} />Metadata</h3>
               <pre>{JSON.stringify(metadata, null, 2)}</pre>
-            </>
+            </section>
           )}
         </div>
       </div>
 
-      <><h3>Phát hiện theo mẫu</h3>
-        {audit && <>
-          {audit.partial && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
-          {audit.direct && <p>Phần trả lời trực tiếp · <q>{audit.direct}</q></p>}
-          <p><strong>Ý chính · {mainLabels[audit.main]}</strong> — {audit.reason}</p>
-          <p><strong>Quan sát trước khi đọc câu trả lời</strong> — {audit.observation}</p>
-          {audit.scope_notes?.map((note) => <p className="notice" key={note}>{note}</p>)}
-          {audit.focus && <p><strong>Chi tiết kiểm tra thêm</strong> · <q>{audit.focus}</q></p>}
-          {audit.second_read && <p><strong>SmolVLM2 đọc ảnh</strong> · {audit.second_read}</p>}
-          {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết</strong> · {audit.focus_read}</p>}
-          {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết</strong> · {audit.focus_check}</p>}
-          <p><strong>Chi tiết thị giác</strong> — {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
-            sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
-        </>}
-        {sample.findings.length > 0 && <p>{([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · '))}</p>}
+      <><h3><UiIcon name="scanEye" size={16} />Phát hiện theo mẫu</h3>
+        {audit && (
+          <div className="mmhal-audit">
+            {audit.partial && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
+            {audit.direct && <p><strong>Phần trả lời trực tiếp</strong> · <q>{audit.direct}</q></p>}
+            <p><strong>Ý chính · {mainLabels[audit.main]}</strong> — {audit.reason}</p>
+            <p><strong>Quan sát trước khi đọc câu trả lời</strong> — {audit.observation}</p>
+            {audit.scope_notes?.map((note) => <p className="notice" key={note}>{note}</p>)}
+            {audit.focus && <p><strong>Chi tiết kiểm tra thêm</strong> · <q>{audit.focus}</q></p>}
+            {audit.second_read && <p><strong>SmolVLM2 đọc ảnh</strong> · {audit.second_read}</p>}
+            {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết</strong> · {audit.focus_read}</p>}
+            {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết</strong> · {audit.focus_check}</p>}
+            <p><strong>Chi tiết thị giác</strong> — {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
+              sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
+          </div>
+        )}
+        {sample.findings.length > 0 && <p className="finding-types">{([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · '))}</p>}
         {detectionError
           ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
           : <CaseStateNotice state={state} sample={sample} />}

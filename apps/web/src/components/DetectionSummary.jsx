@@ -1,5 +1,6 @@
 import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
 import { summarizeCases } from '../lib/cases';
+import { UiIcon } from './UiIcon.jsx';
 
 export function DetectionSummary({ cases, errors, onInspect }) {
   const failedIds = new Set(errors.map((item) => item.sample_id));
@@ -48,7 +49,7 @@ export function DetectionSummary({ cases, errors, onInspect }) {
 
   return (
     <section className="detection-summary" aria-labelledby="detection-summary-heading">
-      <h2 id="detection-summary-heading">Tổng hợp phát hiện</h2>
+      <h2 id="detection-summary-heading"><UiIcon name="scanEye" size={24} />Tổng hợp phát hiện</h2>
       <div className="metrics">
         {[
           ['Nghi có ảo giác', counts.contradicted],
@@ -56,8 +57,11 @@ export function DetectionSummary({ cases, errors, onInspect }) {
           [audits.length ? 'Thiếu dữ kiện hoặc từ chối' : 'Chưa kết luận', counts.uncertain],
           ['Chưa kiểm tra', counts.unchecked],
           ['Lỗi kỹ thuật', counts.failed + failedIds.size],
-        ].map(([label, value]) => (
-          <div key={label}><span>{label}</span><strong>{value}</strong></div>
+        ].map(([label, value], index) => (
+          <div key={label}>
+            <UiIcon className="kpi-icon" name={['triangleAlert', 'check', 'clock', 'layers', 'xCircle'][index]} size={24} />
+            <span>{label}</span><strong>{value}</strong>
+          </div>
         ))}
       </div>
       {audits.length > 0 && <>
