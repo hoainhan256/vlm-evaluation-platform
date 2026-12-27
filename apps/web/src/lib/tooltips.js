@@ -134,15 +134,32 @@ export const TOOLTIPS = {
   runPicker: {
     label: 'Lượt chạy',
     title: 'Chọn lượt benchmark đã lưu',
-    summary: 'Mỗi dòng tương ứng một lượt chạy cố định gồm Dataset, Model, số mẫu đã có đầu ra và mã run_id.',
+    summary: 'Danh sách được chia sẵn thành 2 nhóm: Kiến trúc Tri-Jury v1 (MMHal-Bench) và Hệ thống cũ (POPE, HOPE, MMMU-Pro...).',
     options: [
       {
-        name: 'Lượt đủ đầu ra (VD: 96/96 mẫu)',
-        when: 'Mở lượt này khi cần xem thống kê tổng hợp đầy đủ hoặc chạy Detect phủ hết tập dữ liệu.',
+        name: 'Nhóm Kiến trúc Tri-Jury v1 (MMHal)',
+        tag: 'Kiến trúc mới',
+        when: 'Các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch kèm hộp tọa độ GroundingDINO. Nhãn trong ngoặc vuông cho biết đã chạy bao nhiêu mẫu (API hay Cục bộ).',
       },
       {
-        name: 'Lượt thử nhỏ (3–10 mẫu)',
-        when: 'Mở lượt này khi chỉ cần kiểm nhanh định dạng câu trả lời hoặc thử cấu hình detector mới.',
+        name: 'Nhóm Hệ thống cũ (tasks-v1)',
+        when: 'Các lượt benchmark nhị phân/trắc nghiệm (POPE, HOPE, MMMU-Pro) hoặc dữ liệu mẫu dùng cơ chế đối chiếu nhãn cũ.',
+      },
+    ],
+  },
+
+  architectureFilter: {
+    label: 'Phân loại kiến trúc phát hiện',
+    title: 'Phân biệt Kiến trúc Tri-Jury v1 và Hệ thống cũ',
+    options: [
+      {
+        name: 'Kiến trúc Tri-Jury v1',
+        tag: 'Mới · MMHal-Bench',
+        when: 'Lọc riêng các lượt MMHal-Bench hỗ trợ hoặc đã chạy Hội đồng 3 họ đoản mạch (Qwen3-VL-4B + InternVL3.5-8B + DINO + Gemma-4/Gemini).',
+      },
+      {
+        name: 'Hệ thống cũ',
+        when: 'Lọc các lượt chạy thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro) hoặc kết quả D03 phiên bản trước.',
       },
     ],
   },

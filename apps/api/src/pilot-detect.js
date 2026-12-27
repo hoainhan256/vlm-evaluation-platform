@@ -2,6 +2,22 @@ import { checkReferences } from './protocol-detect.js';
 import { isMMHal, runPlan } from '../../../shared/tasks.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+
+async function renameAtomic(source, target) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      await rename(source, target);
+      return;
+    } catch (error) {
+      if ((error.code === 'EPERM' || error.code === 'EBUSY') && attempt < 5) {
+        await delay(15 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -189,7 +205,7 @@ export function createPilotDetector({ root, invoke }) {
         rows: [...rows.values()],
       };
       await writeFile(temporary, JSON.stringify(payload), { mode: 0o600 });
-      await rename(temporary, sidecar(run, backend));
+      await renameAtomic(temporary, sidecar(run, backend));
       return {
         processed_sample_ids: processed.filter((row) => !row.error).map((row) => row.sample_id),
         missing_inference_sample_ids: result.missing_inference_sample_ids,

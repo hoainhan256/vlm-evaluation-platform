@@ -400,9 +400,76 @@ body { margin: 0; }
 .detect-page .detection-summary .metrics > div:nth-child(3) { border-left: 4px solid var(--results-warning); background: var(--results-warning-bg); }
 .detect-page .detection-summary .metrics > div:nth-child(4) { border-left: 4px solid var(--results-info); background: var(--results-info-bg); }
 .detect-page .detection-summary .metrics > div:nth-child(5) { border-left: 4px solid var(--results-danger); background: var(--results-danger-bg); }
-.detect-page .detect-filters { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)); gap: 14px; max-width: 760px; margin: 0 0 18px; padding: 17px; border: 1px solid #dce2f3; border-radius: 15px; background: linear-gradient(115deg, #fff, #f4f3ff 64%, #eefaff); box-shadow: 0 12px 28px rgba(30,43,94,.07); }
+.detect-page .detect-filters { display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 14px; max-width: 1020px; margin: 0 0 18px; padding: 17px; border: 1px solid #dce2f3; border-radius: 15px; background: linear-gradient(115deg, #fff, #f4f3ff 64%, #eefaff); box-shadow: 0 12px 28px rgba(30,43,94,.07); }
 .detect-page .detect-filters .run-select { display: grid; gap: 7px; margin: 0; color: #465577; font-size: .8rem; font-weight: 750; }
 .detect-page .detect-filters select { width: 100%; min-height: 46px; }
+
+/* Architecture classification badges (Tri-Jury v1 vs Legacy). */
+.app-shell .run-arch-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid #d9ddf7;
+  border-radius: 12px;
+  background: #f8f7ff;
+  font-size: .84rem;
+}
+.app-shell .run-arch-strip.is-tri-jury {
+  border-color: #c5e7ef;
+  background: linear-gradient(110deg, #f1edff 0%, #eaf9fc 100%);
+}
+.app-shell .run-arch-strip.is-tri-jury-ready {
+  border-color: #d6cff7;
+  background: #f5f2ff;
+}
+.app-shell .run-arch-strip.is-legacy {
+  border-color: #dce3ee;
+  background: #f5f7fb;
+}
+.app-shell .run-arch-note {
+  color: #465572;
+  line-height: 1.45;
+}
+.app-shell .arch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-heading);
+  font-size: .74rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.app-shell .arch-badge.is-compact {
+  padding: 2px 8px;
+  font-size: .69rem;
+}
+.app-shell .arch-badge.is-tri-jury {
+  border: 1px solid #80d7e8;
+  background: linear-gradient(110deg, #ede9fe, #dff8fd);
+  color: #28358a;
+}
+.app-shell .arch-badge.is-tri-jury-ready {
+  border: 1px solid #c9befa;
+  background: #f0edff;
+  color: #553cb8;
+}
+.app-shell .arch-badge.is-legacy {
+  border: 1px solid #d4dde8;
+  background: #eef2f7;
+  color: #4b5d75;
+}
+.app-shell .job-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 
 /* Modernized MMHal Tri-Jury controls, audit summary, and region bounding-box evidence. */
 .app-shell .detect-controls {
@@ -1462,6 +1529,7 @@ body { margin: 0; }
   .app-shell .app-active-rail { width: 100%; margin: 0; padding: 14px 24px 0; }
   .app-shell .sidebar-active-card { display: none; }
   .app-shell .active-task-card { grid-template-columns: minmax(0, 1fr); }
+  .detect-page .detect-filters { grid-template-columns: minmax(0, 1fr); }
   .app-shell .create-layout, .app-shell .monitor-layout { grid-template-columns: minmax(0, 1fr); }
   .app-shell-create .hub-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-shell .summary { position: static; }

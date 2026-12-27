@@ -1,6 +1,7 @@
 
 import express from 'express';
 import { readFile } from 'node:fs/promises';
+import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
 import { createHuggingFaceRouter } from './hugging-face.js';
 import { canDetect } from './pilot-detect.js';
 import {
@@ -10,7 +11,16 @@ import {
 
 function summary(run, pilot) {
   const { samples, ...details } = run;
-  return { ...details, can_detect: Boolean(pilot && run.run_id.startsWith('web-') && canDetect(run)) };
+  const detector_ids = [...new Set((samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
+  const detected_count = (samples ?? []).filter((sample) => (sample.findings ?? []).length > 0).length;
+  const architecture = classifyRunArchitecture({ ...details, detector_ids, detected_count });
+  return {
+    ...details,
+    detector_ids,
+    detected_count,
+    architecture,
+    can_detect: Boolean(pilot && run.run_id.startsWith('web-') && canDetect(run)),
+  };
 }
 
 const ALLOWED_TRANSITIONS = {

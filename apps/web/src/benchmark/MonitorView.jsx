@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { isMMHal } from '../../../../shared/tasks.mjs';
 import { BackendNotice } from './BackendNotice.jsx';
 import { MMHalJudging } from './MMHalJudging.jsx';
 import { formatDateTime, formatDuration, formatMetric, toMs } from './format.js';
@@ -43,7 +44,12 @@ function JobList({ jobs, selectedId, onSelect }) {
               <StatusBadge status={job.status} phase={job.phase} />
             </span>
             <span className="job-model">{job.model.label}</span>
-            <span className="job-dataset">{job.dataset.label}, {requested.toLocaleString('vi-VN')} mẫu</span>
+            <span className="job-meta-row">
+              <span className="job-dataset">{job.dataset.label}, {requested.toLocaleString('vi-VN')} mẫu</span>
+              <span className={`arch-badge is-compact ${isMMHal(job) ? 'is-tri-jury' : 'is-legacy'}`}>
+                {isMMHal(job) ? 'Tri-Jury v1' : 'Hệ thống cũ'}
+              </span>
+            </span>
             <Meter progress={job.progress} label={`Tiến độ ${job.job_id}`} />
             <span className="job-counts">
               {outputs} có đầu ra{failed > 0 ? `, ${failed} lỗi` : ''}
@@ -245,7 +251,13 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       <div className="job-detail-head">
         <div>
           <h2>{job.job_id}</h2>
-          <p className="muted">Lượt chạy <code>{job.run_id}</code>{job.retry_of ? `, chạy lại từ ${job.retry_of}` : ''}</p>
+          <p className="muted">
+            Lượt chạy <code>{job.run_id}</code>{job.retry_of ? `, chạy lại từ ${job.retry_of}` : ''}
+            {' · '}
+            <span className={`arch-badge is-compact ${isMMHal(job) ? 'is-tri-jury' : 'is-legacy'}`}>
+              {isMMHal(job) ? 'Kiến trúc Tri-Jury v1 (MMHal)' : 'Hệ thống cũ'}
+            </span>
+          </p>
         </div>
         <div role="status"><StatusBadge status={job.status} phase={job.phase} /></div>
       </div>

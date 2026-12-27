@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
 import { getJson } from './api';
 import { CaseDetail } from './components/CaseDetail';
 import { CaseList } from './components/CaseList';
@@ -6,6 +7,8 @@ import { RunPicker } from './components/RunPicker';
 import { MMHalDetect } from './components/MMHalDetect';
 import { DetectionSummary } from './components/DetectionSummary';
 import { UiIcon } from './components/UiIcon.jsx';
+import { HelpTooltip } from './components/HelpTooltip.jsx';
+import { TOOLTIPS } from './lib/tooltips.js';
 import { CASE_FILTERS, filterCases, pickDefaultCase, toCase } from './lib/cases';
 import { formatMetric } from './lib/format';
 import { readUrlState, writeUrlState } from './lib/url';
@@ -35,6 +38,7 @@ export function App({
   );
   const [error, setError] = useState('');
   const [detection, setDetection] = useState(null);
+  const [archFilter, setArchFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [datasetFilter, setDatasetFilter] = useState('');
   const refreshDetectedRun = useCallback((detectedId) => {
@@ -68,6 +72,7 @@ export function App({
 
   useEffect(() => {
     if (!detectMode || !focusTarget?.runId) return;
+    setArchFilter('');
     setModelFilter('');
     setDatasetFilter('');
     setFilter('all');
@@ -125,12 +130,14 @@ export function App({
   const canPreview = run?.source === 'worker' && run.run_id.startsWith('web-') &&
     run.samples.some((sample) => sample.image_ref);
   const canDetect = runs?.some((item) => item.run_id === run?.run_id && item.can_detect);
-  const modelOptions = new Map((runs ?? []).map(({ model }) => [model.id, model.label]));
-  const modelRuns = (runs ?? []).filter((item) => !modelFilter || item.model.id === modelFilter);
+  const archRuns = (runs ?? []).filter((item) => !archFilter || (item.architecture ?? classifyRunArchitecture(item)).group === archFilter);
+  const modelOptions = new Map(archRuns.map(({ model }) => [model.id, model.label]));
+  const modelRuns = archRuns.filter((item) => !modelFilter || item.model.id === modelFilter);
   const datasetOptions = new Map(modelRuns.map(({ dataset }) => [dataset.id, dataset.id]));
   const visibleRuns = detectMode
     ? modelRuns.filter((item) => !datasetFilter || item.dataset.id === datasetFilter)
     : runs;
+  const runArchitecture = run ? classifyRunArchitecture(run) : null;
 
   function changeRun(nextRunId) {
     if (nextRunId === runId) return;
@@ -141,11 +148,14 @@ export function App({
     setRunId(nextRunId);
   }
 
-  function changeSelection(model, dataset) {
+  function changeSelection(arch, model, dataset) {
+    setArchFilter(arch);
     setModelFilter(model);
     setDatasetFilter(dataset);
     const matching = runs.filter((item) =>
-      (!model || item.model.id === model) && (!dataset || item.dataset.id === dataset));
+      (!arch || (item.architecture ?? classifyRunArchitecture(item)).group === arch)
+      && (!model || item.model.id === model)
+      && (!dataset || item.dataset.id === dataset));
     if (!matching.some((item) => item.run_id === runId)) changeRun(matching[0]?.run_id ?? '');
   }
 
@@ -191,16 +201,27 @@ export function App({
 
         {detectMode && runs?.length > 0 && (
           <div className="detect-filters">
+            <div className="run-select">
+              <span className="field-label-row">
+                <label htmlFor="detect-arch-filter">Kiến trúc phát hiện</label>
+                <HelpTooltip {...TOOLTIPS.architectureFilter} />
+              </span>
+              <select id="detect-arch-filter" value={archFilter} onChange={(event) => changeSelection(event.target.value, '', '')}>
+                <option value="">Tất cả ({runs.length})</option>
+                <option value="tri-jury">Kiến trúc Tri-Jury v1 ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
+                <option value="legacy">Hệ thống cũ ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group !== 'tri-jury').length})</option>
+              </select>
+            </div>
             <label className="run-select">
               Mô hình
-              <select value={modelFilter} onChange={(event) => changeSelection(event.target.value, '')}>
+              <select value={modelFilter} onChange={(event) => changeSelection(archFilter, event.target.value, '')}>
                 <option value="">Tất cả mô hình</option>
                 {[...modelOptions].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
             <label className="run-select">
               Dataset
-              <select value={datasetFilter} onChange={(event) => changeSelection(modelFilter, event.target.value)}>
+              <select value={datasetFilter} onChange={(event) => changeSelection(archFilter, modelFilter, event.target.value)}>
                 <option value="">Tất cả dataset</option>
                 {[...datasetOptions].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
               </select>
@@ -209,6 +230,15 @@ export function App({
         )}
         {run && (
           <>
+            {runArchitecture && (
+              <div className={`run-arch-strip is-${runArchitecture.tone}`}>
+                <span className={`arch-badge is-${runArchitecture.tone}`}>
+                  <UiIcon name={runArchitecture.group === 'tri-jury' ? 'shield' : 'layers'} size={16} />
+                  {runArchitecture.badge}
+                </span>
+                <span className="run-arch-note">{runArchitecture.note}</span>
+              </div>
+            )}
             {!detectMode && <section className="results-overview" aria-label="Tổng quan lượt benchmark">
               {run.source === 'synthetic_demo' && (
                 <p className="notice">

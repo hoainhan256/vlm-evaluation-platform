@@ -1,4 +1,75 @@
 export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+
+export function classifyRunArchitecture(run) {
+  if (!run) {
+    return { group: 'legacy', tone: 'legacy', badge: 'Hệ thống cũ', note: '' };
+  }
+  const detectorIds = Array.isArray(run.detector_ids)
+    ? run.detector_ids
+    : [...new Set((run.samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
+  const detectedCount = typeof run.detected_count === 'number'
+    ? run.detected_count
+    : (run.samples ?? []).filter((sample) => (sample.findings ?? []).length > 0).length;
+  const totalOutputs = run.progress?.outputs ?? (run.samples ?? []).length;
+
+  const hasTriJuryApi = detectorIds.includes('mmhal-tri-jury-api-v1');
+  const hasTriJuryLocal = detectorIds.includes('mmhal-tri-jury-v1');
+  if (hasTriJuryApi || hasTriJuryLocal) {
+    const modeLabel = hasTriJuryApi && hasTriJuryLocal
+      ? 'Cục bộ + API'
+      : hasTriJuryApi ? 'API' : 'Cục bộ';
+    return {
+      group: 'tri-jury',
+      tone: 'tri-jury',
+      badge: `Tri-Jury v1 · ${modeLabel}`,
+      short: `Tri-Jury v1 (${modeLabel} · ${detectedCount}/${totalOutputs})`,
+      note: 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ/API).',
+      detected_count: detectedCount,
+    };
+  }
+
+  if (run.source === 'synthetic_demo') {
+    return {
+      group: 'legacy',
+      tone: 'legacy',
+      badge: 'Hệ thống cũ · Dữ liệu mẫu',
+      short: 'Hệ thống cũ · Dữ liệu mẫu',
+      note: 'Dữ liệu giả lập của giao diện cũ để thử hiển thị.',
+      detected_count: detectedCount,
+    };
+  }
+
+  if (detectorIds.some((id) => /^mmhal-(grounded|visual|atom|gemma4|api-judge)/.test(id))) {
+    return {
+      group: 'legacy',
+      tone: 'legacy',
+      badge: 'Hệ thống cũ · D03 cũ',
+      short: `Hệ thống cũ · D03 cũ (${detectedCount}/${totalOutputs})`,
+      note: 'Kết quả detect từ phiên bản detector MMHal trước khi chốt kiến trúc Tri-Jury v1.',
+      detected_count: detectedCount,
+    };
+  }
+
+  if (isMMHal(run) && run.source === 'worker') {
+    return {
+      group: 'tri-jury',
+      tone: 'tri-jury-ready',
+      badge: 'Tri-Jury v1 · Chưa chạy',
+      short: 'Tri-Jury v1 (chưa chạy Detect)',
+      note: 'Lượt MMHal-Bench hỗ trợ kiến trúc Tri-Jury v1 mới, nhưng chưa có kết quả Detect của Tri-Jury v1.',
+      detected_count: detectedCount,
+    };
+  }
+
+  return {
+    group: 'legacy',
+    tone: 'legacy',
+    badge: detectedCount > 0 ? 'Hệ thống cũ · tasks-v1' : 'Hệ thống cũ',
+    short: detectedCount > 0 ? `Hệ thống cũ · tasks-v1 (${detectedCount}/${totalOutputs})` : 'Hệ thống cũ',
+    note: 'Lượt thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro, HallusionBench), không dùng Tri-Jury v1.',
+    detected_count: detectedCount,
+  };
+}
 export const mainLabels = { correct: 'Đúng ý chính', wrong: 'Sai ý chính', incomplete: 'Thiếu ý', unclear: 'Chưa rõ ý chính' };
 export const auditLabels = {
   regional: 'Mâu thuẫn có vùng ảnh đối chiếu',

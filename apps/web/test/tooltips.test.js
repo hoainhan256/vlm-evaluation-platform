@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
 import { TOOLTIPS } from '../src/lib/tooltips.js';
 
 test('mọi mục tooltip hướng dẫn chọn đều có tiêu đề và tối thiểu 2 lựa chọn kèm hoàn cảnh sử dụng', () => {
@@ -14,4 +15,45 @@ test('mọi mục tooltip hướng dẫn chọn đều có tiêu đề và tối
       assert.ok(option.when && option.when.trim().length >= 20, `${key}.${option.name} thiếu mô tả khi nào nên chọn`);
     }
   }
+});
+
+test('classifyRunArchitecture phân tách đúng kiến trúc Tri-Jury v1 và Hệ thống cũ', () => {
+  const triApi = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'mmhal' },
+    progress: { outputs: 96 },
+    detector_ids: ['mmhal-tri-jury-api-v1'],
+    detected_count: 16,
+  });
+  assert.equal(triApi.group, 'tri-jury');
+  assert.equal(triApi.tone, 'tri-jury');
+  assert.match(triApi.badge, /Tri-Jury v1 · API/);
+
+  const triReady = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'mmhal' },
+    progress: { outputs: 3 },
+    detector_ids: [],
+    detected_count: 0,
+  });
+  assert.equal(triReady.group, 'tri-jury');
+  assert.equal(triReady.tone, 'tri-jury-ready');
+
+  const legacyTasks = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'lmms-lab-encoder/POPE' },
+    progress: { outputs: 100 },
+    detector_ids: ['tasks-v1/existence/match'],
+    detected_count: 100,
+  });
+  assert.equal(legacyTasks.group, 'legacy');
+  assert.match(legacyTasks.badge, /Hệ thống cũ/);
+
+  const legacyDemo = classifyRunArchitecture({
+    source: 'synthetic_demo',
+    dataset: { id: 'mmhal' },
+    detector_ids: [],
+    detected_count: 0,
+  });
+  assert.equal(legacyDemo.group, 'legacy');
 });
