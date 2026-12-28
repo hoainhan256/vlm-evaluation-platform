@@ -40,6 +40,14 @@ from .splits import (
     save_splits_json,
     verify_no_group_leakage,
 )
+from .mitigation_router import (
+    PARETO_BUDGETS,
+    TAU_GRID,
+    build_selective_mitigation_report,
+    render_selective_mitigation_markdown,
+    route_records,
+    select_tau_on_dev,
+)
 from .vcd_report import build_vcd_comparison_report, format_vcd_report_markdown
 
 __all__ = [
@@ -48,7 +56,9 @@ __all__ = [
     "FORBIDDEN_INFERENCE_KEYS",
     "HB_DECISION_TREE_PROTOCOL",
     "HallusionSchemaError",
+    "PARETO_BUDGETS",
     "SplitAssignment",
+    "TAU_GRID",
     "atomic_write_json",
     "atomic_write_text",
     "build_fixture_contract_a",
@@ -59,6 +69,7 @@ __all__ = [
     "build_fixture_dataset_rows",
     "build_fixture_ground_truth_map",
     "build_group_splits",
+    "build_selective_mitigation_report",
     "build_vcd_comparison_report",
     "canonical_group_id",
     "classify_contract_a",
@@ -70,7 +81,10 @@ __all__ = [
     "load_models_config",
     "load_splits_json",
     "read_jsonl",
+    "render_selective_mitigation_markdown",
+    "route_records",
     "save_splits_json",
+    "select_tau_on_dev",
     "summarize_rows_diagnostic",
     "validate_contract_a_record",
     "validate_contract_b_record",

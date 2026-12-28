@@ -1503,5 +1503,192 @@ class HallusionRound2PerfAndPipelineTests(unittest.TestCase):
             )
 
 
+class TestMitigationRouter(unittest.TestCase):
+    def _fixture_inputs(self):
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_contract_e,
+            build_fixture_dataset_rows,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.splits import build_group_splits
+
+        dataset_rows = build_fixture_dataset_rows()
+        base = build_fixture_contract_a()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        vcd = build_fixture_contract_d()
+        det = build_fixture_contract_e(detector_mode="single_sample")
+        gt_map = build_fixture_ground_truth_map()
+
+        ocr_rows = []
+        for rec in base:
+            sub = rec["subcategory"]
+            vis = rec["visual_input"]
+            if vis > 0 and sub in {"ocr", "table"} and rec["status"] == "completed":
+                # Mark first visual ocr & table rows as contradicted by OCR for routing tests.
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": rec["sample_id"],
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "evaluated",
+                    "verdict": "contradicted" if vis == 2 else "supported",
+                    "ocr_conflict_signal": 1 if vis == 2 else 0,
+                })
+            elif vis > 0 and sub == "chart":
+                # Even if a malformed/adversarial OCR row existed for chart, router MUST exclude chart.
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": rec["sample_id"],
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "evaluated",
+                    "verdict": "contradicted",
+                    "ocr_conflict_signal": 1,
+                })
+            else:
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": rec["sample_id"],
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "skipped",
+                    "verdict": "uncertain",
+                    "ocr_conflict_signal": 0,
+                })
+        return base, vcd, det, ocr_rows, dataset_rows, gt_map, splits
+
+    def test_router_anti_leakage_gt_invariance(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import route_records
+
+        base, vcd, det, ocr_rows, _, _, _ = self._fixture_inputs()
+        clean_out = route_records(
+            base, vcd, det, ocr_rows,
+            policy="hybrid_ocr_selective_vcd", tau=0.45, ocr_mode="override", ocr_scope="ocr_and_table",
+        )
+        poisoned_base = deepcopy(base)
+        poisoned_vcd = deepcopy(vcd)
+        poisoned_det = deepcopy(det)
+        for row in poisoned_base:
+            row["gt_answer"] = "0"
+            row["reference"] = "no"
+        for row in poisoned_vcd:
+            row["gt_answer"] = "1"
+        for row in poisoned_det:
+            row["gt_answer"] = "1"
+
+        poisoned_out = route_records(
+            poisoned_base, poisoned_vcd, poisoned_det, ocr_rows,
+            policy="hybrid_ocr_selective_vcd", tau=0.45, ocr_mode="override", ocr_scope="ocr_and_table",
+        )
+        self.assertEqual(clean_out, poisoned_out)
+        for rec in poisoned_out:
+            self.assertNotIn("gt_answer", rec)
+            self.assertNotIn("reference", rec)
+
+    def test_router_preserves_v0_and_excludes_chart_from_ocr_override(self) -> None:
+        from worker.hallusion.mitigation_router import route_records
+
+        base, vcd, det, ocr_rows, _, _, _ = self._fixture_inputs()
+        out = route_records(
+            base, vcd, det, ocr_rows,
+            policy="hybrid_ocr_selective_vcd", tau=0.10, ocr_mode="override", ocr_scope="ocr_and_table",
+        )
+        by_id_base = {r["sample_id"]: r for r in base}
+        v0_rows = [r for r in out if r["visual_input"] == 0]
+        self.assertGreater(len(v0_rows), 0)
+        for rec in v0_rows:
+            self.assertFalse(rec["routing_decision"]["vcd_invoked"])
+            self.assertEqual(rec["routing_decision"]["selected_source"], "baseline")
+            self.assertEqual(rec["raw_response"], by_id_base[rec["sample_id"]]["raw_response"])
+
+        chart_rows = [r for r in out if r["subcategory"] == "chart"]
+        self.assertGreater(len(chart_rows), 0)
+        for rec in chart_rows:
+            self.assertNotEqual(rec["routing_decision"]["selected_source"], "ocr_override")
+
+    def test_router_ocr_override_clears_yes_no_probs(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import route_records
+
+        base, vcd, det, ocr_rows, _, _, _ = self._fixture_inputs()
+        base_snapshot = deepcopy(base)
+        out = route_records(
+            base, vcd, det, ocr_rows,
+            policy="hybrid_ocr_selective_vcd", tau=0.50, ocr_mode="override", ocr_scope="ocr_and_table",
+        )
+        overrides = [r for r in out if r["routing_decision"]["selected_source"] == "ocr_override"]
+        self.assertGreater(len(overrides), 0)
+        by_id_base = {r["sample_id"]: r for r in base}
+        for rec in overrides:
+            orig = by_id_base[rec["sample_id"]]
+            self.assertIsNone(rec["yes_no_probs"])
+            self.assertFalse(rec["routing_decision"]["vcd_invoked"])
+            self.assertNotEqual(rec["raw_response"].strip().lower(), orig["raw_response"].strip().lower())
+            self.assertIn(rec["raw_response"], {"Yes", "No"})
+        # Must not mutate caller inputs.
+        self.assertEqual(base, base_snapshot)
+
+    def test_select_tau_on_dev_respects_budget_and_fallback(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import select_tau_on_dev
+
+        base, vcd, det, _, dataset_rows, _, splits = self._fixture_inputs()
+        res = select_tau_on_dev(
+            base, vcd, det, dataset_rows, splits, max_vcd_call_rate=0.60,
+        )
+        self.assertLessEqual(res["vcd_call_rate_dev"], 0.60 + 1e-9)
+        self.assertFalse(res["budget_fallback_applied"])
+
+        # Force every dev sample to p_hallucination == 1.0 -> no tau in TAU_GRID satisfies budget <= 0.60.
+        all_one_det = deepcopy(det)
+        for row in all_one_det:
+            if row["p_hallucination"] is not None:
+                row["p_hallucination"] = 1.0
+        fb = select_tau_on_dev(
+            base, vcd, all_one_det, dataset_rows, splits, max_vcd_call_rate=0.60,
+        )
+        self.assertEqual(fb["selected_tau"], 1.0)
+        self.assertTrue(fb["budget_fallback_applied"])
+        self.assertEqual(fb["vcd_call_rate_dev"], 0.0)
+
+    def test_report_includes_pareto_and_warning_only_comparison(self) -> None:
+        from worker.hallusion.mitigation_router import (
+            PARETO_BUDGETS,
+            build_selective_mitigation_report,
+            render_selective_mitigation_markdown,
+        )
+
+        base, vcd, det, ocr_rows, dataset_rows, _, splits = self._fixture_inputs()
+        report = build_selective_mitigation_report(
+            base, vcd, det, ocr_rows, dataset_rows, splits,
+            detector_mode="single_sample", max_vcd_call_rate=0.60,
+        )
+        policies = report["policies"]
+        for key in (
+            "baseline",
+            "always_vcd",
+            "prob_gated_vcd",
+            "hybrid_ocr_override_table_only",
+            "hybrid_ocr_override_ocr_and_table",
+            "hybrid_ocr_warning_only",
+        ):
+            self.assertIn(key, policies)
+            self.assertIn("dev", policies[key])
+            self.assertIn("test", policies[key])
+            saved = policies[key]["test"]["vcd_compute_saved"]
+            self.assertGreaterEqual(saved, 0.0)
+            self.assertLessEqual(saved, 1.0)
+            self.assertEqual(policies[key]["overall"]["v0_vcd_invoked"], 0)
+            self.assertEqual(policies[key]["overall"]["chart_ocr_override"], 0)
+
+        self.assertEqual([item["max_vcd_call_rate"] for item in report["pareto_budgets"]], list(PARETO_BUDGETS))
+        md = render_selective_mitigation_markdown(report)
+        self.assertIn("Selective Mitigation", md)
+        self.assertIn("Pareto", md)
+
+
 if __name__ == "__main__":
     unittest.main()
