@@ -270,6 +270,37 @@ class TestHallusionWebBridge(unittest.TestCase):
             img_out = json.loads(img_buf.getvalue())
             self.assertEqual(img_out["content_type"], "image/png")
 
+    def test_register_hallusion_web_run_writes_valid_bundle_and_safe_images(self) -> None:
+        from worker.datasets import validate_run_bundle
+        from worker.detect_hallusion import read_verified_hallusion_image
+        from worker.hallusion.register_web_runs import register_hallusion_web_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, pack_dir, images_root = _build_fixture_bundle(root)
+            out_root = root / "runs"
+            run_dir = register_hallusion_web_run(
+                pack_dir,
+                images_root,
+                out_root,
+                slug="smolvlm2",
+            )
+            self.assertEqual(run_dir.name, "hb-web-smolvlm2")
+            bundle_path = run_dir / "run-bundle.json"
+            manifest_path = run_dir / "hallusion-artifacts.json"
+            self.assertTrue(bundle_path.is_file())
+            self.assertTrue(manifest_path.is_file())
+
+            bundle = validate_run_bundle(json.loads(bundle_path.read_text(encoding="utf-8")))
+            self.assertEqual(bundle["run_id"], "hb-web-smolvlm2")
+            self.assertEqual(bundle["dataset"]["id"], "hallusionbench")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(Path(manifest["artifacts_dir"]).resolve(), pack_dir.resolve())
+
+            visual_sample = next(s for s in bundle["samples"] if s["image_ref"])
+            img = read_verified_hallusion_image(bundle, visual_sample["sample_id"], run_dir / "images")
+            self.assertEqual(img["content_type"], "image/png")
+
 
 if __name__ == "__main__":
     unittest.main()
