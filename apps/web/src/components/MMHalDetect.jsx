@@ -1,9 +1,10 @@
-import { planFor, labels } from '../../../../shared/tasks.mjs';
+import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan, labels } from '../../../../shared/tasks.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { usePolling } from '../benchmark/usePolling';
 
-async function requestDetection(runId, selection) {
-  const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/detect`, selection === undefined ? undefined : {
+async function requestDetection(runId, selection, query = '') {
+  const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
+  const response = await fetch(url, selection === undefined ? undefined : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(selection),
@@ -18,21 +19,45 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [pendingJob, setPendingJob] = useState(null);
   const [count, setCount] = useState('');
   const [error, setError] = useState('');
+  const [backend, setBackend] = useState('tri-jury');
+  const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
+  const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
+  const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
+  const [apiVisionMode, setApiVisionMode] = useState(GEMINI_DEFAULTS.vision_mode);
+  const [apiKey, setApiKey] = useState('');
   const seenResult = useRef('');
+  const mmhal = isMMHal(run);
+
+  const queryParams = mmhal ? new URLSearchParams({
+    backend,
+    ...(backend === 'tri-jury-api' ? {
+      api_provider: apiProvider,
+      api_base_url: apiBaseUrl,
+      api_model: apiModel,
+      api_vision_mode: apiVisionMode,
+    } : {}),
+  }).toString() : '';
+
   const { data, error: pollError, refresh } = usePolling(
-    () => requestDetection(run.run_id), pendingJob ? 1000 : 4000, [run.run_id],
+    () => requestDetection(run.run_id, undefined, queryParams),
+    pendingJob ? 1000 : 4000,
+    [run.run_id, queryParams],
   );
   const job = data?.job;
   const waiting = job?.status === 'queued' || job?.status === 'running';
   const busy = submitting || waiting || Boolean(pendingJob);
-  const plans = run.samples.filter((s) => s.status === 'completed').map(planFor);
+  const plans = run.samples.filter((s) => s.status === 'completed').map((s) => runPlan(run, s));
   const visual = plans.filter((p) => p.mode === 'visual').length;
-  const canInspect = (sample) => planFor(sample).mode !== 'visual' || Boolean(sample.image_ref);
+  const canInspect = (sample) => runPlan(run, sample).mode !== 'visual' || Boolean(sample.image_ref);
   const remainingCount = data?.remaining_count ?? 0;
   const requestedCount = count === '' ? Math.min(10, remainingCount) : Number(count);
   const validCount = Number.isInteger(requestedCount) && requestedCount > 0 && requestedCount <= remainingCount;
   const canInspectSelected = selected && canInspect(selected) && (selected.status === 'completed'
     || (selected.status === 'failed' && !selected.metadata.hub_protocol));
+  const selectedBackendMeta = MMHAL_BACKENDS.find((item) => item.id === backend) ?? MMHAL_BACKENDS[0];
+  const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
+  const apiReady = backend !== 'tri-jury-api' || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
+    && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
 
   useEffect(() => {
     if (pendingJob === job?.job_id) setPendingJob(null);
@@ -44,15 +69,36 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     }
   }, [data, job, waiting, pendingJob, onState, onComplete, run.run_id]);
 
+  function onProviderChange(nextProvider) {
+    setApiProvider(nextProvider);
+    const preset = API_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setApiBaseUrl(preset.base_url);
+      setApiModel(preset.model);
+      setApiVisionMode(preset.vision_mode);
+    }
+  }
+
   async function start(selection) {
     setSubmitting(true);
     setError('');
     try {
-      const next = await requestDetection(run.run_id, selection);
+      const payload = mmhal ? {
+        ...selection,
+        backend,
+        ...(backend === 'tri-jury-api' ? {
+          api_provider: apiProvider,
+          api_base_url: apiBaseUrl.trim(),
+          api_model: apiModel.trim(),
+          api_vision_mode: apiVisionMode,
+          ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+        } : {}),
+      } : selection;
+      const next = await requestDetection(run.run_id, payload);
       setPendingJob(next.job_id);
       refresh();
-    } catch (error) {
-      setError(error.message);
+    } catch (err) {
+      setError(err.message);
     } finally {
       setSubmitting(false);
     }
@@ -61,10 +107,66 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   return (
     <section className="notice detect-controls">
       <h2>Kiểm tra câu trả lời</h2>
-      <p>Tự chọn phép kiểm tra theo từng câu hỏi. Trong {plans.length} đầu ra, {plans.length - visual} mẫu dùng nhãn đã lưu và {visual} mẫu cần đọc ảnh.</p>
-      {visual > 0 && <p>SmolVLM2 kiểm tra chi tiết trên ảnh. Thiếu tham chiếu độc lập sẽ giữ trạng thái chưa kết luận.</p>}
-      {selected && <p>Mẫu {selected.sample_id} · {planFor(selected).tasks.map((id) => labels[id]).join(' · ')}</p>}
-      {data && <p>Còn {remainingCount} mẫu đủ điều kiện chưa kiểm tra.</p>}
+      {mmhal ? (
+        <>
+          <p>{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
+          <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+            <label>
+              Phương pháp MMHal (Tri-Jury v1 — chọn giám khảo phân xử)
+              <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
+                {MMHAL_BACKENDS.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {backend === 'tri-jury-api' && (
+            <div className="detect-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.6rem' }}>
+              <label>
+                Nhà cung cấp API phân xử
+                <select value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
+                  {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                    <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                API Base URL
+                <input type="url" value={apiBaseUrl} disabled={busy}
+                  placeholder={providerMeta.base_url}
+                  onChange={(e) => setApiBaseUrl(e.target.value)} />
+              </label>
+              <label>
+                Model ID
+                <input type="text" value={apiModel} disabled={busy}
+                  placeholder={providerMeta.model}
+                  onChange={(e) => setApiModel(e.target.value)} />
+              </label>
+              <label>
+                Chế độ đọc ảnh
+                <select value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
+                  <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
+                  <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
+                  <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
+                </select>
+              </label>
+              <label>
+                API Key {data?.api_key_configured ? '(đã có trong .env — để trống để dùng)' : '(không lưu vào DB/Git)'}
+                <input type="password" value={apiKey} disabled={busy} autoComplete="off"
+                  placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
+                  onChange={(e) => setApiKey(e.target.value)} />
+              </label>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <p>Tự chọn phép kiểm tra theo từng câu hỏi. Trong {plans.length} đầu ra, {plans.length - visual} mẫu dùng nhãn đã lưu và {visual} mẫu cần đọc ảnh.</p>
+          {visual > 0 && <p>SmolVLM2 kiểm tra chi tiết trên ảnh. Thiếu tham chiếu độc lập sẽ giữ trạng thái chưa kết luận.</p>}
+        </>
+      )}
+      {selected && <p>Mẫu {selected.sample_id} · {runPlan(run, selected).tasks.map((id) => labels[id]).join(' · ')}</p>}
+      {data && <p>Còn {remainingCount} mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</p>}
       <div className="detect-actions">
         <label className="detect-count">
           Số mẫu cần kiểm tra
@@ -72,20 +174,21 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             placeholder={String(requestedCount)}
             disabled={busy || !remainingCount} onChange={(event) => setCount(event.target.value)} />
         </label>
-        <button type="button" className="primary" disabled={busy || !validCount}
+        <button type="button" className="primary" disabled={busy || !validCount || !apiReady}
           onClick={() => start({ scope: 'next', count: requestedCount })}>
           Kiểm tra theo số lượng
         </button>
-        <button type="button" className="secondary" disabled={busy || !remainingCount}
+        <button type="button" className="secondary" disabled={busy || !remainingCount || !apiReady}
           onClick={() => start({ scope: 'all' })}>
           Kiểm tra toàn bộ mẫu còn lại ({remainingCount})
         </button>
         {canInspectSelected && (
-          <button type="button" className="secondary" disabled={busy} onClick={() => start({ sample_ids: [selected.sample_id] })}>
+          <button type="button" className="secondary" disabled={busy || !apiReady} onClick={() => start({ sample_ids: [selected.sample_id] })}>
             {selected.status === 'failed' ? 'Suy luận lại và kiểm tra mẫu này' : 'Chỉ kiểm tra mẫu đang xem'}
           </button>
         )}
       </div>
+      {backend === 'tri-jury-api' && !apiReady && <p>Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
       {remainingCount > 0 && !validCount && <p>Nhập số nguyên từ 1 đến {remainingCount}.</p>}
       {busy && <p role="status">{waiting && job.depends_on && job.status === 'queued'
         ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…' : 'Đang kiểm tra dữ liệu…'}</p>}

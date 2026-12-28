@@ -1,3 +1,76 @@
+export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+export const mainLabels = { correct: 'Đúng ý chính', wrong: 'Sai ý chính', incomplete: 'Thiếu ý', unclear: 'Chưa rõ ý chính' };
+export const auditLabels = {
+  regional: 'Mâu thuẫn có vùng ảnh đối chiếu',
+  warning: 'Cảnh báo từ mô hình đọc ảnh',
+  supported: 'Ảnh hỗ trợ các chi tiết đã kiểm tra',
+  abstained: 'Mô hình từ chối hoặc không xác định được câu trả lời',
+  limited: 'Chi tiết thiếu bằng chứng',
+};
+export const mmhalLabels = {
+  height: 'Chiều cao', presence: 'Mật độ', identity: 'Nhận dạng đối tượng', scene: 'Bối cảnh',
+  spatial: 'Quan hệ không gian', text: 'Chữ trong ảnh', attribute: 'Thuộc tính',
+  larger: 'Kích thước', bigger: 'Kích thước', smaller: 'Kích thước', taller: 'Chiều cao', shorter: 'Chiều cao',
+  material: 'Chất liệu', time: 'Thời gian', setting: 'Bối cảnh', weather: 'Thời tiết',
+  side: 'Vị trí trong ảnh', denied_action: 'Phủ định hành động', present: 'Sự tồn tại', count: 'Số lượng', color: 'Màu sắc', action: 'Hành động',
+  left: 'Bên trái', right: 'Bên phải', above: 'Phía trên', below: 'Phía dưới', other: 'Khác',
+};
+export const MMHAL_BACKENDS = [
+  {
+    id: 'tri-jury',
+    detector_id: 'mmhal-tri-jury-v1',
+    label: 'Tri-Jury v1 · Phân xử bằng Gemma-4-12B cục bộ (Mặc định)',
+    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), dùng Gemma-4-12B-HD cục bộ phân xử khi 2 giám khảo bất đồng.',
+  },
+  {
+    id: 'tri-jury-api',
+    detector_id: 'mmhal-tri-jury-api-v1',
+    label: 'Tri-Jury v1 · Phân xử bằng Mô hình API (Gemini / OpenAI-compatible)',
+    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), chỉ gọi Mô hình API phân xử trên ~30% ca bất đồng (hỗ trợ sẵn Google Gemini và API tương thích OpenAI).',
+  },
+];
+
+export const API_PROVIDER_PRESETS = {
+  gemini: {
+    provider: 'gemini',
+    label: 'Google Gemini (AI Studio / Google Cloud $10 credit)',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    vision_mode: 'api_vision',
+    key_placeholder: 'AIza...',
+  },
+  beeknoee: {
+    provider: 'beeknoee',
+    label: 'Beeknoee (DeepSeek / OpenAI-compatible)',
+    base_url: 'https://platform.beeknoee.com/v1',
+    model: 'bee-tok/deepseek-v4.1-flash-1214',
+    vision_mode: 'auto',
+    key_placeholder: 'sk-bee-...',
+  },
+  'openai-compatible': {
+    provider: 'openai-compatible',
+    label: 'OpenAI-compatible tùy chỉnh',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    vision_mode: 'auto',
+    key_placeholder: 'API key...',
+  },
+};
+
+export const GEMINI_DEFAULTS = API_PROVIDER_PRESETS.gemini;
+export const BEEKNOEE_DEFAULTS = API_PROVIDER_PRESETS.beeknoee;
+
+export function mmhalType(finding) {
+  if (![
+    'mmhal-grounded-v3', 'mmhal-visual-v4', 'mmhal-visual-v5', 'mmhal-visual-v6', 'mmhal-visual-v10',
+    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1', 'mmhal-api-judge-v1',
+  ].includes(finding.detector_id)) return null;
+  return mmhalLabels[finding.claim.match(/^\[(\w+)\]/)?.[1]] ?? mmhalLabels.other;
+}
+
+export const runPlan = (run, sample) => isMMHal(run)
+  ? { mode: 'visual', tasks: ['claims'] } : planFor(sample);
+
 /** The Hub protocol only supplies encoding hints. Never route by repository or model ID. */
 export const labels = {
   existence: 'Sự tồn tại của vật thể', attribute: 'Thuộc tính', count: 'Số lượng',

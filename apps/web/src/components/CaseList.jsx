@@ -17,7 +17,7 @@ export function CaseList({ cases, filter, onFilterChange, caseId, onSelect }) {
               aria-pressed={filter === item.id}
               onClick={() => onFilterChange(item.id)}
             >
-              {item.label} <span>{count}</span>
+              {item.id === 'uncertain' && cases.some((s) => s.metadata?.mmhal_audit?.outcome) ? 'Thiếu dữ kiện hoặc từ chối' : item.label} <span>{count}</span>
             </button>
           );
         })}
