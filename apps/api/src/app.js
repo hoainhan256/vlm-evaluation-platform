@@ -10,7 +10,8 @@ import {
 
 function summary(run, pilot) {
   const { samples, ...details } = run;
-  return { ...details, can_detect: Boolean(pilot && run.run_id.startsWith('web-') && canDetect(run)) };
+  const managedRun = run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-');
+  return { ...details, can_detect: Boolean(pilot && managedRun && canDetect(run)) };
 }
 
 const ALLOWED_TRANSITIONS = {

@@ -1,21 +1,36 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
-import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal } from '../../../shared/tasks.mjs';
+import {
+  API_PROVIDER_PRESETS,
+  GEMINI_DEFAULTS,
+  HALLUSION_BACKENDS,
+  MMHAL_BACKENDS,
+  isHallusionBench,
+  isMMHal,
+} from '../../../shared/tasks.mjs';
 import { validateBundle } from './contracts.js';
-import { canDetect, eligibleSample, createPilotDetector, isHubSample, normalizeMMHalBackend } from './pilot-detect.js';
+import {
+  canDetect,
+  eligibleSample,
+  createPilotDetector,
+  isHubSample,
+  normalizeHallusionBackend,
+  normalizeMMHalBackend,
+} from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
 import { createHuggingFaceRouter } from './hugging-face.js';
 
 const runPython = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const webRunId = /^web-[0-9a-f-]{36}$/;
+const webRunId = /^(?:web-[0-9a-f-]{36}|hb-web-[a-z0-9._-]+)$/;
+const diskHallusionRunId = /^hb-web-[a-z0-9._-]+$/;
 const active = (job) => job.status === 'queued' || job.status === 'running';
 const isInference = (job) => job.runner === 'b03-local' || job.runner === 'hf-benchmark';
 const isDetection = (job) => job.runner === 'd04-local';
@@ -184,7 +199,7 @@ export async function createLocalPilot(store, env = process.env, {
         ...(job.detect_config ?? {}),
         ...(ephemeralDetectKeys.has(job.job_id) ? { api_key: ephemeralDetectKeys.get(job.job_id) } : {}),
       };
-      const batchSize = isMMHal(raw.run) ? 8 : DETECTION_BATCH_SIZE;
+      const batchSize = isMMHal(raw.run) ? 8 : isHallusionBench(raw.run) ? 1200 : DETECTION_BATCH_SIZE;
       while (result.attempted_count < job.sample_ids.length) {
         if (stopping) return;
         const batch = job.sample_ids.slice(result.attempted_count, result.attempted_count + batchSize);
@@ -363,7 +378,7 @@ export async function createLocalPilot(store, env = process.env, {
       return response.status(404).json({ error: 'Không tìm thấy ảnh của mẫu.' });
     }
     const image = isHubSample(sample) ? await readHubImage(root, raw.run.run_id, sample)
-      : await detector.image(raw.run.run_id, request.params.sampleId);
+      : await detector.image(raw.run.run_id, request.params.sampleId, raw.run);
     if (!image) return response.status(404).json({ error: 'Ảnh gốc không còn hoặc không khớp dữ liệu lượt chạy.' });
     response.set('X-Content-Type-Options', 'nosniff').set('Cache-Control', 'private, no-store');
     return response.type(image.content_type).send(image.bytes);
@@ -373,7 +388,10 @@ export async function createLocalPilot(store, env = process.env, {
     const raw = await readRawRun(request.params.id);
     if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
     const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
-    const reqBackend = typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null;
+    const hallusion = isHallusionBench(raw.run);
+    const reqBackend = typeof request.query.backend === 'string'
+      ? (hallusion ? normalizeHallusionBackend(request.query.backend) : normalizeMMHalBackend(request.query.backend))
+      : null;
     const readOpts = isMMHal(raw.run) && reqBackend ? {
       backend: reqBackend,
       ...(reqBackend === 'tri-jury-api' ? {
@@ -382,16 +400,23 @@ export async function createLocalPilot(store, env = process.env, {
         api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model),
         api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : GEMINI_DEFAULTS.vision_mode,
       } : {}),
-    } : undefined;
+    } : hallusion && reqBackend ? { backend: reqBackend } : undefined;
     const state = await detector.read(raw.run, readOpts);
     const checked = new Set((state?.rows ?? []).filter((row) => !row.error).map((row) => row.sample_id));
     return response.json({
       job: job?.status === 'completed' && !state ? null : job ?? null,
       remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
         && sample.response?.trim() && eligibleSample(sample, raw.run) && !checked.has(sample.sample_id)).length,
-      detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision, backend: state.mmhal_backend ?? null } : null,
+      detector: state ? {
+        id: state.detector_id,
+        model_id: state.model_id,
+        revision: state.model_revision,
+        backend: state.mmhal_backend ?? state.hallusion_backend ?? null,
+      } : null,
       api_key_configured: Boolean(env.MMHAL_API_KEY || env.GEMINI_API_KEY || env.BEEKNOEE_API_KEY || env.OPENAI_API_KEY),
       mmhal_backends: MMHAL_BACKENDS,
+      hallusion_backends: HALLUSION_BACKENDS,
+      hallusion_summary: hallusion ? (state?.run_summary ?? null) : null,
       api_defaults: {
         provider: GEMINI_DEFAULTS.provider,
         base_url: env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url,
@@ -412,7 +437,8 @@ export async function createLocalPilot(store, env = process.env, {
       const run = raw.run;
       const jobs = (await managedJobs()).filter((job) => job.run_id === run.run_id);
       const inference = jobs.filter(isInference);
-      if (!inference.length) return response.status(404).json({ error: 'Lượt suy luận không thuộc worker web.' });
+      const isDiskHallusion = diskHallusionRunId.test(run.run_id) && isHallusionBench(run);
+      if (!inference.length && !isDiskHallusion) return response.status(404).json({ error: 'Lượt suy luận không thuộc worker web.' });
       if (jobs.some(active)) return response.status(409).json({ error: 'Lượt chạy đã có job đang chờ hoặc đang chạy.' });
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const hubRun = run.samples.some(isHubSample);
@@ -420,7 +446,13 @@ export async function createLocalPilot(store, env = process.env, {
       const { sample_ids, scope, count, backend, api_provider, api_base_url, api_model, api_vision_mode, api_key } = request.body ?? {};
       let detectConfig = null;
       let runtimeApiKey = null;
-      if (isMMHal(run)) {
+      if (isHallusionBench(run)) {
+        const chosen = backend ?? 'single_sample';
+        if (!['single_sample', 'paired_audit'].includes(chosen)) {
+          return response.status(400).json({ error: 'Chọn chế độ HallusionBench hợp lệ (single_sample hoặc paired_audit).' });
+        }
+        detectConfig = { backend: chosen };
+      } else if (isMMHal(run)) {
         const chosen = backend ?? 'tri-jury';
         if (!['tri-jury', 'tri-jury-api'].includes(chosen)) {
           return response.status(400).json({ error: 'Chọn chế độ phân xử Tri-Jury v1 hợp lệ (tri-jury hoặc tri-jury-api).' });
@@ -638,6 +670,15 @@ export async function createLocalPilot(store, env = process.env, {
     getRun,
     listRuns: async () => {
       const ids = new Set((await managedJobs()).map((job) => job.run_id));
+      try {
+        for (const entry of await readdir(root, { withFileTypes: true })) {
+          if (entry.isDirectory() && diskHallusionRunId.test(entry.name)) {
+            ids.add(entry.name);
+          }
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
       return (await Promise.all([...ids].map(getRun))).filter(Boolean);
     },
     close: async () => {
