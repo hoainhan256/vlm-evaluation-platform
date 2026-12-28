@@ -124,7 +124,8 @@ Mỗi phần tử chỉ gồm 4 khóa chuẩn:
     "pair_key": "VS-ocr-1-0",
     "status": "evaluated",
     "verdict": "contradicted",
-    "invariance_flag": true,
+    "invariant_flag": 1,
+    "reasons": [],
     "comparisons": []
   },
   "mitigation_routing": {

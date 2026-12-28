@@ -248,7 +248,7 @@ test('hb-web-* disk runs work in STORAGE_MODE=fixture for /api/runs, /detect, an
       run_id: runId,
       source: 'worker',
       status: 'completed',
-      progress: { requested: 2, outputs: 2 },
+      progress: { requested: 3, outputs: 2 },
       benchmark: null,
       model: { id: 'HuggingFaceTB/SmolVLM2-2.2B-Instruct', label: 'SmolVLM2', revision: 'be92141c8d0ceb98596a923c308ac2bbb4a7c466' },
       dataset: { id: 'hallusionbench', label: 'HallusionBench', revision: 'sha256:test' },
@@ -275,8 +275,20 @@ test('hb-web-* disk runs work in STORAGE_MODE=fixture for /api/runs, /detect, an
           findings: [],
           metadata: { category: 'VD', subcategory: 'ocr', visual_input: 1, set_id: '2', pair_key: 'VD-ocr-2-0', figure_key: 'VD-ocr-2-0' },
         },
+        {
+          sample_id: 'hb-failed-sample',
+          question: 'Failed sample?',
+          image_ref: 'datasets/hallusionbench/images/VD/ocr/1_0.png',
+          reference: '1',
+          response: null,
+          status: 'failed',
+          evaluation: null,
+          findings: [],
+          metadata: { category: 'VD', subcategory: 'ocr', visual_input: 1, set_id: '3', pair_key: 'VD-ocr-3-0', figure_key: 'VD-ocr-3-0' },
+        },
       ],
     };
+    bundle.status = 'failed';
     await writeFile(join(runDir, 'run-bundle.json'), JSON.stringify(bundle));
     const store = fixtureStore();
     pilot = await createLocalPilot(store, { VLM_ARTIFACT_ROOT: root });
@@ -303,6 +315,13 @@ test('hb-web-* disk runs work in STORAGE_MODE=fixture for /api/runs, /detect, an
 
     const imgBad = await fetch(`${baseUrl}/api/runs/${runId}/samples/hb-traversal/image`);
     assert.equal(imgBad.status, 404);
+
+    const postFailed = await fetch(`${baseUrl}/api/runs/${runId}/detect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ backend: 'single_sample', sample_ids: ['hb-failed-sample'] }),
+    });
+    assert.equal(postFailed.status, 409);
 
     const postDetect = await fetch(`${baseUrl}/api/runs/${runId}/detect`, {
       method: 'POST',

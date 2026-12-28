@@ -499,6 +499,12 @@ export async function createLocalPilot(store, env = process.env, {
       if (missing.some((sampleId) => byId.get(sampleId).status !== 'failed')) {
         return response.status(409).json({ error: 'Có mẫu chưa suy luận xong.', missing_inference_sample_ids: missing });
       }
+      if (missing.length && !inference.length) {
+        return response.status(409).json({
+          error: 'Lượt chạy trên đĩa không hỗ trợ suy luận lại mẫu lỗi.',
+          missing_inference_sample_ids: missing,
+        });
+      }
       const dependency = missing.length ? await queueInferenceRetry(inference, missing) : null;
       const job = await store.createJob({
         run_id: run.run_id, kind: 'detect', runner: 'd04-local', sample_ids: sampleIds,

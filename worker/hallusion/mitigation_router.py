@@ -114,6 +114,67 @@ def _flip_yes_no_response(raw_response: Any) -> str:
     raise ValueError(f"Cannot flip non-binary response: {raw_response!r}")
 
 
+def _validate_cross_record_identity(
+    baseline_records: Sequence[Mapping[str, Any]],
+    vcd_records: Sequence[Mapping[str, Any]],
+    detector_predictions: Sequence[Mapping[str, Any]] | None = None,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    expected_detector_mode: str | None = None,
+) -> None:
+    if not baseline_records:
+        return
+    base_by_id = _index_by_sample_id(baseline_records, "baseline_records")
+    vcd_by_id = _index_by_sample_id(vcd_records, "vcd_records")
+    if set(base_by_id) != set(vcd_by_id):
+        raise ValueError("sample_id mismatch between baseline_records and vcd_records")
+
+    first = baseline_records[0]
+    model_id = first.get("model_id")
+    model_revision = first.get("model_revision")
+    dataset_revision = first.get("dataset_revision")
+    base_run_id = first.get("run_id")
+
+    for sid, b_rec in base_by_id.items():
+        v_rec = vcd_by_id[sid]
+        for h_key, expected in (
+            ("model_id", model_id),
+            ("model_revision", model_revision),
+            ("dataset_revision", dataset_revision),
+        ):
+            if b_rec.get(h_key) != expected:
+                raise ValueError(f"Inconsistent {h_key} in baseline_records at {sid}: {b_rec.get(h_key)!r} != {expected!r}")
+            if v_rec.get(h_key) != expected:
+                raise ValueError(
+                    f"{h_key} mismatch between baseline ({expected!r}) and VCD ({v_rec.get(h_key)!r}) at {sid}"
+                )
+        for field in ("visual_input", "category", "subcategory", "pair_key"):
+            if b_rec.get(field) != v_rec.get(field):
+                raise ValueError(
+                    f"{field} mismatch between baseline ({b_rec.get(field)!r}) and VCD ({v_rec.get(field)!r}) at {sid}"
+                )
+
+    if detector_predictions:
+        for d_rec in detector_predictions:
+            if expected_detector_mode is not None and d_rec.get("detector_mode") != expected_detector_mode:
+                raise ValueError(
+                    f"detector_mode mismatch at {d_rec.get('sample_id')!r}: "
+                    f"got {d_rec.get('detector_mode')!r}, expected {expected_detector_mode!r}"
+                )
+            d_run = d_rec.get("run_id")
+            if d_run is not None and base_run_id is not None and d_run != base_run_id:
+                raise ValueError(
+                    f"run_id mismatch between baseline ({base_run_id!r}) and detector ({d_run!r}) at {d_rec.get('sample_id')!r}"
+                )
+    if ocr_results:
+        for o_rec in ocr_results:
+            o_run = o_rec.get("run_id")
+            if o_run is not None and base_run_id is not None and o_run != base_run_id:
+                raise ValueError(
+                    f"run_id mismatch between baseline ({base_run_id!r}) and OCR ({o_run!r}) at {o_rec.get('sample_id')!r}"
+                )
+
+
 def route_records(
     baseline_records: Sequence[Mapping[str, Any]],
     vcd_records: Sequence[Mapping[str, Any]],
@@ -140,10 +201,9 @@ def route_records(
     else:
         tau_val = float(tau) if tau is not None else None
 
+    _validate_cross_record_identity(baseline_records, vcd_records, detector_predictions, ocr_results)
     base_by_id = _index_by_sample_id(baseline_records, "baseline_records")
     vcd_by_id = _index_by_sample_id(vcd_records, "vcd_records")
-    if set(base_by_id) != set(vcd_by_id):
-        raise ValueError("sample_id mismatch between baseline_records and vcd_records")
     det_by_id = _index_by_sample_id(detector_predictions, "detector_predictions") if detector_predictions else {}
     ocr_by_id = _index_by_sample_id(ocr_results, "ocr_results") if ocr_results else {}
 
@@ -521,6 +581,13 @@ def build_selective_mitigation_report(
 ) -> dict[str, Any]:
     if not baseline_records:
         raise ValueError("Cannot build selective mitigation report from empty baseline_records")
+    _validate_cross_record_identity(
+        baseline_records,
+        vcd_records,
+        detector_predictions,
+        ocr_results,
+        expected_detector_mode=detector_mode,
+    )
     gt_map = _build_ground_truth_map(dataset_samples)
     dev_base = [r for r in baseline_records if _split_for_record(r, splits) == "dev"]
     test_base = [r for r in baseline_records if _split_for_record(r, splits) == "test"]

@@ -1689,6 +1689,22 @@ class TestMitigationRouter(unittest.TestCase):
         self.assertIn("Selective Mitigation", md)
         self.assertIn("Pareto", md)
 
+    def test_router_rejects_mismatched_model_identity_and_detector_mode(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import build_selective_mitigation_report, route_records
+
+        base, vcd, det, ocr_rows, dataset_rows, _, splits = self._fixture_inputs()
+        bad_vcd = deepcopy(vcd)
+        bad_vcd[0]["model_id"] = "Qwen/Qwen3-VL-4B-Instruct"
+        with self.assertRaisesRegex(ValueError, "model_id"):
+            route_records(base, bad_vcd, det, ocr_rows, policy="always_vcd")
+
+        with self.assertRaisesRegex(ValueError, "detector_mode"):
+            build_selective_mitigation_report(
+                base, vcd, det, ocr_rows, dataset_rows, splits,
+                detector_mode="paired_audit",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import sys
+import tempfile
 from typing import Any
 
 from worker.datasets import validate_run_bundle
@@ -48,6 +49,7 @@ def _normalize_backend(backend: str | None) -> tuple[str, str]:
 
 def _contract_findings(findings: Sequence[Mapping[str, Any]] | None, default_detector_id: str) -> list[dict[str, str]]:
     cleaned: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
     for item in findings or []:
         if not isinstance(item, Mapping):
             continue
@@ -57,6 +59,10 @@ def _contract_findings(findings: Sequence[Mapping[str, Any]] | None, default_det
         detector_id = str(item.get("detector_id") or default_detector_id).strip() or default_detector_id
         claim = str(item.get("claim") or "HallusionBench detection check.").strip() or "HallusionBench detection check."
         evidence = str(item.get("evidence") or "Checked via HallusionBench detector.").strip() or "Checked via HallusionBench detector."
+        key = (detector_id, claim, verdict, evidence)
+        if key in seen:
+            continue
+        seen.add(key)
         cleaned.append(
             {
                 "detector_id": detector_id,
@@ -164,28 +170,24 @@ def _index_d1_by_sample(d1_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[
     by_sid: dict[str, dict[str, Any]] = {}
     for row in d1_rows:
         comparisons = row.get("comparisons") or []
+        verdict = row.get("verdict")
+        raw_flag = row.get("invariant_flag") if "invariant_flag" in row else row.get("invariance_flag")
+        status = row.get("status") or ("evaluated" if verdict in {"supported", "contradicted"} else "uncertain")
+        reasons = list(row.get("reasons") or [])
+        entry = {
+            "pair_key": row.get("pair_key"),
+            "status": status,
+            "verdict": verdict,
+            "invariant_flag": raw_flag,
+            "reasons": reasons,
+            "comparisons": comparisons,
+            "finding": row.get("finding"),
+        }
         for comp in comparisons:
             for sid in comp.get("sample_ids") or []:
-                by_sid[str(sid)] = {
-                    "pair_key": row.get("pair_key"),
-                    "status": row.get("status"),
-                    "verdict": row.get("verdict"),
-                    "invariance_flag": row.get("invariance_flag"),
-                    "comparisons": comparisons,
-                    "finding": row.get("finding"),
-                }
+                by_sid[str(sid)] = entry
         for sid in row.get("sample_ids") or []:
-            by_sid.setdefault(
-                str(sid),
-                {
-                    "pair_key": row.get("pair_key"),
-                    "status": row.get("status"),
-                    "verdict": row.get("verdict"),
-                    "invariance_flag": row.get("invariance_flag"),
-                    "comparisons": comparisons,
-                    "finding": row.get("finding"),
-                },
-            )
+            by_sid.setdefault(str(sid), entry)
     return by_sid
 
 
@@ -208,9 +210,47 @@ def _d1_audit_summary(d1_entry: Mapping[str, Any] | None) -> dict[str, Any] | No
         "pair_key": d1_entry.get("pair_key"),
         "status": d1_entry.get("status"),
         "verdict": d1_entry.get("verdict"),
-        "invariance_flag": d1_entry.get("invariance_flag"),
+        "invariant_flag": d1_entry.get("invariant_flag"),
+        "reasons": list(d1_entry.get("reasons") or []),
         "comparisons": list(d1_entry.get("comparisons") or []),
     }
+
+
+def _verify_artifact_model_identity(
+    bundle_model_id: str,
+    bundle_model_revision: str,
+    *,
+    vcd_report: Mapping[str, Any] | None,
+    mitigation_report: Mapping[str, Any] | None,
+    routed_map: Mapping[str, Mapping[str, Any]],
+) -> None:
+    for label, report in (("vcd_report.json", vcd_report), ("selective_mitigation", mitigation_report)):
+        if not isinstance(report, Mapping):
+            continue
+        rmodel = report.get("model")
+        if isinstance(rmodel, Mapping):
+            rid = rmodel.get("id")
+            rrev = rmodel.get("revision")
+            if rid and str(rid) != bundle_model_id:
+                raise ValueError(
+                    f"model_id mismatch between bundle ({bundle_model_id!r}) and {label} ({rid!r})"
+                )
+            if rrev and bundle_model_revision != "unknown" and str(rrev) != bundle_model_revision:
+                raise ValueError(
+                    f"model_revision mismatch between bundle ({bundle_model_revision!r}) and {label} ({rrev!r})"
+                )
+    if routed_map:
+        first_routed = next(iter(routed_map.values()))
+        rid = first_routed.get("model_id")
+        rrev = first_routed.get("model_revision")
+        if rid and str(rid) != bundle_model_id:
+            raise ValueError(
+                f"model_id mismatch between bundle ({bundle_model_id!r}) and routed artifact ({rid!r})"
+            )
+        if rrev and bundle_model_revision != "unknown" and str(rrev) != bundle_model_revision:
+            raise ValueError(
+                f"model_revision mismatch between bundle ({bundle_model_revision!r}) and routed artifact ({rrev!r})"
+            )
 
 
 def run_hallusion_detection(
@@ -221,6 +261,7 @@ def run_hallusion_detection(
     artifacts_dir: Path | None = None,
     images_root: Path | None = None,
     ocr_backend: Any | None = None,
+    enable_ocr: bool = True,
 ) -> dict[str, Any]:
     mode, detector_id = _normalize_backend(backend)
     samples = list(bundle.get("samples") or [])
@@ -248,6 +289,13 @@ def run_hallusion_detection(
         routed_map = _safe_load_jsonl_map(art / f"routed_hybrid_{mode}.jsonl")
         vcd_report = _safe_load_json(art / "vcd_report.json")
         mitigation_report = _safe_load_json(art / f"selective_mitigation_{mode}.json")
+        _verify_artifact_model_identity(
+            model_id,
+            model_revision,
+            vcd_report=vcd_report,
+            mitigation_report=mitigation_report,
+            routed_map=routed_map,
+        )
 
         for sid in selected:
             sample = by_id.get(sid)
@@ -302,10 +350,17 @@ def run_hallusion_detection(
                         if str(item.get("detector_id", "")).startswith("hb-prob-"):
                             item["detector_id"] = detector_id
                         raw_findings.append(item)
+                existing_det_ids = {str(item.get("detector_id") or "") for item in raw_findings}
                 if ocr_row and isinstance(ocr_row.get("finding"), Mapping):
-                    raw_findings.append(dict(ocr_row["finding"]))
+                    ocr_fid = str(ocr_row["finding"].get("detector_id") or "")
+                    if ocr_fid not in existing_det_ids:
+                        raw_findings.append(dict(ocr_row["finding"]))
+                        existing_det_ids.add(ocr_fid)
                 if d1_entry and isinstance(d1_entry.get("finding"), Mapping):
-                    raw_findings.append(dict(d1_entry["finding"]))
+                    d1_fid = str(d1_entry["finding"].get("detector_id") or "")
+                    if d1_fid not in existing_det_ids:
+                        raw_findings.append(dict(d1_entry["finding"]))
+                        existing_det_ids.add(d1_fid)
                 if not raw_findings:
                     raw_findings.append(
                         {
@@ -360,18 +415,29 @@ def run_hallusion_detection(
         d1_by_sid = _index_d1_by_sample(d1_rows)
 
         ocr_map = {}
-        if ocr_backend is not None and images_root is not None:
-            from worker.hallusion.ocr_check import detect_ocr
+        active_ocr_backend = ocr_backend
+        if active_ocr_backend is None and enable_ocr and images_root is not None and Path(images_root).is_dir():
+            try:
+                from worker.hallusion.ocr_check import OcrDependencyError, RapidOcrBackend
 
-            cache_dir = Path(images_root) / ".ocr-cache"
-            ocr_results = detect_ocr(
-                contract_a_rows,
-                ocr_backend,
-                cache_dir,
-                image_root=Path(images_root),
-                align_sha_to_disk=True,
-            )
-            ocr_map = {r["sample_id"]: r for r in ocr_results}
+                active_ocr_backend = RapidOcrBackend()
+            except (ImportError, OcrDependencyError):
+                active_ocr_backend = None
+        if active_ocr_backend is not None and images_root is not None and Path(images_root).is_dir():
+            from worker.hallusion.ocr_check import OcrDependencyError, detect_ocr
+
+            try:
+                cache_dir = Path(tempfile.gettempdir()) / "vlm-hallusion-ocr-cache"
+                ocr_results = detect_ocr(
+                    contract_a_rows,
+                    active_ocr_backend,
+                    cache_dir,
+                    image_root=Path(images_root),
+                    align_sha_to_disk=True,
+                )
+                ocr_map = {r["sample_id"]: r for r in ocr_results}
+            except OcrDependencyError:
+                ocr_map = {}
 
         for sid in selected:
             sample = by_id.get(sid)
@@ -424,7 +490,7 @@ def run_hallusion_detection(
                 "v0_text_only": vis == 0,
                 "signals": {
                     "parsed_pred": t1["parsed_pred"],
-                    "d1_invariance_flag": d1_entry.get("invariance_flag") if d1_entry else None,
+                    "d1_invariant_flag": d1_entry.get("invariant_flag") if d1_entry else None,
                     "ocr_conflict_signal": ocr_row.get("ocr_conflict_signal") if ocr_row else 0,
                 },
                 "ocr_evidence": _ocr_audit_summary(ocr_row),
@@ -545,6 +611,8 @@ def _discover_sidecar_paths(base_dir: Path) -> tuple[Path | None, Path | None]:
             images_root = cand_img
     if images_root is None and (base_dir / "images").is_dir():
         images_root = base_dir / "images"
+    elif images_root is None and (base_dir / "hub-images").is_dir():
+        images_root = base_dir / "hub-images"
     return artifacts_dir, images_root
 
 

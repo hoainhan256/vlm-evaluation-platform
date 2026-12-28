@@ -301,6 +301,102 @@ class TestHallusionWebBridge(unittest.TestCase):
             img = read_verified_hallusion_image(bundle, visual_sample["sample_id"], run_dir / "images")
             self.assertEqual(img["content_type"], "image/png")
 
+    def test_review_fixes_d1_schema_dedup_degraded_ocr_hub_images_and_model_identity(self) -> None:
+        from worker.detect_hallusion import _discover_sidecar_paths, run_hallusion_detection
+        from worker.hallusion.ocr_check import OcrLine
+
+        class FakeOcrBackend:
+            def extract(self, image_path: Path):
+                return [OcrLine(text="42", confidence=0.98, bbox=[[0, 0], [10, 0], [10, 10], [0, 10]])]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle, pack_dir, images_root = _build_fixture_bundle(root)
+
+            # Important #1 & #2: real d1_results.jsonl uses invariant_flag + reasons (no status),
+            # and detector_paired_audit.jsonl already embeds hb-ocr-evidence + hb-d1-edit-invariance.
+            ocr_sample = next(
+                s for s in bundle["samples"]
+                if s["metadata"].get("visual_input") == 2 and s["metadata"].get("subcategory") in {"ocr", "table"}
+            )
+            d1_finding = {
+                "detector_id": "hb-d1-edit-invariance",
+                "claim": "Answer unchanged across edited pair.",
+                "verdict": "contradicted",
+                "evidence": "same answer",
+            }
+            ocr_finding = {
+                "detector_id": "hb-ocr-evidence",
+                "claim": "OCR evidence checked.",
+                "verdict": "contradicted",
+                "evidence": "42 (conf=0.95)",
+            }
+            (pack_dir / "d1_results.jsonl").write_text(
+                json.dumps({
+                    "run_id": "hb-fixture-smolvlm2-001",
+                    "pair_key": ocr_sample["metadata"]["pair_key"],
+                    "verdict": "contradicted",
+                    "invariant_flag": 1,
+                    "reasons": [],
+                    "comparisons": [{"sample_ids": [ocr_sample["sample_id"]], "verdict": "contradicted"}],
+                    "finding": d1_finding,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            det_rows = [
+                json.loads(line)
+                for line in (pack_dir / "detector_paired_audit.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            for row in det_rows:
+                if row["sample_id"] == ocr_sample["sample_id"]:
+                    row["findings"] = list(row["findings"]) + [d1_finding, ocr_finding]
+            (pack_dir / "detector_paired_audit.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in det_rows) + "\n", encoding="utf-8"
+            )
+
+            res = run_hallusion_detection(
+                bundle, backend="paired_audit", sample_ids=[ocr_sample["sample_id"]],
+                artifacts_dir=pack_dir, images_root=images_root,
+            )
+            row0 = res["rows"][0]
+            # Issue #1: invariant_flag must be populated (1), not None.
+            self.assertEqual(row0["audit"]["d1_pair"]["invariant_flag"], 1)
+            self.assertEqual(row0["audit"]["d1_pair"]["status"], "evaluated")
+            self.assertEqual(row0["audit"]["d1_pair"]["reasons"], [])
+            # Issue #2: no duplicate hb-ocr-evidence or hb-d1-edit-invariance findings.
+            det_ids = [f["detector_id"] for f in row0["findings"]]
+            self.assertEqual(det_ids.count("hb-ocr-evidence"), 1)
+            self.assertEqual(det_ids.count("hb-d1-edit-invariance"), 1)
+
+            # Issue #3: degraded mode runs OCR with backend and discovers hub-images/.
+            hub_run = root / "hub-run"
+            (hub_run / "hub-images").mkdir(parents=True)
+            _, disc_img = _discover_sidecar_paths(hub_run)
+            self.assertEqual(disc_img, hub_run / "hub-images")
+
+            deg = run_hallusion_detection(
+                bundle, backend="single_sample", artifacts_dir=None,
+                images_root=images_root, ocr_backend=FakeOcrBackend(),
+            )
+            deg_by_id = {r["sample_id"]: r for r in deg["rows"]}
+            self.assertIsNotNone(deg_by_id[ocr_sample["sample_id"]]["audit"]["ocr_evidence"])
+            # Also verify degraded D1 exposes invariant_flag (not always None).
+            self.assertTrue(any(
+                r["audit"]["d1_pair"] is not None and r["audit"]["d1_pair"].get("invariant_flag") in {0, 1}
+                for r in deg["rows"]
+            ))
+
+            # Issue #5: mismatched model_id in vcd_report.json must raise ValueError.
+            (pack_dir / "vcd_report.json").write_text(
+                json.dumps({"model": {"id": "wrong/other-model", "revision": "deadbeef"}, "overall": {}}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "model_id"):
+                run_hallusion_detection(
+                    bundle, backend="single_sample", artifacts_dir=pack_dir, images_root=images_root
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
