@@ -161,6 +161,35 @@ def write_fixture_dataset(root):
     return src, img_dir
 
 
+FIXTURE_DEV_SAMPLE_IDS = [
+    "hb-VS-chart-0-0-0-v0",
+    "hb-VS-chart-0-0-1-v1",
+    "hb-VS-chart-0-0-1-v2",
+]
+FIXTURE_TEST_SAMPLE_IDS = [
+    "hb-VD-math-1-1-0-v1",
+    "hb-VD-math-2-2-0-v2",
+]
+
+
+def write_fixture_splits(root):
+    path = root / "splits.json"
+    payload = {
+        "schema_version": "1.0",
+        "seed": 42,
+        "dev_ratio": 0.3,
+        "dev_group_ids": ["VS-chart-0"],
+        "test_group_ids": ["VD-math-1", "VD-math-2"],
+        "group_to_split": {"VS-chart-0": "dev", "VD-math-1": "test", "VD-math-2": "test"},
+        "sample_to_split": {
+            **{sample_id: "dev" for sample_id in FIXTURE_DEV_SAMPLE_IDS},
+            **{sample_id: "test" for sample_id in FIXTURE_TEST_SAMPLE_IDS},
+        },
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 def collect_keys(obj):
     keys = set()
     if isinstance(obj, dict):
@@ -729,6 +758,232 @@ class RunnerVcdTests(unittest.TestCase):
                     mode="vcd",
                     baseline_path=baseline_output,
                 )
+
+    def test_vcd_forwards_custom_alpha_and_noise_step_to_runtime_and_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            vcd_output = root / "vcd.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+            )
+            vcd_runtime = FakeRuntime()
+            run_inference(
+                vcd_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.3,
+                noise_step=300,
+            )
+            self.assertTrue(vcd_runtime.vcd_calls)
+            for call in vcd_runtime.vcd_calls:
+                self.assertEqual(call["alpha"], 0.3)
+                self.assertEqual(call["noise_step"], 300)
+            records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            for record in records:
+                self.assertEqual(record["vcd_config"]["alpha"], 0.3)
+                self.assertEqual(record["vcd_config"]["noise_step"], 300)
+                self.assertEqual(record["vcd_config"]["applied"], record["visual_input"] != 0)
+
+    def test_split_dev_filters_baseline_and_vcd_alpha_pilot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            baseline_output = root / "baseline_dev.jsonl"
+            vcd_output = root / "vcd_dev.jsonl"
+            baseline_runtime = FakeRuntime()
+            baseline_summary = run_inference(
+                baseline_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+                split="dev",
+                splits_path=splits,
+            )
+            self.assertEqual(baseline_summary["total"], 3)
+            self.assertEqual(baseline_summary["split"], "dev")
+            baseline_ids = [
+                record["sample_id"]
+                for record in read_jsonl(baseline_output, validator=validate_contract_a_record)
+            ]
+            self.assertEqual(baseline_ids, FIXTURE_DEV_SAMPLE_IDS)
+            self.assertEqual(len(baseline_runtime.generate_calls), 3)
+
+            vcd_runtime = FakeRuntime()
+            vcd_summary = run_inference(
+                vcd_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.3,
+                noise_step=300,
+                split="dev",
+                splits_path=splits,
+            )
+            self.assertEqual(vcd_summary["total"], 3)
+            vcd_records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual([record["sample_id"] for record in vcd_records], FIXTURE_DEV_SAMPLE_IDS)
+            self.assertTrue(set(record["sample_id"] for record in vcd_records).isdisjoint(FIXTURE_TEST_SAMPLE_IDS))
+            for record in vcd_records:
+                self.assertEqual(record["vcd_config"]["alpha"], 0.3)
+                self.assertEqual(record["vcd_config"]["noise_step"], 300)
+            self.assertEqual(
+                {call["sample_id"] for call in vcd_runtime.vcd_calls},
+                set(FIXTURE_DEV_SAMPLE_IDS[1:]),
+            )
+
+    def test_split_requires_splits_path_and_full_dataset_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline.jsonl"
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    split="dev",
+                )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    splits_path=splits,
+                )
+            payload = json.loads(splits.read_text(encoding="utf-8"))
+            payload["sample_to_split"].pop(FIXTURE_TEST_SAMPLE_IDS[-1])
+            incomplete = root / "incomplete_splits.json"
+            incomplete.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    split="dev",
+                    splits_path=incomplete,
+                )
+
+    def test_split_resume_rejects_records_outside_split(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="baseline",
+            )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    resume=True,
+                    split="dev",
+                    splits_path=splits,
+                )
+            records = read_jsonl(output, validator=validate_contract_a_record)
+            self.assertEqual(len(records), 5)
+
+    def test_cli_run_forwards_split_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline_cli.jsonl"
+            runtime = FakeRuntime()
+            with mock.patch("worker.hallusion.runner.HallusionModelRuntime", return_value=runtime):
+                code = runner_main(
+                    [
+                        "run",
+                        "--model",
+                        "smolvlm2-2.2b-instruct",
+                        "--mode",
+                        "baseline",
+                        "--dataset",
+                        str(src),
+                        "--image-dir",
+                        str(img_dir),
+                        "--output",
+                        str(output),
+                        "--split",
+                        "dev",
+                        "--splits",
+                        str(splits),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(runtime.closed)
+            records = read_jsonl(output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in records], FIXTURE_DEV_SAMPLE_IDS)
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class Qwen3RunnerParityTests(unittest.TestCase):
+    def test_qwen3_runner_writes_qwen3_identity_and_forwards_vcd_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            vcd_output = root / "vcd.jsonl"
+            qwen_runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+            runtime = FakeRuntime(slug="qwen3-vl-4b-instruct")
+            runtime.spec = dict(qwen_runtime.spec)
+            run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+            )
+            run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.5,
+                noise_step=500,
+                seed=7,
+            )
+            records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual(len(records), 5)
+            for record in records:
+                self.assertEqual(record["model_id"], qwen_runtime.spec["repo_id"])
+                self.assertEqual(record["model_revision"], qwen_runtime.spec["revision"])
+                self.assertEqual(record["vcd_config"]["alpha"], 0.5)
+                self.assertEqual(record["vcd_config"]["noise_step"], 500)
+                self.assertEqual(record["vcd_config"]["seed"], 7)
+            for call in runtime.vcd_calls:
+                self.assertEqual(call["alpha"], 0.5)
+                self.assertEqual(call["noise_step"], 500)
+                self.assertEqual(call["seed"], 7)
 
 
 @unittest.skipUnless(Image is not None, "PIL is not installed")

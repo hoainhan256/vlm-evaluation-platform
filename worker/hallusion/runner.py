@@ -24,6 +24,7 @@ from .schemas import (
     validate_contract_d_record,
     write_jsonl,
 )
+from .splits import load_splits_json
 from .vcd import VCD_DEFAULT_ALPHA, VCD_DEFAULT_BETA, VCD_DEFAULT_NOISE_STEP, VCD_SCHEDULE_NAME
 
 _MODE_VALIDATORS = {
@@ -373,6 +374,8 @@ def run_inference(
     beta: float = VCD_DEFAULT_BETA,
     noise_step: int = VCD_DEFAULT_NOISE_STEP,
     seed: int = 42,
+    split: str | None = None,
+    splits_path: Path | str | None = None,
 ) -> dict[str, Any]:
     if mode not in _MODE_VALIDATORS:
         raise ValueError(f"Unsupported mode: {mode!r}")
@@ -380,6 +383,12 @@ def run_inference(
         raise ValueError("offset must be a non-negative integer")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
         raise ValueError("limit must be a non-negative integer or None")
+    if split not in {None, "dev", "test"}:
+        raise ValueError(f"Unsupported split: {split!r}")
+    if split is None and splits_path is not None:
+        raise ValueError("splits_path requires split='dev' or split='test'")
+    if split is not None and splits_path is None:
+        raise ValueError(f"split={split!r} requires splits_path with a splits JSON file")
     dataset_path = Path(dataset_path)
     output_path = Path(output_path)
     baseline_input = Path(baseline_path) if baseline_path is not None else None
@@ -390,20 +399,42 @@ def run_inference(
     adapter = get_dataset_adapter("hallusionbench")
     if run_id is None:
         run_id = f"hb-{runtime.spec['slug']}"
-    if mode == "perturb":
+    if split is not None:
         loaded = adapter.load_dataset(dataset_path, image_dir=image_root)
         dataset_revision = loaded.info.revision
-        visual_samples = [sample for sample in loaded.samples if _visual_input(sample) in {1, 2}]
+        assignment = load_splits_json(Path(splits_path))
+        unknown_split_ids = [
+            sample.sample_id for sample in loaded.samples if assignment.split_for_sample(sample.sample_id) is None
+        ]
+        if unknown_split_ids:
+            raise ValueError(
+                "Splits JSON does not cover dataset sample(s): " + ", ".join(unknown_split_ids[:5])
+            )
+        split_samples = [
+            sample for sample in loaded.samples if assignment.split_for_sample(sample.sample_id) == split
+        ]
+    elif mode == "perturb":
+        loaded = adapter.load_dataset(dataset_path, image_dir=image_root)
+        dataset_revision = loaded.info.revision
+        split_samples = loaded.samples
+    else:
+        loaded = adapter.load_dataset(dataset_path, image_dir=image_root, offset=offset, limit=limit)
+        dataset_revision = loaded.info.revision
+        split_samples = loaded.samples
+    if mode == "perturb":
+        visual_samples = [sample for sample in split_samples if _visual_input(sample) in {1, 2}]
         source_by_id = {sample.sample_id: sample for sample in visual_samples}
         swap_map = build_swap_map(visual_samples, seed=SWAP_SEED)
         end = None if limit is None else offset + limit
         samples = visual_samples[offset:end]
     else:
-        loaded = adapter.load_dataset(dataset_path, image_dir=image_root, offset=offset, limit=limit)
-        dataset_revision = loaded.info.revision
         source_by_id = {}
         swap_map = {}
-        samples = loaded.samples
+        if split is not None:
+            end = None if limit is None else offset + limit
+            samples = split_samples[offset:end]
+        else:
+            samples = split_samples
     baseline_by_id: dict[str, dict[str, Any]] = {}
     if mode == "vcd":
         if baseline_input is None:
@@ -424,6 +455,14 @@ def run_inference(
     completed_ids: set[str] = set()
     if resume and output_path.exists():
         existing = _load_existing_records(output_path, validator)
+        if split is not None:
+            selected_ids = {sample.sample_id for sample in samples}
+            out_of_split = sorted(sample_id for sample_id in existing if sample_id not in selected_ids)
+            if out_of_split:
+                raise ValueError(
+                    f"Resume output contains sample_id(s) outside split {split!r}: "
+                    + ", ".join(out_of_split[:5])
+                )
         _validate_resume_records(
             mode,
             list(existing.values()),
@@ -448,6 +487,7 @@ def run_inference(
         "failed": 0,
         "skipped": 0,
         "output": str(output_path),
+        "split": split,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("a", encoding="utf-8", newline="\n") as handle:
@@ -869,6 +909,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--beta", type=float, default=VCD_DEFAULT_BETA)
     run_parser.add_argument("--noise-step", type=int, default=VCD_DEFAULT_NOISE_STEP)
     run_parser.add_argument("--seed", type=int, default=42)
+    run_parser.add_argument("--split", choices=("dev", "test"), default=None)
+    run_parser.add_argument("--splits", type=Path, default=None)
     run_parser.add_argument("--device", default=None)
     run_parser.add_argument("--cache-dir", type=Path, default=None)
     run_parser.add_argument("--allow-download", action="store_true")
@@ -921,6 +963,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     beta=args.beta,
                     noise_step=args.noise_step,
                     seed=args.seed,
+                    split=args.split,
+                    splits_path=args.splits,
                 )
             finally:
                 runtime.close()
