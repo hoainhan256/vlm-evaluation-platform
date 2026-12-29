@@ -23,6 +23,7 @@ from worker.hallusion.fixtures import (
     build_fixture_contract_a,
     build_fixture_contract_b,
     build_fixture_contract_c,
+    build_fixture_contract_d,
     build_fixture_contract_e,
     write_fixture_pack,
 )
@@ -4032,6 +4033,161 @@ class HallusionSampleEndToEndTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(scored["report"]["counts"]["scored"], len(selected))
         self.assertIsNotNone(scored["report"]["metrics"]["precision"])
         self.assertIsNotNone(scored["report"]["metrics"]["recall"])
+
+
+class HallusionStage1RouterContractTests(_ModuleContractMixin, unittest.TestCase):
+    """Contract tests between Vũ's detector outputs and Trung's Stage 1 router."""
+
+    FORBIDDEN = frozenset(
+        {
+            "gt_answer",
+            "gt_answer_details",
+            "reference",
+            "reference_answer",
+            "reference_details",
+            "ground_truth",
+            "ground_truth_answer",
+            "label",
+        }
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.records_a = build_fixture_contract_a()
+        cls.records_d = build_fixture_contract_d()
+        cls.predictions = build_fixture_contract_e()
+        cls.ocr_results = [
+            {
+                "run_id": cls.records_a[0]["run_id"],
+                "sample_id": "hb-VS-ocr-1-1-0-v1",
+                "status": "evaluated",
+                "verdict": "contradicted",
+            }
+        ]
+
+    @classmethod
+    def _keys(cls, value: Any) -> set[str]:
+        keys: set[str] = set()
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                keys.add(str(key).strip().lower())
+                keys.update(cls._keys(item))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                keys.update(cls._keys(item))
+        return keys
+
+    def test_contract_e_probabilities_drive_the_stage1_probability_gate(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        parser = self.require_module("worker.hallusion.decision_tree", "parse_yes_no")
+        baseline_snapshot = copy.deepcopy(self.records_a)
+        vcd_snapshot = copy.deepcopy(self.records_d)
+        prediction_snapshot = copy.deepcopy(self.predictions)
+
+        routed = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            [],
+            policy="prob_gated_vcd",
+            tau=0.5,
+        )
+        by_id = {record["sample_id"]: record for record in routed}
+        prediction_by_id = {record["sample_id"]: record for record in self.predictions}
+
+        self.assertEqual(len(routed), len(self.records_a))
+        for baseline in self.records_a:
+            decision = by_id[baseline["sample_id"]]["routing_decision"]
+            prediction = prediction_by_id[baseline["sample_id"]]
+            if int(baseline["visual_input"]) == 0:
+                expected = ("baseline", "v0_preserved")
+            elif baseline["status"] != "completed":
+                expected = ("baseline", "technical_error")
+            elif parser.parse_yes_no(baseline["raw_response"]) is None:
+                expected = ("baseline", "format_violation")
+            elif prediction["p_hallucination"] is None:
+                expected = ("baseline", "prob_unavailable")
+            elif float(prediction["p_hallucination"]) >= 0.5:
+                expected = ("vcd", "prob_above_tau")
+            else:
+                expected = ("baseline", "prob_below_tau")
+            self.assertEqual(
+                (decision["selected_source"], decision["reason_code"]),
+                expected,
+                baseline["sample_id"],
+            )
+
+        self.assertEqual(self.records_a, baseline_snapshot)
+        self.assertEqual(self.records_d, vcd_snapshot)
+        self.assertEqual(self.predictions, prediction_snapshot)
+        self.assertTrue(self.FORBIDDEN.isdisjoint(self._keys(routed)))
+
+    def test_router_output_is_invariant_to_injected_ground_truth_fields(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        clean = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            self.ocr_results,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+
+        dirty_a = copy.deepcopy(self.records_a)
+        dirty_d = copy.deepcopy(self.records_d)
+        dirty_predictions = copy.deepcopy(self.predictions)
+        dirty_ocr = copy.deepcopy(self.ocr_results)
+        for record in dirty_a:
+            record["gt_answer"] = "1"
+            record["reference"] = "poisoned"
+            record["runtime"]["reference"] = "poisoned"
+        for record in dirty_d:
+            record["gt_answer_details"] = "poisoned"
+            record["runtime"]["ground_truth"] = "poisoned"
+        for record in dirty_predictions:
+            record["reference_answer"] = "poisoned"
+            record["signals"]["label"] = "poisoned"
+        for record in dirty_ocr:
+            record["ground_truth_answer"] = "poisoned"
+
+        dirty = router.route_records(
+            dirty_a,
+            dirty_d,
+            dirty_predictions,
+            dirty_ocr,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+
+        self.assertEqual(dirty, clean)
+        self.assertTrue(self.FORBIDDEN.isdisjoint(self._keys(dirty)))
+
+    def test_ocr_override_contract_flips_only_the_routed_copy(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        baseline = next(
+            record for record in self.records_a if record["sample_id"] == "hb-VS-ocr-1-1-0-v1"
+        )
+        baseline_snapshot = copy.deepcopy(baseline)
+
+        routed = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            self.ocr_results,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+        row = next(record for record in routed if record["sample_id"] == baseline["sample_id"])
+
+        self.assertEqual(row["routing_decision"]["selected_source"], "ocr_override")
+        self.assertEqual(row["routing_decision"]["reason_code"], "ocr_contradicted_override")
+        self.assertFalse(row["routing_decision"]["vcd_invoked"])
+        self.assertIsNone(row["yes_no_probs"])
+        self.assertNotEqual(row["raw_response"], baseline["raw_response"])
+        self.assertEqual(baseline, baseline_snapshot)
 
 
 if __name__ == "__main__":
