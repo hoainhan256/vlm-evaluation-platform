@@ -311,6 +311,37 @@ VCD cải thiện nhẹ trên test (`qAcc` +1.89 pp) và trên các subcategory 
 khó: nhóm `hard` tăng `qAcc` +1.02 pp / `fAcc` +2.12 pp / `aAcc` +0.74 pp; nhóm `easy` không
 đổi ở cả ba metric.
 
+## 6B. Stage 1 — Selective VCD + OCR U4 (P13) và xác minh lại trên GPU
+
+Stage 1 chọn tuyến **`P13_Esel_O_pos`** (Selective VCD + OCR U4) thay cho P10; **P14 bị loại**
+vì chi phí GPU ~2.87× và lợi ích không có ý nghĩa thống kê (`p = 0.2067` trong báo cáo chi phí
+3 mô hình). Đây là kết luận từ báo cáo Stage 1/Stage 2 của nhóm, không phải kết luận riêng
+của lần chạy Qwen3 dưới đây.
+
+Lần chạy Kaggle T4 x2 ngày 29/12/2026 (`hallusionbench-stage2-qwen3`) xác minh độc lập trên
+Qwen3-VL-4B:
+
+- **Toàn vẹn:** `1129/1129` mẫu; `v=0` giữ nguyên 100%; `chart` trong PA-2/OCR = `0/0`;
+  baseline Test `qAcc = 35.33%`, lệch tái lập `0.00%` (PASS).
+- **Frozen Test (795 mẫu):**
+
+| Phương pháp | Test `qAcc` | `ΔqAcc` vs Baseline | 95% CI `ΔqAcc` | BalAcc | MCC | Fix/Brk (net) | McNemar `p` | GPU thêm |
+|---|---:|---:|---|---:|---:|---|---:|---:|
+| Baseline | 35.33% | — | — | 68.29% | 0.3697 | — | — | 0p |
+| `P10_C1_O_pos` | 36.91% | +1.58 pp | [-0.30, +3.85] | 69.24% | 0.3914 | +13/-4 (+9) | 0.0490 | +0.0p |
+| `P13_Esel_O_pos` | 38.17% | +2.84 pp | [+0.62, +5.73] | 69.73% | 0.3972 | +24/-14 (+10) | 0.1433 | +3.8p |
+| `Stage2B_P13+PA2` | 38.17% | +2.84 pp | [+0.63, +5.64] | 70.06% | 0.4044 | +26/-13 (+13) | 0.0533 | +10.1p |
+| `Stage2B_P13+PA3` | 37.85% | +2.52 pp | [-0.64, +5.97] | 69.56% | 0.3988 | +33/-21 (+12) | 0.1337 | +48.9p |
+| `Stage2B_P13+PA2+PA3` | 37.54% | +2.21 pp | [-0.62, +5.31] | 69.42% | 0.3944 | +33/-23 (+10) | 0.2288 | +55.1p |
+
+- P13 đạt `qAcc` Test 38.17% (`+2.84 pp`), Full 40.71% (`+1.77 pp`) và chỉ gọi VCD ~17%
+  (tiết kiệm ~83% GPU VCD so với always-VCD). Trên Qwen3, PA-2 giữ nguyên `qAcc` nhưng tăng
+  BalAcc/MCC và net fixed (+13) với ~+10.1 phút GPU; PA-3 tốn ~45–49 phút GPU và làm giảm
+  `qAcc` so với P13 nên không được khuyến nghị cho Qwen3.
+- **TR-S1.2 (kiểm thử tay 20 ca):** **chưa hoàn tất** — đang chờ gói bàn giao P13/`review`
+  từ Trung và người thực hiện phải tự mở ảnh, tự điền `human_verdict_after` (không tự sinh
+  nhãn người). Các số liệu trên là kết quả GPU tự động, chưa phải kết quả rà tay.
+
 ## 7. Kiểm tra tính toàn vẹn & Run Bundle
 
 - **`runner audit`** (Commit 1) trên 3 file GPU: `status = passed`,
