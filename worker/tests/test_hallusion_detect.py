@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import csv
 import hashlib
 import importlib
 import inspect
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import unittest
 import zlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -3456,6 +3457,494 @@ class HallusionReviewPackTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(len(examples), 1)
         self.assertEqual(examples[0]["detector_claim"], "probability claim")
         self.assertEqual(examples[0]["detector_evidence"], "probability evidence")
+
+    @staticmethod
+    def _mitigation_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
+        columns = (
+            "sample_id",
+            "model_id",
+            "bucket",
+            "category",
+            "subcategory",
+            "visual_input",
+            "image_ref",
+            "question",
+            "baseline_pred",
+            "vcd_pred",
+            "stage1_pred",
+            "stage1_action",
+            "p_hallucination",
+            "data_quality_flag",
+            "human_verdict_after",
+            "evidence_note",
+            "fallback_suggestion",
+        )
+        with path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(columns), lineterminator="\n")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({column: row.get(column, "") for column in columns})
+        return path
+
+    @staticmethod
+    def _mitigation_row(sample_id: str, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "sample_id": sample_id,
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "bucket": "fixed",
+            "category": "VS",
+            "subcategory": "ocr",
+            "visual_input": "1",
+            "image_ref": f"datasets/hallusionbench/images/{sample_id}.png",
+            "question": f"Question for {sample_id}?",
+            "baseline_pred": "Yes",
+            "vcd_pred": "No",
+            "stage1_pred": "No",
+            "stage1_action": "vcd",
+            "p_hallucination": "0.7000",
+            "data_quality_flag": "",
+            "human_verdict_after": "real_fix",
+            "evidence_note": "The image shows the relevant evidence.",
+            "fallback_suggestion": "",
+        }
+        row.update(overrides)
+        return row
+
+    def test_mitigation_summary_aggregates_three_reviewers(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "summarize_mitigation_checks",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reviews = [
+                (
+                    "trung",
+                    self._mitigation_csv(
+                        root / "trung.csv",
+                        [
+                            self._mitigation_row("s1"),
+                            self._mitigation_row(
+                                "s2",
+                                bucket="prevented_regression",
+                                stage1_action="baseline",
+                                stage1_pred="Yes",
+                                human_verdict_after="prevented_regression",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "truong",
+                    self._mitigation_csv(
+                        root / "truong.csv",
+                        [
+                            self._mitigation_row(
+                                "s3",
+                                stage1_action="ocr_override",
+                                human_verdict_after="real_fix",
+                            ),
+                            self._mitigation_row(
+                                "s4",
+                                stage1_action="ocr_override",
+                                human_verdict_after="new_regression",
+                                fallback_suggestion="Use warning_only for this OCR case.",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "vu",
+                    self._mitigation_csv(
+                        root / "vu.csv",
+                        [
+                            self._mitigation_row(
+                                "s5",
+                                subcategory="table",
+                                stage1_action="ocr_override",
+                                human_verdict_after="still_hallucinated",
+                                fallback_suggestion="Keep baseline and warn the user.",
+                            ),
+                            self._mitigation_row(
+                                "s6",
+                                human_verdict_after="unclear",
+                                evidence_note="The image text is not readable enough.",
+                            ),
+                        ],
+                    ),
+                ),
+            ]
+
+            result = module.summarize_mitigation_checks(reviews, root / "summary")
+            report = result["report"]
+            markdown = result["markdown"].read_text(encoding="utf-8")
+
+        self.assertEqual(report["overall"]["rows"], 6)
+        self.assertEqual(report["overall"]["verdict_counts"]["real_fix"], 2)
+        self.assertEqual(report["overall"]["verdict_counts"]["prevented_regression"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["new_regression"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["still_hallucinated"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["unclear"], 1)
+        self.assertEqual(report["overall"]["positive_effect"], 3)
+        self.assertEqual(report["overall"]["negative_effect"], 1)
+        self.assertEqual(report["overall"]["net_positive"], 2)
+        self.assertEqual(report["reviewers"]["truong"]["ocr_override"]["rows"], 2)
+        self.assertEqual(
+            report["reviewers"]["truong"]["ocr_override"]["verdict_counts"]["new_regression"],
+            1,
+        )
+        self.assertTrue(report["safety"]["passed"])
+        self.assertTrue(report["criteria"]["passed"])
+        self.assertIn("| Reviewer | Rows |", markdown)
+        self.assertIn("new_regression", markdown)
+
+    def test_mitigation_summary_reports_v0_and_chart_safety_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row(
+                        "v0",
+                        visual_input="0",
+                        stage1_action="vcd",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never invoke VCD for v=0.",
+                    ),
+                    self._mitigation_row(
+                        "chart",
+                        subcategory="chart",
+                        stage1_action="ocr_override",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply OCR override to chart.",
+                    ),
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertEqual(report["safety"]["chart_rows"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_override_violations"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+        self.assertFalse(report["criteria"]["passed"])
+
+    def test_mitigation_summary_requires_human_labels_evidence_and_fallbacks(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_verdict = self._mitigation_csv(
+                root / "missing-verdict.csv",
+                [self._mitigation_row("s1", human_verdict_after="")],
+            )
+            with self.assertRaisesRegex(ValueError, "human_verdict_after"):
+                module.summarize_mitigation_checks([("vu", missing_verdict)], root / "a")
+
+            missing_evidence = self._mitigation_csv(
+                root / "missing-evidence.csv",
+                [self._mitigation_row("s2", evidence_note="")],
+            )
+            with self.assertRaisesRegex(ValueError, "evidence_note"):
+                module.summarize_mitigation_checks([("vu", missing_evidence)], root / "b")
+
+            missing_fallback = self._mitigation_csv(
+                root / "missing-fallback.csv",
+                [self._mitigation_row("s3", human_verdict_after="new_regression")],
+            )
+            with self.assertRaisesRegex(ValueError, "fallback_suggestion"):
+                module.summarize_mitigation_checks([("vu", missing_fallback)], root / "c")
+
+    def test_mitigation_summary_flags_chart_warning_only_and_rejects_duplicate_paths(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart_review = self._mitigation_csv(
+                root / "chart.csv",
+                [
+                    self._mitigation_row(
+                        "chart-warning",
+                        subcategory="chart",
+                        stage1_action="warning_only",
+                    )
+                ],
+            )
+            report = module.summarize_mitigation_checks(
+                [("vu", chart_review)], root / "chart-summary"
+            )["report"]
+            self.assertEqual(report["safety"]["chart_rows"], 1)
+            self.assertEqual(report["safety"]["chart_ocr_warning_only_violations"], 1)
+            self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+            self.assertFalse(report["safety"]["passed"])
+
+            duplicate = self._mitigation_csv(
+                root / "duplicate.csv",
+                [self._mitigation_row("duplicate")],
+            )
+            with self.assertRaisesRegex(ValueError, "(?i)duplicate input path"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate), ("vu-copy", duplicate)],
+                    root / "duplicate-summary",
+                )
+
+    def test_mitigation_summary_does_not_echo_extra_columns_or_mutate_inputs(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        columns = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS) + ["gt_answer", "reviewer"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = root / "extra.csv"
+            row = self._mitigation_row("extra")
+            row.update({"gt_answer": "SECRET-GT", "reviewer": "spoofed"})
+            with review.open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
+                writer.writeheader()
+                writer.writerow(row)
+            before = review.read_bytes()
+
+            result = module.summarize_mitigation_checks([("vu", review)], root / "summary")
+            serialized = json.dumps(result["report"], ensure_ascii=False)
+            after = review.read_bytes()
+
+        self.assertEqual(after, before)
+        self.assertNotIn("SECRET-GT", serialized)
+        self.assertNotIn("gt_answer", serialized)
+        self.assertNotIn("spoofed", serialized)
+        self.assertNotIn("rows", result["report"])
+
+    def test_mitigation_summary_rejects_ragged_csv_rows(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = root / "ragged.csv"
+            row = self._mitigation_row("ragged", evidence_note="note with, comma")
+            header = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS)
+            review.write_text(
+                ",".join(header)
+                + "\n"
+                + ",".join(str(row.get(column, "")) for column in header)
+                + "\n",
+                encoding="utf-8-sig",
+            )
+            with self.assertRaisesRegex(ValueError, "malformed|extra fields|missing fields"):
+                module.summarize_mitigation_checks([("vu", review)], root / "summary")
+
+    def test_mitigation_summary_rejects_unsafe_labels_and_vocabularies(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(root / "vu.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "reviewer label"):
+                module.summarize_mitigation_checks(
+                    [("evil|\n### injected", review)], root / "label-summary"
+                )
+
+            bad_subcategory = self._mitigation_csv(
+                root / "bad-subcategory.csv",
+                [self._mitigation_row("s2", subcategory="chart | pwned")],
+            )
+            with self.assertRaisesRegex(ValueError, "subcategory"):
+                module.summarize_mitigation_checks(
+                    [("vu", bad_subcategory)], root / "subcategory-summary"
+                )
+
+            bad_action = self._mitigation_csv(
+                root / "bad-action.csv",
+                [self._mitigation_row("s3", stage1_action="unknown_action")],
+            )
+            with self.assertRaisesRegex(ValueError, "stage1_action"):
+                module.summarize_mitigation_checks([("vu", bad_action)], root / "action-summary")
+
+            bad_visual = self._mitigation_csv(
+                root / "bad-visual.csv",
+                [self._mitigation_row("s4", visual_input="3")],
+            )
+            with self.assertRaisesRegex(ValueError, "visual_input"):
+                module.summarize_mitigation_checks([("vu", bad_visual)], root / "visual-summary")
+
+    def test_mitigation_summary_rejects_structural_review_errors(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "At least one"):
+                module.summarize_mitigation_checks([], root / "empty-reviews")
+
+            valid = self._mitigation_csv(root / "valid.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "Duplicate mitigation reviewer label"):
+                module.summarize_mitigation_checks(
+                    [("Vu", valid), ("vu", valid)], root / "duplicate-label"
+                )
+
+            missing_column = root / "missing-column.csv"
+            missing_column.write_text("sample_id,human_verdict_after\ns1,real_fix\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing required columns"):
+                module.summarize_mitigation_checks([("vu", missing_column)], root / "missing-column")
+
+            no_header = root / "no-header.csv"
+            no_header.write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "no header"):
+                module.summarize_mitigation_checks([("vu", no_header)], root / "no-header")
+
+            header_only = root / "header-only.csv"
+            header_only.write_text(
+                ",".join(module.MITIGATION_REVIEW_REQUIRED_COLUMNS) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "no reviewed rows"):
+                module.summarize_mitigation_checks([("vu", header_only)], root / "header-only")
+
+            duplicate_sample = self._mitigation_csv(
+                root / "duplicate-sample.csv",
+                [self._mitigation_row("s1"), self._mitigation_row("s1")],
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate sample_id"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate_sample)], root / "duplicate-sample"
+                )
+
+            blank_sample = self._mitigation_csv(
+                root / "blank-sample.csv", [self._mitigation_row("")]
+            )
+            with self.assertRaisesRegex(ValueError, "blank sample_id"):
+                module.summarize_mitigation_checks([("vu", blank_sample)], root / "blank-sample")
+
+            output_collision = self._mitigation_csv(
+                root / "manual_mitigation_summary.json",
+                [self._mitigation_row("s1")],
+            )
+            with self.assertRaisesRegex(ValueError, "Output path must differ"):
+                module.summarize_mitigation_checks([("vu", output_collision)], root)
+
+    def test_mitigation_review_spec_distinguishes_labels_from_paths_with_equals(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "_parse_mitigation_review_spec",
+        )
+        parser = module._parse_mitigation_review_spec
+        self.assertEqual(
+            parser("vu=C:/tmp/review.csv"),
+            ("vu", Path("C:/tmp/review.csv")),
+        )
+        self.assertEqual(
+            parser("C:/mis=sing/manual_mitigation_check_vu.csv"),
+            ("vu", Path("C:/mis=sing/manual_mitigation_check_vu.csv")),
+        )
+        with self.assertRaisesRegex(ValueError, "--review"):
+            parser("manual_mitigation_check.csv")
+
+    def test_mitigation_summary_allows_blank_v0_subcategory_and_flags_warning(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row(
+                        "v0",
+                        visual_input="0",
+                        subcategory="",
+                        stage1_action="warning_only",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Keep every v=0 sample on Baseline.",
+                    )
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["overall"]["rows"], 1)
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+
+    def test_mitigation_summary_overlap_uses_model_and_sample_identity(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self._mitigation_csv(root / "first.csv", [self._mitigation_row("shared")])
+            second = self._mitigation_csv(
+                root / "second.csv",
+                [self._mitigation_row("shared", model_id="HuggingFaceTB/SmolVLM2-2.2B-Instruct")],
+            )
+            report = module.summarize_mitigation_checks(
+                [("first", first), ("second", second)], root / "summary"
+            )["report"]
+            markdown = (root / "summary" / "manual_mitigation_summary.md").read_text(
+                encoding="utf-8"
+            )
+            same_identity = self._mitigation_csv(
+                root / "same.csv", [self._mitigation_row("shared")]
+            )
+            duplicate_report = module.summarize_mitigation_checks(
+                [("first", first), ("second", same_identity)], root / "duplicate-summary"
+            )["report"]
+
+        self.assertEqual(report["overall"]["distinct_reviews"], 2)
+        self.assertEqual(report["overall"]["overlap_review_keys"], [])
+        self.assertIn("Overlap reviews: **0**", markdown)
+        self.assertEqual(duplicate_report["overall"]["distinct_reviews"], 1)
+        self.assertEqual(
+            duplicate_report["overall"]["overlap_review_keys"],
+            ["microsoft/Phi-4-multimodal-instruct::shared"],
+        )
+
+    def test_mitigation_summary_rejects_in_repo_output_outside_artifacts(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(root / "vu.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "outside Git or under artifacts"):
+                module.summarize_mitigation_checks(
+                    [("vu", review)], Path.cwd() / "docs" / "mitigation-summary"
+                )
+
+    def test_mitigation_summary_wraps_csv_errors_and_duplicate_headers(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            duplicate_header = root / "duplicate-header.csv"
+            header = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS)
+            duplicate_header.write_text(
+                ",".join([*header, header[0]]) + "\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate columns"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate_header)], root / "duplicate-header"
+                )
+
+            malformed = self._mitigation_csv(root / "malformed.csv", [self._mitigation_row("s1")])
+            with mock.patch.object(
+                module.csv,
+                "DictReader",
+                side_effect=module.csv.Error("field larger than field limit"),
+            ):
+                with self.assertRaisesRegex(ValueError, "Malformed mitigation review CSV"):
+                    module.summarize_mitigation_checks(
+                        [("vu", malformed)], root / "malformed"
+                    )
+
+    def test_mitigation_summary_cli_writes_json_and_markdown(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reviews = []
+            for label in ("trung", "truong", "vu"):
+                path = self._mitigation_csv(
+                    root / f"manual_mitigation_check_{label}.csv",
+                    [self._mitigation_row(f"{label}-s1")],
+                )
+                reviews.extend(["--review", str(path)])
+            output_dir = root / "summary"
+            module.main(
+                ["summarize-mitigation-check", *reviews, "--output-dir", str(output_dir)]
+            )
+            payload = json.loads(
+                (output_dir / "manual_mitigation_summary.json").read_text(encoding="utf-8")
+            )
+            markdown = (output_dir / "manual_mitigation_summary.md").read_text(encoding="utf-8")
+
+        self.assertEqual(payload["overall"]["rows"], 3)
+        self.assertEqual(sorted(payload["reviewers"]), ["trung", "truong", "vu"])
+        self.assertIn("Manual mitigation check", markdown)
 
 
 class HallusionIsolationTests(_ModuleContractMixin, unittest.TestCase):

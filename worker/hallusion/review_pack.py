@@ -10,7 +10,9 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
+import re
 from typing import Any
 
 from .schemas import (
@@ -84,6 +86,48 @@ COMPARISON_COLUMNS = (
     "p_hallucination ECE (paired_audit)",
     "VCD ΔqAcc",
 )
+MITIGATION_SUMMARY_SCHEMA_VERSION = "1.0"
+MITIGATION_SUMMARY_JSON_NAME = "manual_mitigation_summary.json"
+MITIGATION_SUMMARY_MD_NAME = "manual_mitigation_summary.md"
+MITIGATION_REVIEW_REQUIRED_COLUMNS = (
+    "sample_id",
+    "model_id",
+    "bucket",
+    "category",
+    "subcategory",
+    "visual_input",
+    "image_ref",
+    "question",
+    "baseline_pred",
+    "vcd_pred",
+    "stage1_pred",
+    "stage1_action",
+    "p_hallucination",
+    "data_quality_flag",
+    "human_verdict_after",
+    "evidence_note",
+    "fallback_suggestion",
+)
+VALID_MITIGATION_VERDICTS = (
+    "real_fix",
+    "prevented_regression",
+    "still_hallucinated",
+    "new_regression",
+    "unclear",
+)
+VALID_MITIGATION_ACTIONS = ("baseline", "vcd", "ocr_override", "warning_only")
+VALID_MITIGATION_CATEGORIES = ("VD", "VS")
+VALID_MITIGATION_SUBCATEGORIES = (
+    "chart",
+    "figure",
+    "illusion",
+    "map",
+    "math",
+    "ocr",
+    "table",
+    "video",
+)
+_MITIGATION_REVIEWER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _review_file_names(target: int) -> tuple[str, str, str]:
@@ -961,6 +1005,448 @@ def export_model_comparison(
     return {"payload": payload, "json": json_path, "markdown": markdown_path}
 
 
+def _read_mitigation_review(path: Path) -> list[dict[str, Any]]:
+    """Read one completed manual mitigation CSV and reject incomplete human review."""
+    target = Path(path)
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    try:
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames is None:
+                raise ValueError(f"Mitigation review CSV {target} has no header")
+            if len(reader.fieldnames) != len(set(reader.fieldnames)):
+                raise ValueError(f"Mitigation review CSV {target} contains duplicate columns")
+            missing = sorted(set(MITIGATION_REVIEW_REQUIRED_COLUMNS) - set(reader.fieldnames))
+            if missing:
+                raise ValueError(
+                    f"Mitigation review CSV {target} is missing required columns: {missing}"
+                )
+
+            for raw_row in reader:
+                line_number = reader.line_num
+                if None in raw_row:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} line {line_number} has extra fields"
+                    )
+                if any(value is None for value in raw_row.values()):
+                    raise ValueError(
+                        f"Mitigation review CSV {target} line {line_number} is missing fields"
+                    )
+                row = {key: str(value).strip() for key, value in raw_row.items()}
+                sample_id = row["sample_id"]
+                if not sample_id:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} line {line_number} has a blank sample_id"
+                    )
+                if sample_id in seen:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} contains duplicate sample_id {sample_id}"
+                    )
+                seen.add(sample_id)
+
+                verdict = row["human_verdict_after"].lower()
+                if not verdict:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} is missing "
+                        "human_verdict_after"
+                    )
+                if verdict not in VALID_MITIGATION_VERDICTS:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has invalid "
+                        f"human_verdict_after {verdict!r}"
+                    )
+                if not row["evidence_note"]:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} is missing evidence_note"
+                    )
+                if verdict in {"still_hallucinated", "new_regression"} and not row[
+                    "fallback_suggestion"
+                ]:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} is missing "
+                        f"fallback_suggestion for {verdict}"
+                    )
+
+                action = row["stage1_action"].lower()
+                if action not in VALID_MITIGATION_ACTIONS:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has invalid "
+                        f"stage1_action {action!r}"
+                    )
+                try:
+                    visual_input = int(row["visual_input"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has invalid "
+                        f"visual_input {row['visual_input']!r}"
+                    ) from exc
+                if visual_input not in {0, 1, 2}:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has unsupported "
+                        f"visual_input {visual_input}"
+                    )
+
+                category = row["category"].upper()
+                if category not in VALID_MITIGATION_CATEGORIES:
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has invalid "
+                        f"category {row['category']!r}"
+                    )
+                subcategory = row["subcategory"].lower()
+                if subcategory not in VALID_MITIGATION_SUBCATEGORIES and not (
+                    visual_input == 0 and subcategory == ""
+                ):
+                    raise ValueError(
+                        f"Mitigation review CSV {target} sample {sample_id} has invalid "
+                        f"subcategory {row['subcategory']!r}"
+                    )
+
+                normalized = {column: row[column] for column in MITIGATION_REVIEW_REQUIRED_COLUMNS}
+                normalized["bucket"] = row["bucket"].lower()
+                normalized["category"] = category
+                normalized["subcategory"] = subcategory
+                normalized["visual_input"] = visual_input
+                normalized["stage1_action"] = action
+                normalized["human_verdict_after"] = verdict
+                rows.append(normalized)
+    except OSError as exc:
+        raise ValueError(f"Cannot read mitigation review CSV {target}: {exc}") from exc
+    except csv.Error as exc:
+        raise ValueError(f"Malformed mitigation review CSV {target}: {exc}") from exc
+
+    if not rows:
+        raise ValueError(f"Mitigation review CSV {target} contains no reviewed rows")
+    return rows
+
+
+def _ordered_counts(values: Counter[str], keys: Sequence[str]) -> dict[str, int]:
+    return {key: int(values.get(key, 0)) for key in keys}
+
+
+def _mitigation_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    verdict_counts = Counter(str(row["human_verdict_after"]) for row in rows)
+    bucket_counts = Counter(str(row["bucket"]) for row in rows)
+    action_counts = Counter(str(row["stage1_action"]) for row in rows)
+    category_counts = Counter(str(row["category"]) for row in rows)
+    subcategory_counts = Counter(str(row["subcategory"]) for row in rows)
+    ocr_rows = [row for row in rows if row["stage1_action"] == "ocr_override"]
+    ocr_by_subcategory: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in ocr_rows:
+        ocr_by_subcategory[str(row["subcategory"])].append(row)
+
+    positive_effect = verdict_counts["real_fix"] + verdict_counts["prevented_regression"]
+    negative_effect = verdict_counts["new_regression"]
+    return {
+        "rows": len(rows),
+        "model_ids": sorted({str(row["model_id"]) for row in rows}),
+        "verdict_counts": _ordered_counts(verdict_counts, VALID_MITIGATION_VERDICTS),
+        "bucket_counts": dict(sorted(bucket_counts.items())),
+        "action_counts": dict(sorted(action_counts.items())),
+        "category_counts": dict(sorted(category_counts.items())),
+        "subcategory_counts": dict(sorted(subcategory_counts.items())),
+        "positive_effect": int(positive_effect),
+        "negative_effect": int(negative_effect),
+        "net_positive": int(positive_effect - negative_effect),
+        "ocr_override": {
+            "rows": len(ocr_rows),
+            "verdict_counts": _ordered_counts(
+                Counter(str(row["human_verdict_after"]) for row in ocr_rows),
+                VALID_MITIGATION_VERDICTS,
+            ),
+            "by_subcategory": {
+                subcategory: {
+                    "rows": len(subcategory_rows),
+                    "verdict_counts": _ordered_counts(
+                        Counter(str(row["human_verdict_after"]) for row in subcategory_rows),
+                        VALID_MITIGATION_VERDICTS,
+                    ),
+                }
+                for subcategory, subcategory_rows in sorted(ocr_by_subcategory.items())
+            },
+        },
+    }
+
+
+def _render_mitigation_summary_markdown(report: Mapping[str, Any]) -> str:
+    lines = [
+        "# Manual mitigation check summary",
+        "",
+        f"- Reviewed rows: **{report['overall']['rows']}**",
+        f"- Positive effect (`real_fix + prevented_regression`): **{report['overall']['positive_effect']}**",
+        f"- Negative effect (`new_regression`): **{report['overall']['negative_effect']}**",
+        f"- Net positive: **{report['overall']['net_positive']}**",
+        f"- Distinct reviews: **{report['overall']['distinct_reviews']}**",
+        f"- Overlap reviews: **{len(report['overall']['overlap_review_keys'])}**",
+        "",
+        "## Reviewer results",
+        "",
+        "| Reviewer | Rows | real_fix | prevented_regression | still_hallucinated | new_regression | unclear | Positive | Negative | Net |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for reviewer, summary in report["reviewers"].items():
+        counts = summary["verdict_counts"]
+        lines.append(
+            "| {reviewer} | {rows} | {real_fix} | {prevented} | {still} | {new} | {unclear} | "
+            "{positive} | {negative} | {net} |".format(
+                reviewer=reviewer,
+                rows=summary["rows"],
+                real_fix=counts["real_fix"],
+                prevented=counts["prevented_regression"],
+                still=counts["still_hallucinated"],
+                new=counts["new_regression"],
+                unclear=counts["unclear"],
+                positive=summary["positive_effect"],
+                negative=summary["negative_effect"],
+                net=summary["net_positive"],
+            )
+        )
+    overall = report["overall"]
+    overall_counts = overall["verdict_counts"]
+    lines.extend(
+        [
+            "| **overall** | {rows} | {real_fix} | {prevented} | {still} | {new} | {unclear} | "
+            "{positive} | {negative} | {net} |".format(
+                rows=overall["rows"],
+                real_fix=overall_counts["real_fix"],
+                prevented=overall_counts["prevented_regression"],
+                still=overall_counts["still_hallucinated"],
+                new=overall_counts["new_regression"],
+                unclear=overall_counts["unclear"],
+                positive=overall["positive_effect"],
+                negative=overall["negative_effect"],
+                net=overall["net_positive"],
+            ),
+            "",
+            "## Safety checks",
+            "",
+            "| Check | Rows | Violations |",
+            "|---|---:|---:|",
+            "| `v=0` must keep Baseline | {rows} | {violations} |".format(
+                rows=report["safety"]["v0_rows"],
+                violations=report["safety"]["v0_violations"],
+            ),
+            "| `chart` must never use an OCR action | {rows} | {violations} |".format(
+                rows=report["safety"]["chart_rows"],
+                violations=report["safety"]["chart_ocr_action_violations"],
+            ),
+            "",
+            "## OCR override by reviewer and subcategory",
+            "",
+            "| Reviewer | Subcategory | Rows | real_fix | prevented_regression | still_hallucinated | new_regression | unclear |",
+            "|---|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for reviewer, summary in report["reviewers"].items():
+        for subcategory, subcategory_summary in summary["ocr_override"]["by_subcategory"].items():
+            counts = subcategory_summary["verdict_counts"]
+            lines.append(
+                "| {reviewer} | {subcategory} | {rows} | {real_fix} | {prevented} | {still} | "
+                "{new} | {unclear} |".format(
+                    reviewer=reviewer,
+                    subcategory=subcategory,
+                    rows=subcategory_summary["rows"],
+                    real_fix=counts["real_fix"],
+                    prevented=counts["prevented_regression"],
+                    still=counts["still_hallucinated"],
+                    new=counts["new_regression"],
+                    unclear=counts["unclear"],
+                )
+            )
+    for subcategory, subcategory_summary in report["overall"]["ocr_override"][
+        "by_subcategory"
+    ].items():
+        counts = subcategory_summary["verdict_counts"]
+        lines.append(
+            "| **overall** | {subcategory} | {rows} | {real_fix} | {prevented} | {still} | "
+            "{new} | {unclear} |".format(
+                subcategory=subcategory,
+                rows=subcategory_summary["rows"],
+                real_fix=counts["real_fix"],
+                prevented=counts["prevented_regression"],
+                still=counts["still_hallucinated"],
+                new=counts["new_regression"],
+                unclear=counts["unclear"],
+            )
+        )
+    lines.extend(
+        [
+            "",
+            "## Acceptance criteria",
+            "",
+            "- Positive effect exceeds negative effect: **{}**".format(
+                "yes" if report["criteria"]["positive_exceeds_negative"] else "no"
+            ),
+            "- Safety checks passed: **{}**".format(
+                "yes" if report["criteria"]["safety_passed"] else "no"
+            ),
+            "- Duplicate reviewer/sample overlap absent: **{}**".format(
+                "no" if report["criteria"]["overlap_detected"] else "yes"
+            ),
+            "- Overall criteria passed: **{}**".format(
+                "yes" if report["criteria"]["passed"] else "no"
+            ),
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def summarize_mitigation_checks(
+    reviews: Sequence[tuple[str, Path]],
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Aggregate completed manual mitigation reviews and write JSON/Markdown reports."""
+    if not reviews:
+        raise ValueError("At least one mitigation review CSV is required")
+    output_dir = Path(output_dir)
+    json_path = output_dir / MITIGATION_SUMMARY_JSON_NAME
+    markdown_path = output_dir / MITIGATION_SUMMARY_MD_NAME
+    repo_root = Path(__file__).resolve().parents[2]
+    artifacts_root = repo_root / "artifacts"
+    resolved_output_dir = output_dir.resolve()
+    if resolved_output_dir.is_relative_to(repo_root) and not resolved_output_dir.is_relative_to(
+        artifacts_root
+    ):
+        raise ValueError(
+            "Mitigation summary output must be outside Git or under artifacts/"
+        )
+
+    normalized_reviews: list[tuple[str, Path]] = []
+    seen_labels: set[str] = set()
+    seen_paths: set[str] = set()
+    for label, path in reviews:
+        normalized_label = str(label).strip()
+        if not normalized_label:
+            raise ValueError("Mitigation reviewer label must not be blank")
+        if _MITIGATION_REVIEWER_LABEL_RE.fullmatch(normalized_label) is None:
+            raise ValueError(f"Invalid mitigation reviewer label: {normalized_label!r}")
+        label_key = normalized_label.casefold()
+        if label_key in seen_labels:
+            raise ValueError(f"Duplicate mitigation reviewer label: {normalized_label}")
+        seen_labels.add(label_key)
+
+        normalized_path = Path(path)
+        path_key = os.path.normcase(str(normalized_path.resolve()))
+        if path_key in seen_paths:
+            raise ValueError(f"Duplicate input path for mitigation reviews: {normalized_path}")
+        seen_paths.add(path_key)
+        normalized_reviews.append((normalized_label, normalized_path))
+    guard_distinct_paths(
+        [path for _label, path in normalized_reviews],
+        [json_path, markdown_path],
+    )
+
+    combined_rows: list[dict[str, Any]] = []
+    reviewer_summaries: dict[str, Any] = {}
+    for label, path in normalized_reviews:
+        rows = _read_mitigation_review(path)
+        reviewer_rows = [{**row, "reviewer": label} for row in rows]
+        combined_rows.extend(reviewer_rows)
+        reviewer_summaries[label] = _mitigation_summary(reviewer_rows)
+
+    overall = _mitigation_summary(combined_rows)
+    review_key_counts = Counter(
+        f"{row['model_id']}::{row['sample_id']}" for row in combined_rows
+    )
+    overall["distinct_reviews"] = len(review_key_counts)
+    overall["overlap_review_keys"] = sorted(
+        review_key for review_key, count in review_key_counts.items() if count > 1
+    )
+
+    v0_rows = [row for row in combined_rows if int(row["visual_input"]) == 0]
+    v0_violations = [row for row in v0_rows if row["stage1_action"] != "baseline"]
+    chart_rows = [row for row in combined_rows if row["subcategory"] == "chart"]
+    chart_overrides = [row for row in chart_rows if row["stage1_action"] == "ocr_override"]
+    chart_warnings = [row for row in chart_rows if row["stage1_action"] == "warning_only"]
+    chart_ocr_actions = [*chart_overrides, *chart_warnings]
+    safety = {
+        "v0_rows": len(v0_rows),
+        "v0_violations": len(v0_violations),
+        "v0_violation_samples": [
+            {"reviewer": row["reviewer"], "sample_id": row["sample_id"]}
+            for row in v0_violations
+        ],
+        "chart_rows": len(chart_rows),
+        "chart_ocr_override_violations": len(chart_overrides),
+        "chart_ocr_warning_only_violations": len(chart_warnings),
+        "chart_ocr_action_violations": len(chart_ocr_actions),
+        "chart_ocr_action_samples": [
+            {
+                "reviewer": row["reviewer"],
+                "sample_id": row["sample_id"],
+                "stage1_action": row["stage1_action"],
+            }
+            for row in chart_ocr_actions
+        ],
+    }
+    safety["passed"] = not v0_violations and not chart_ocr_actions
+    positive_exceeds_negative = overall["positive_effect"] > overall["negative_effect"]
+    overlap_detected = bool(overall["overlap_review_keys"])
+    report = {
+        "schema_version": MITIGATION_SUMMARY_SCHEMA_VERSION,
+        "metric_definitions": {
+            "positive_effect": "real_fix + prevented_regression",
+            "negative_effect": "new_regression",
+            "net_positive": "positive_effect - negative_effect",
+            "neutral_verdicts": ["still_hallucinated", "unclear"],
+        },
+        "reviewers": reviewer_summaries,
+        "overall": overall,
+        "reviewed_samples": [
+            {
+                "reviewer": row["reviewer"],
+                "model_id": row["model_id"],
+                "sample_id": row["sample_id"],
+            }
+            for row in combined_rows
+        ],
+        "safety": safety,
+        "criteria": {
+            "positive_exceeds_negative": positive_exceeds_negative,
+            "safety_passed": safety["passed"],
+            "overlap_detected": overlap_detected,
+            "passed": positive_exceeds_negative and safety["passed"] and not overlap_detected,
+        },
+    }
+    markdown = _render_mitigation_summary_markdown(report)
+    return {
+        "report": report,
+        "json": atomic_write_json(json_path, report),
+        "markdown": atomic_write_text(markdown_path, markdown),
+    }
+
+
+def _parse_mitigation_review_spec(spec: str) -> tuple[str, Path]:
+    """Parse LABEL=PATH or infer the reviewer from manual_mitigation_check_<label>.csv."""
+    raw = spec.strip()
+    if not raw:
+        raise ValueError("--review must not be empty")
+    path = Path(raw)
+    if "=" in raw:
+        label, _, raw_path = raw.partition("=")
+        label = label.strip()
+        raw_path = raw_path.strip()
+        if _MITIGATION_REVIEWER_LABEL_RE.fullmatch(label) is not None:
+            if not raw_path:
+                raise ValueError(
+                    "--review must be LABEL=PATH or manual_mitigation_check_<label>.csv"
+                )
+            return label, Path(raw_path)
+
+    prefix = "manual_mitigation_check_"
+    stem = path.stem
+    label = stem[len(prefix) :] if stem.startswith(prefix) else stem
+    if not label or label == "manual_mitigation_check" or (
+        _MITIGATION_REVIEWER_LABEL_RE.fullmatch(label) is None
+    ):
+        raise ValueError(
+            f"Cannot infer reviewer label from --review path {path}; "
+            "use --review LABEL=PATH or manual_mitigation_check_<label>.csv"
+        )
+    return label, path
+
+
 def _parse_model_dir_spec(spec: str) -> tuple[str, Path]:
     raw = spec.strip()
     if not raw:
@@ -979,7 +1465,7 @@ def _parse_model_dir_spec(spec: str) -> tuple[str, Path]:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Export a review pack, compare reviewers, score labels, or compare models."""
+    """Export/review/score packs, summarize mitigation checks, or compare models."""
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1012,6 +1498,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     comparison_parser.add_argument("--output-json", type=Path, required=True)
     comparison_parser.add_argument("--output-md", type=Path, required=True)
+
+    mitigation_parser = subparsers.add_parser("summarize-mitigation-check")
+    mitigation_parser.add_argument(
+        "--review",
+        action="append",
+        required=True,
+        metavar="LABEL=PATH",
+        help="Completed manual mitigation CSV; repeat once per reviewer.",
+    )
+    mitigation_parser.add_argument("--output-dir", type=Path, required=True)
 
     args = parser.parse_args(argv)
     try:
@@ -1059,6 +1555,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 read_jsonl(args.predictions),
                 args.output_dir,
             )
+        elif args.command == "summarize-mitigation-check":
+            reviews = [_parse_mitigation_review_spec(spec) for spec in args.review]
+            summarize_mitigation_checks(reviews, args.output_dir)
         else:
             model_dirs = [_parse_model_dir_spec(spec) for spec in args.model_dir]
             export_model_comparison(model_dirs, args.output_json, args.output_md)
