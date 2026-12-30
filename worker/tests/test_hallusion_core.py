@@ -2248,5 +2248,141 @@ class TestStage2OptionARouter(unittest.TestCase):
             self.assertIsInstance(exported_ids, list)
 
 
+class TestStage2WebBridge(unittest.TestCase):
+    def _build_stage2_bridge_fixture(self, tmp: Path, *, include_stage2: bool = True):
+        from worker.hallusion.bundle_export import export_hallusion_run_bundle
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_c,
+            build_fixture_contract_d,
+            build_fixture_contract_e,
+            build_fixture_ground_truth_map,
+            write_fixture_pack,
+        )
+        from worker.hallusion.mitigation_router import (
+            build_stage2_mitigation_report,
+            route_stage2_records,
+        )
+        from worker.hallusion.schemas import atomic_write_json, write_jsonl
+        from worker.hallusion.splits import build_group_splits
+
+        art_dir = tmp / "artifacts"
+        write_fixture_pack(art_dir)
+        base = build_fixture_contract_a()
+        causes, _ = build_fixture_contract_c()
+        vcd = build_fixture_contract_d()
+        det_single = build_fixture_contract_e(detector_mode="single_sample")
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+
+        write_jsonl(art_dir / "baseline_records.jsonl", base)
+        write_jsonl(art_dir / "cause_labels.jsonl", causes)
+        write_jsonl(art_dir / "detector_single_sample.jsonl", det_single)
+        write_jsonl(
+            art_dir / "routed_hybrid_single_sample.jsonl",
+            [dict(r, routing_decision={"policy": "hybrid", "selected_source": "baseline", "vcd_invoked": False}) for r in base],
+        )
+
+        if include_stage2:
+            s2_report = build_stage2_mitigation_report(
+                base, gt_map, splits, vcd_records=vcd, include_dev_oof=False
+            )
+            atomic_write_json(art_dir / "stage2_mitigation_report.json", s2_report)
+            routed_s2 = route_stage2_records(
+                base, s2_report["dev_params"], preset="P13_PA2_ocr_table", vcd_records=vcd
+            )
+            write_jsonl(art_dir / "routed_stage2_P13_PA2_ocr_table.jsonl", routed_s2)
+
+        bundle = export_hallusion_run_bundle(base, causes, detector_records=None)
+        return bundle, art_dir
+
+    def test_detect_hallusion_surfaces_stage2_sidecars_and_preserves_stage1(self) -> None:
+        from worker.detect_hallusion import run_hallusion_detection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, art_dir = self._build_stage2_bridge_fixture(Path(tmp), include_stage2=True)
+            result = run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+
+            s2_summary = result["run_summary"]["stage2_mitigation"]
+            self.assertIsNotNone(s2_summary)
+            self.assertEqual(s2_summary["stage"], "stage2_option_a")
+            self.assertEqual(s2_summary["active_routed_file"], "routed_stage2_P13_PA2_ocr_table.jsonl")
+
+            for row in result["rows"]:
+                for finding in row["findings"]:
+                    self.assertEqual(set(finding.keys()), {"detector_id", "claim", "verdict", "evidence"})
+                audit = row["audit"]
+                self.assertIsNotNone(audit["mitigation_routing"])
+                s2_audit = audit["stage2_mitigation"]
+                self.assertIsNotNone(s2_audit)
+                for key in (
+                    "preset",
+                    "action_source",
+                    "verified_decision",
+                    "cal_score",
+                    "risk_zone",
+                    "vcd_invoked",
+                    "pa2_invoked",
+                ):
+                    self.assertIn(key, s2_audit)
+
+    def test_detect_hallusion_stage1_only_and_degraded_return_none_stage2(self) -> None:
+        from worker.detect_hallusion import run_hallusion_detection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, art_dir = self._build_stage2_bridge_fixture(Path(tmp), include_stage2=False)
+            res_s1 = run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+            self.assertIsNone(res_s1["run_summary"]["stage2_mitigation"])
+            self.assertTrue(all(r["audit"]["stage2_mitigation"] is None for r in res_s1["rows"]))
+
+            res_deg = run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=None)
+            self.assertIsNone(res_deg["run_summary"]["stage2_mitigation"])
+            self.assertTrue(all(r["audit"]["stage2_mitigation"] is None for r in res_deg["rows"]))
+
+    def test_detect_hallusion_rejects_mismatched_stage2_model_id(self) -> None:
+        from worker.detect_hallusion import run_hallusion_detection
+        from worker.hallusion.schemas import atomic_write_json, read_jsonl, write_jsonl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, art_dir = self._build_stage2_bridge_fixture(Path(tmp), include_stage2=True)
+            # Case 1: mismatched model_id in stage2_mitigation_report.json
+            rep_path = art_dir / "stage2_mitigation_report.json"
+            bad_rep = json.loads(rep_path.read_text(encoding="utf-8"))
+            bad_rep["model"]["id"] = "Qwen/Qwen3-VL-4B-Instruct"
+            atomic_write_json(rep_path, bad_rep)
+            with self.assertRaisesRegex(ValueError, "model_id"):
+                run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, art_dir = self._build_stage2_bridge_fixture(Path(tmp), include_stage2=True)
+            # Case 2: mismatched model_id in routed_stage2_*.jsonl
+            routed_path = art_dir / "routed_stage2_P13_PA2_ocr_table.jsonl"
+            rows = read_jsonl(routed_path)
+            rows[0]["model_id"] = "microsoft/Phi-4-multimodal-instruct"
+            write_jsonl(routed_path, rows)
+            with self.assertRaisesRegex(ValueError, "model_id"):
+                run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+
+    def test_register_web_runs_records_stage2_artifacts_flags(self) -> None:
+        from worker.datasets import validate_run_bundle
+        from worker.hallusion.register_web_runs import register_hallusion_web_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, art_dir = self._build_stage2_bridge_fixture(root, include_stage2=True)
+            out_dir = register_hallusion_web_run(
+                art_dir, root / "no_images", root / "runs", slug="smolvlm2"
+            )
+            bundle_on_disk = json.loads((out_dir / "run-bundle.json").read_text(encoding="utf-8"))
+            validate_run_bundle(bundle_on_disk)
+            manifest = json.loads((out_dir / "hallusion-artifacts.json").read_text(encoding="utf-8"))
+            self.assertIn("stage2_artifacts", manifest)
+            s2_flags = manifest["stage2_artifacts"]
+            self.assertTrue(s2_flags["stage2_mitigation_report.json"])
+            self.assertTrue(s2_flags["routed_stage2_P13_PA2_ocr_table.jsonl"])
+            self.assertFalse(s2_flags["routed_stage2_P13_Esel_O_pos.jsonl"])
+            self.assertFalse(s2_flags["pa2_records.jsonl"])
+
+
 if __name__ == "__main__":
     unittest.main()

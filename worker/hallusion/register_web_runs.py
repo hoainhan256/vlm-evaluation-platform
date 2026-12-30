@@ -110,6 +110,12 @@ def register_hallusion_web_run(
                 shutil.copy2(src_file, dst_file)
             copied += 1
 
+    stage2_artifact_names = (
+        "stage2_mitigation_report.json",
+        "routed_stage2_P13_Esel_O_pos.jsonl",
+        "routed_stage2_P13_PA2_ocr_table.jsonl",
+        "pa2_records.jsonl",
+    )
     manifest: dict[str, Any] = {
         "schema_version": "1.0",
         "run_id": run_id,
@@ -117,6 +123,7 @@ def register_hallusion_web_run(
         "artifacts_dir": str(src_dir),
         "images_root": str(images_out.resolve()),
         "copied_images": copied,
+        "stage2_artifacts": {name: (src_dir / name).is_file() for name in stage2_artifact_names},
     }
     atomic_write_json(run_dir / "hallusion-artifacts.json", manifest)
     return run_dir

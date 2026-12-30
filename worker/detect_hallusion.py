@@ -216,6 +216,41 @@ def _d1_audit_summary(d1_entry: Mapping[str, Any] | None) -> dict[str, Any] | No
     }
 
 
+_STAGE2_ROUTED_CANDIDATES: tuple[str, ...] = (
+    "routed_stage2_default.jsonl",
+    "routed_stage2_P13_PA2_ocr_table.jsonl",
+    "routed_stage2_P13_Esel_O_pos.jsonl",
+)
+
+
+def _load_stage2_routed_map(art: Path) -> tuple[str | None, dict[str, dict[str, Any]]]:
+    for filename in _STAGE2_ROUTED_CANDIDATES:
+        cand = art / filename
+        if cand.is_file():
+            return filename, _safe_load_jsonl_map(cand)
+    return None, {}
+
+
+def _stage2_audit_summary(routed_row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(routed_row, Mapping):
+        return None
+    s2 = routed_row.get("stage2_routing")
+    if not isinstance(s2, Mapping):
+        return None
+    return {
+        "preset": s2.get("preset"),
+        "action_source": s2.get("action_source"),
+        "verified_decision": s2.get("verified_decision"),
+        "baseline_pred": s2.get("baseline_pred"),
+        "cal_score": s2.get("cal_score"),
+        "risk_zone": s2.get("risk_zone"),
+        "vcd_invoked": bool(s2.get("vcd_invoked")),
+        "pa2_invoked": bool(s2.get("pa2_invoked")),
+        "ocr_evidence_tier": s2.get("ocr_evidence_tier"),
+        "guard_reason": s2.get("guard_reason"),
+    }
+
+
 def _verify_artifact_model_identity(
     bundle_model_id: str,
     bundle_model_revision: str,
@@ -223,8 +258,14 @@ def _verify_artifact_model_identity(
     vcd_report: Mapping[str, Any] | None,
     mitigation_report: Mapping[str, Any] | None,
     routed_map: Mapping[str, Mapping[str, Any]],
+    stage2_report: Mapping[str, Any] | None = None,
+    stage2_routed_map: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
-    for label, report in (("vcd_report.json", vcd_report), ("selective_mitigation", mitigation_report)):
+    for label, report in (
+        ("vcd_report.json", vcd_report),
+        ("selective_mitigation", mitigation_report),
+        ("stage2_mitigation_report.json", stage2_report),
+    ):
         if not isinstance(report, Mapping):
             continue
         rmodel = report.get("model")
@@ -239,18 +280,18 @@ def _verify_artifact_model_identity(
                 raise ValueError(
                     f"model_revision mismatch between bundle ({bundle_model_revision!r}) and {label} ({rrev!r})"
                 )
-    if routed_map:
-        first_routed = next(iter(routed_map.values()))
-        rid = first_routed.get("model_id")
-        rrev = first_routed.get("model_revision")
-        if rid and str(rid) != bundle_model_id:
-            raise ValueError(
-                f"model_id mismatch between bundle ({bundle_model_id!r}) and routed artifact ({rid!r})"
-            )
-        if rrev and bundle_model_revision != "unknown" and str(rrev) != bundle_model_revision:
-            raise ValueError(
-                f"model_revision mismatch between bundle ({bundle_model_revision!r}) and routed artifact ({rrev!r})"
-            )
+    for label, r_map in (("routed artifact", routed_map), ("stage2 routed artifact", stage2_routed_map or {})):
+        for row in r_map.values():
+            rid = row.get("model_id")
+            rrev = row.get("model_revision")
+            if rid and str(rid) != bundle_model_id:
+                raise ValueError(
+                    f"model_id mismatch between bundle ({bundle_model_id!r}) and {label} ({rid!r})"
+                )
+            if rrev and bundle_model_revision != "unknown" and str(rrev) != bundle_model_revision:
+                raise ValueError(
+                    f"model_revision mismatch between bundle ({bundle_model_revision!r}) and {label} ({rrev!r})"
+                )
 
 
 def run_hallusion_detection(
@@ -289,12 +330,16 @@ def run_hallusion_detection(
         routed_map = _safe_load_jsonl_map(art / f"routed_hybrid_{mode}.jsonl")
         vcd_report = _safe_load_json(art / "vcd_report.json")
         mitigation_report = _safe_load_json(art / f"selective_mitigation_{mode}.json")
+        stage2_report = _safe_load_json(art / "stage2_mitigation_report.json")
+        stage2_routed_file, stage2_routed_map = _load_stage2_routed_map(art)
         _verify_artifact_model_identity(
             model_id,
             model_revision,
             vcd_report=vcd_report,
             mitigation_report=mitigation_report,
             routed_map=routed_map,
+            stage2_report=stage2_report,
+            stage2_routed_map=stage2_routed_map,
         )
 
         for sid in selected:
@@ -312,6 +357,7 @@ def run_hallusion_detection(
             d1_entry = d1_by_sid.get(sid)
             d2_row = d2_map.get(sid)
             routed_row = routed_map.get(sid)
+            stage2_routed_row = stage2_routed_map.get(sid)
 
             if det_row is None:
                 # Sample absent from precomputed artifact -> graceful excluded row.
@@ -339,6 +385,7 @@ def run_hallusion_detection(
                     "ocr_evidence": _ocr_audit_summary(ocr_row),
                     "d1_pair": _d1_audit_summary(d1_entry),
                     "mitigation_routing": routed_row.get("routing_decision") if routed_row else None,
+                    "stage2_mitigation": _stage2_audit_summary(stage2_routed_row),
                     "data_quality_flag": meta.get("data_quality_flag"),
                 }
             else:
@@ -389,6 +436,7 @@ def run_hallusion_detection(
                     "ocr_evidence": _ocr_audit_summary(ocr_row),
                     "d1_pair": _d1_audit_summary(d1_entry),
                     "mitigation_routing": routed_row.get("routing_decision") if routed_row else None,
+                    "stage2_mitigation": _stage2_audit_summary(stage2_routed_row),
                     "data_quality_flag": det_row.get("data_quality_flag") or meta.get("data_quality_flag"),
                 }
 
@@ -401,11 +449,22 @@ def run_hallusion_detection(
                 }
             )
 
+        stage2_summary: dict[str, Any] | None = None
+        if isinstance(stage2_report, Mapping):
+            stage2_summary = dict(stage2_report)
+            stage2_summary["active_routed_file"] = stage2_routed_file
+        elif stage2_routed_file is not None:
+            stage2_summary = {
+                "stage": "stage2_option_a",
+                "active_routed_file": stage2_routed_file,
+            }
+
         run_summary: dict[str, Any] = {
             "detector_mode": mode,
             "degraded_mode": False,
             "vcd_report": vcd_report,
             "selective_mitigation": mitigation_report,
+            "stage2_mitigation": stage2_summary,
         }
     else:
         # Degraded mode (Builder Call #3): run tier1 + d1 (+ optional OCR) without fabricating p_hallucination.
@@ -496,6 +555,7 @@ def run_hallusion_detection(
                 "ocr_evidence": _ocr_audit_summary(ocr_row),
                 "d1_pair": _d1_audit_summary(d1_entry),
                 "mitigation_routing": None,
+                "stage2_mitigation": None,
                 "data_quality_flag": t1["data_quality_flag"] or meta.get("data_quality_flag"),
             }
             rows.append(
@@ -513,6 +573,7 @@ def run_hallusion_detection(
             "degraded_reason": "missing_perturb_or_probs",
             "vcd_report": None,
             "selective_mitigation": None,
+            "stage2_mitigation": None,
         }
 
     return {
