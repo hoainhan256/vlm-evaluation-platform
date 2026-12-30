@@ -329,3 +329,88 @@ Kết quả kiểm tra chính:
   (đọc 6 file JSON kết quả của mỗi mô hình và xuất JSON + Markdown).
 
 Không có file nào trong `artifacts/` được commit lên Git.
+
+## 9. Stage 1 — Selective Mitigation (giảm ảo giác có kiểm soát)
+
+Stage 1 dùng router chọn lọc theo xác suất ảo giác `p_hallucination` kết hợp cảnh báo OCR
+và VCD chỉ trên phần mẫu cần thiết, thấp hơn nhiều so với Always-VCD. Số liệu Phi-4 từ
+báo cáo so sánh 3 mô hình (Frozen Test, `paired_audit`, ngưỡng `tau` fit trên `dev`):
+
+| Mode | `tau` | Baseline `qAcc` | Always-VCD `qAcc` | Prob-Gated `qAcc` (tiết kiệm VCD) | Hybrid OCR+VCD `qAcc` (tiết kiệm VCD) | Fixed / Broken (Always vs Hybrid) | `v=0` VCD | `chart` OCR |
+|---|---:|---:|---:|---|---|---|---:|---:|
+| `single_sample` | 0.60 | 21.45% | 25.55% | 23.34% (85.8%) | **24.61%** (86.8%) | 40 / 21 vs 37 / 21 | 0 | 0 |
+| `paired_audit` | 0.65 | 21.45% | 25.55% | 23.97% (89.3%) | **25.24%** (90.5%) | 40 / 21 vs 35 / 17 | 0 | 0 |
+
+- Hybrid OCR+VCD đạt `24.61%` (`single_sample`) và `25.24%` (`paired_audit`) trên Test,
+  tiết kiệm `86.8%` / `90.5%` lượt VCD so với Always-VCD; giữ `0` vi phạm trên `178` mẫu
+  `v=0` và `chart`.
+- **VU-S1.2 (rà tay 20 ca Phi-4)** đã hoàn tất: `real_fix` 11, `prevented_regression` 2,
+  `still_hallucinated` 1, `new_regression` 2, `unclear` 4 → Positive 13, Negative 2,
+  Net +11. Bản tổng hợp 64 ca của 3 thành viên đạt Positive 40, Negative 6, Net +34,
+  0 vi phạm `v=0`/`chart`, `passed = true`.
+
+## 10. Stage 2 Option A — `P08/P10/P13/P13+PA2` và cổng rủi ro `U5`
+
+Số liệu chính thức của Phi-4 lấy từ `stage2_mitigation_report.md` (router cục bộ, tham số
+fit trên `dev`, 0% Test leakage: `b0 = 0.91`, `b_base = +1.75`, `b_vcd = +1.50`,
+`delta = 0.00`, `b_pa2 = +1.00`; ngưỡng `U5`: `green_min = 1.50`, `yellow_min = 0.50`).
+Không trộn với báo cáo Stage 2B Kaggle (cấu hình GPU riêng có `b_vcd`/`b_pa2` khác và lỗi
+`image_sha256_mismatch` của `ocr_results.jsonl` trên Kaggle).
+
+### 10.1. So sánh 4 preset trên Frozen Test (795) và Full Honest (1.129)
+
+| Preset | Test `qAcc` | Test Fixed / Broken / Net | McNemar p | Full Honest `qAcc` | VCD calls | PA-2 calls | Extra GPU (phút) |
+|---|---:|---|---:|---:|---:|---:|---:|
+| `baseline` | 21.45% | 0 / 0 / +0 | 1 | 24.78% | 0 | 0 | 0.00 |
+| `P08_C0_O_pos` | 27.76% | +56 / -30 / +26 | 0.006674 | 30.97% | 0 | 0 | 0.00 |
+| `P10_C1_O_pos` | 29.97% | +109 / -62 / +47 | 0.0004036 | 32.30% | 0 | 0 | 0.00 |
+| `P13_Esel_O_pos` (mặc định) | 29.97% | +109 / -62 / +47 | 0.0004036 | 32.30% | 0 | 0 | 0.00 |
+| `P13_PA2_ocr_table` (opt-in) | **30.91%** (**+9.46 pp**) | +114 / -61 / +53 | 7.533e-05 | **32.52%** | 0 | 123 | +6.85 |
+
+- `delta = 0.00` thắng trên `dev` nên `P13_Esel_O_pos` gọi **0 lượt VCD** trên Test, tương
+  đương `P10_C1_O_pos`; tiết kiệm hoàn toàn chi phí VCD.
+- `P13_PA2_ocr_table` dùng `O_pos` cứng cho `structural_positive` và `PA-2` (OCR-grounded
+  prompt có phân tầng chữ `LARGE_TITLE`/`BODY`/`SMALL_FINEPRINT`) cho phần `ocr`/`table`
+  còn lại; chỉ bật opt-in, cấm `chart` và `v=0`.
+- Truy vết ca bẫy `hb-VD-ocr-2-1-0-v2` (poster *Forrest Gump* có dòng credits *The
+  Shawshank Redemption*): `classify_ocr_evidence_tier` trả `entity_positive` (không cứng
+  ghi đè), `P13_PA2_ocr_table` gọi PA-2 với `verified_decision = no` khớp Baseline, không
+  rơi vào bẫy `O_pos`.
+- `P13_PA2_ocr_table` thêm `+0.94 pp` so với `P13_Esel_O_pos` trên Test (30.91% vs
+  29.97%) với 123 lượt PA-2; đây là opt-in đánh đổi thêm GPU, chưa phải mặc định.
+
+### 10.2. Cổng rủi ro `U5` (5 vùng, 0% GT trong router)
+
+| Preset | `GREEN_VERIFIED` | `GREEN_AUTO_ACCEPT` | `YELLOW_MITIGATE` | `RED_NEEDS_REVIEW` |
+|---|---:|---:|---:|---:|
+| `P13_Esel_O_pos` (Test visual) | 100.00% (46/46) | 69.21% (254/367) | 49.68% (77/155) | 52.53% (52/99) |
+| `P13_PA2_ocr_table` (Test visual) | **100.00% (36/36)** | **70.56% (266/377)** | **50.32% (79/157)** | **55.67% (54/97)** |
+
+Kiểm toán U5 độc lập bằng CLI `python -m worker.hallusion.review_pack summarize-u5-risk-zones`
+trên `routed_stage2_P13_PA2_ocr_table.jsonl` (1.129 bản ghi, `--dataset` + `--splits`):
+
+- Phân bố toàn bộ: `GREEN_VERIFIED` 36, `GREEN_AUTO_ACCEPT` 558, `YELLOW_MITIGATE` 216,
+  `RED_NEEDS_REVIEW` 141, `GUARD_UNTOUCHED` 178.
+- An toàn: `v=0` 178/178 giữ `GUARD_UNTOUCHED` (`v0_non_guard_violations = 0`, 0 lượt
+  VCD/PA-2); `chart` 0 vi phạm OCR/PA-2 (`chart_rows = 206`,
+  `chart_ocr_or_pa2_violations = 0`); `safety.passed = true`.
+- Độ chính xác visual toàn phần (loại `source_label_conflict` 1, `unparsed_decision` 13,
+  `v=0` 178): `GREEN_VERIFIED` 100.0% (36/36), `GREEN_AUTO_ACCEPT` 73.07% (407/557),
+  `YELLOW_MITIGATE` 54.17% (117/216), `RED_NEEDS_REVIEW` 57.81% (74/128).
+- Chỉ báo đơn điệu `GREEN >= YELLOW >= RED` là `false` trên cả Test và overall vì
+  `YELLOW` thấp hơn `RED` nhẹ (Test 50.32% vs 55.67%); vùng `YELLOW`/`RED` chỉ nên chuyển
+  người rà soát, không tự động chấp nhận. `GREEN_VERIFIED` đạt 100% và là vùng duy nhất
+  được tin cậy tuyệt đối theo thực nghiệm hiện có.
+
+### 10.3. Kết luận Stage 2 cho Phi-4
+
+- **Go có điều kiện cho Option A hẹp**: `P13_Esel_O_pos` làm mặc định (0 VCD, Test
+  `+8.52 pp`) và `P13_PA2_ocr_table` opt-in cho `ocr`/`table` (Test `+9.46 pp`,
+  `p = 7.53e-5`, Full Honest 32.52%); giữ nguyên 2 bất biến an toàn `v=0` và `chart`.
+- **No-Go cho Broad OCR (`O_all`)**: tiếp tục không chèn toàn bộ OCR vào prompt.
+- Các vùng `YELLOW_MITIGATE`/`RED_NEEDS_REVIEW` của `U5` cần người rà soát; không dùng
+  `test` để tinh chỉnh tham số và không đưa `gt_answer`/`reference` vào prompt/router.
+- Kiểm chứng cục bộ khi hoàn tất: `python -m unittest worker.tests.test_hallusion_detect`
+  chạy xanh toàn bộ (gồm `TestClassifyOcrEvidenceTier` khóa chéo `detect_ocr()` →
+  `classify_ocr_evidence_tier()` và `TestStage2ReviewPackU5`), `summarize-u5-risk-zones`
+  tái lập đúng số vùng U5 và 0 vi phạm.
