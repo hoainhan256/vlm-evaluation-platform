@@ -1,9 +1,9 @@
-# Báo cáo Tổng hợp Nhóm 2 — HallusionBench (Phiên bản v1 · Hoàn tất Core & Stage 1)
+# Báo cáo Tổng hợp Nhóm 2 — HallusionBench (Phiên bản v2 · Hoàn tất Core, Stage 1 & Stage 2 Option A)
 
 - **Đề tài:** *Xây dựng pipeline dữ liệu đa phương thức phục vụ kiểm chứng thông tin và giảm ảo giác trong hệ thống trí tuệ nhân tạo*
 - **Nhóm thực hiện:** Nhóm 2 (`feat/hallusionbench`) — Nguyễn Thành Trung *(Nhóm trưởng)* · Lê Huy Trường · Nguyễn Tấn Vũ
 - **Phạm vi công bố:** Tài liệu công khai trong repo chỉ chứa phương pháp và số liệu tổng hợp (không chứa ảnh dataset thật, bản ghi suy luận thô, nhãn chuẩn từng mẫu hay khóa bí mật).
-- **Nguồn số liệu:** Toàn bộ số liệu dưới đây đến từ **lần chạy mô hình thật (GPU)** trên đủ 1.129 mẫu HallusionBench × 3 chế độ (`baseline`, `perturb`, `vcd` = 9.627 bản ghi, `0 failed`), được kiểm toán tự động và chấm chéo bằng tay 210 ca.
+- **Nguồn số liệu:** Toàn bộ số liệu dưới đây đến từ **lần chạy mô hình thật (GPU)** trên đủ 1.129 mẫu HallusionBench × các chế độ (`baseline`, `perturb`, `vcd`, `pa2` trên Kaggle/Local, `0 failed`), kiểm toán tự động bằng `worker/hallusion/mitigation_router.py --stage2` và chấm chéo bằng tay 210 ca.
 
 ---
 
@@ -89,8 +89,53 @@
 
 ---
 
-## 5. Tích hợp Web Repo & Bàn giao Frontend
+## 5. Nâng cấp Stage 2 — Option A (`P08/P10/P13/P13+PA2_ocr_table`) & Cổng Rủi Ro `U5`
 
-- Đã xây dựng hoàn chỉnh cầu nối Worker `worker/detect_hallusion.py`, tích hợp vào `shared/tasks.mjs` và `apps/api/src/{pilot-detect,pilot,app}.js`, kèm script nạp 3 mô hình `worker/hallusion/register_web_runs.py` (`hb-web-{smolvlm2,qwen3,phi4}`).
-- Đảm bảo **0 thay đổi** lên `apps/web/` và **0 lỗi hồi quy** đối với nhánh MMHal `Tri-Jury v1`.
-- Chi tiết API và schema `metadata.hallusion_audit` xem tại [HALLUSIONBENCH_WEB_CONTRACT.md](HALLUSIONBENCH_WEB_CONTRACT.md).
+### 5.1. Kiến trúc 1 lượt ưu tiên & Fit 100% trên `dev` (0% Test leakage)
+Để khắc phục 2 điểm nghẽn của Stage 1 (chưa hiệu chuẩn thiên kiến `Yes-bias` theo logit margin và định tuyến VCD theo `p_hallucination` chưa nhắm trúng vùng biên lưỡng lự), Stage 2 chuẩn hóa **4 preset** trong `worker/hallusion/mitigation_router.py --stage2` (fit tham số `(b0, b_base, b_vcd, delta, b_pa2)` **chỉ trên 49 `group_id` tập `dev`**, loại ca `source_label_conflict`, đảm bảo `v0_violations = 0` và `chart_ocr_or_pa2_violations = 0`):
+- **`P08_C0_O_pos`** *(0 nhãn Dev, 0 GPU VCD)*: Bằng chứng OCR dương tính `O_pos` + hiệu chuẩn không nhãn `b0 = max(0, median(m_gray_dev))`.
+- **`P10_C1_O_pos`** *(0 GPU VCD)*: `O_pos` + hiệu chuẩn logit 1 chiều `m_cal = m_base - b_base`.
+- **`P13_Esel_O_pos`** *(mặc định)*: `O_pos` + `C1` + Selective VCD chỉ trên vùng biên lưỡng lự `|m_cal| <= delta` (tự động về `0` lượt VCD nếu `delta = 0` thắng trên `dev`).
+- **`P13_PA2_ocr_table`** *(tùy chọn opt-in)*: Giữ ghi đè cứng `O_pos` cấu trúc (`100%` độ chính xác) + dùng `PA-2 (OCR-Grounded Prompt)` có kích thước chữ (`LARGE_TITLE`/`BODY`/`SMALL_FINEPRINT`) cho phần `ocr`/`table` còn lại để triệt tiêu bẫy chữ nhỏ (`hb-VD-ocr-2-1-0-v2`, giải đúng **3/3 mô hình**).
+
+### 5.2. Kết quả kiểm chứng trên 3 mô hình thật (Frozen Test 795 & Full Honest 1.129 = 5-Fold Group Dev OOF + Test)
+
+| Mô hình | Tham số Dev (`b0 / b_base / b_vcd / δ / b_pa2`) | Baseline Test `qAcc` | `P08` Test `qAcc` | `P10` Test `qAcc` | **`P13_Esel_O_pos` Test `qAcc` (VCD)** | **`P13_PA2_ocr_table` Test `qAcc` (`p` / Extra GPU)** | Full Honest `P13+PA2` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `SmolVLM2-2.2B` | `0.00 / +1.00 / +2.25 / 0.00 / +2.50` | 23.34% | 24.29% | 27.13% | **27.13%** (`0` VCD) | **29.34%** (`+6.00 pp`, `p=0.00112`, `+2.49m`) | 31.19% |
+| `Qwen3-VL-4B` | `0.00 / +0.25 / +0.50 / 1.50 / +0.00` | 35.33% | 36.91% | 36.91% | **38.80%** (`106` VCD) | **38.80%** (`+3.47 pp`, `p=0.00132`, `+5.81m`) | **41.15%** |
+| `Phi-4-multimodal` | `0.91 / +1.75 / +1.50 / 0.00 / +1.00` | 21.45% | 27.76% | 29.97% | **29.97%** (`0` VCD) | **30.91%** (`+9.46 pp`, `p=7.53e-5`, `+6.85m`) | 32.52% |
+| **Trung bình 3 mô hình** | **0% Test leakage · 0 `v=0` / 0 `chart` vi phạm** | **26.71%** | **29.65%** (`+2.94 pp`) | **31.34%** (`+4.63 pp`) | **31.97%** (`+5.26 pp`, `+239/-138`, `+2.95m`) | **33.02%** (**`+6.31 pp`**, `+264/-145`, `+15.15m`) | **34.96%** |
+
+*Cải thiện cân bằng lớp (`BalAcc` / `MCC` trên Test, Baseline → `P13_PA2_ocr_table`): `SmolVLM2` `59.13% → 61.31%` (`MCC 0.1804 → 0.2506`), `Qwen3-VL-4B` `68.29% → 70.48%` (`MCC 0.3697 → 0.4173`), `Phi-4` `61.15% → 64.44%` (`MCC 0.2338 → 0.2867`). So với Stage 1 (`single_sample` Macro `27.97%`), Stage 2 tăng thêm **`+4.00 pp`** (`P13_Esel_O_pos`) đến **`+5.05 pp`** (`P13_PA2_ocr_table`).*
+
+### 5.3. Cổng Rủi Ro 3 Vùng `U5` (Frozen Test Visual, `P13_PA2_ocr_table`, `green_min=1.5`, `yellow_min=0.5`)
+
+| Mô hình | `GREEN_VERIFIED` (OCR cấu trúc) | `GREEN_AUTO_ACCEPT` (`\|s\| >= 1.5`) | `YELLOW_MITIGATE` (`0.5..1.5`) | `RED_NEEDS_REVIEW` (`< 0.5`) |
+|---|---:|---:|---:|---:|
+| `SmolVLM2-2.2B` | **100.0%** (`36/36`) | **68.6%** (`199/290`) | 62.3% (`137/220`) | 52.5% (`63/120`) |
+| `Qwen3-VL-4B` | **100.0%** (`36/36`) | **72.3%** (`399/552`) | 69.1% (`38/55`) | 59.4% (`19/32`) |
+| `Phi-4-multimodal` | **100.0%** (`36/36`) | **70.6%** (`266/377`) | 50.3% (`79/157`) | 55.7% (`54/97`) |
+
+*(Vùng Xanh tách biệt rành mạch `>= 68.6%` và `100.0%` trên cả 3 mô hình; trên `Phi-4`, vùng Vàng và Đỏ đều rơi về vùng cận ngẫu nhiên `50%–56%`, cho thấy cần chuyển người kiểm duyệt hoặc tăng ngưỡng `green_min` ở Stage 3.)*
+
+### 5.4. Các hướng Stage 2B đã kiểm chứng và bác bỏ (Bằng chứng thực nghiệm)
+1. **`PA-3 (Observe-then-Answer)` trên Vùng Đỏ `U5`:** Chạy đủ 3 mô hình Kaggle tốn `4.79×` GPU (`+244 phút`), không có ý nghĩa thống kê (`p = 0.275`), làm `Qwen3` giảm `-0.32 pp` Test / `-0.88 pp` Full do sinh 128 token tự do kích hoạt lại ảo giác ngôn ngữ.
+2. **Cắt khung hình `VD/video` (`grid2x2` & `multi-image 512×512`):** Kiểm chứng GPU thật (RTX 3050, Phi-4, toàn bộ 46 mẫu `VD/video` `dev`): `grid2x2` làm tụt AUROC `0.575 → 0.497`; `multi-image` không đổi `qAcc` (`11.11% == 11.11%`, `+3/-2`, `p = 1.0`).
+3. **Trừ ngữ cảnh `M3ID` (`m_vis - λ·m_v0`) & `gray/swap`:** 5-fold group OOF trên `dev` chồng lên `P13` cho `+8/-7` (`p = 1.0`); `gray/swap` làm Qwen3 dev AUROC giảm `0.7997 → 0.7893`.
+4. **Heuristic tỷ lệ ảnh `W/H >= 2.2` / dò khe nối:** `6/8` ảnh `VS/ocr` trên `dev` trùng vùng tỷ lệ với `VD/video` (không tổng quát).
+5. **Biểu quyết gộp 3 mô hình (`3-Model Majority Vote`):** Trên `dev`, chỉ tăng `+1.5 pp` so với `Qwen3`, làm giảm `VD/video` (`76.1% → 69.6%`), tốn `3×` GPU.
+
+### 5.5. Giới hạn nhận thức của mô hình 2B–4B & Hướng mở Stage 3
+- **Bản chất giới hạn:** Trên `dev` (các cặp có nhãn thật lật giữa 2 ảnh), ngay cả `Qwen3-VL-4B` vẫn bị **Same-Answer Collapse** (trả lời y hệt nhau cho cả hai ảnh) ở **`60%–86%` số cặp** trong 4 nhóm `VS/map` (`6/7 = 85.7%`), `VD/math` (`5/7 = 71.4%`), `VD/video` (`9/14 = 64.3%`), `VD/illusion` (`9/15 = 60.0%`). Do đó, **giảm ảo giác bằng hậu xử lý không thể vượt trần tri giác của backbone 2B–4B**, và lớp `U5` Risk Gate đóng vai trò thiết yếu để cảnh báo rủi ro thay vì ép sửa mù.
+- **Hai hướng tiếp nối Stage 3 (chờ chốt cùng giảng viên):**
+  1. *Hướng Product đa mô hình / đa tập dữ liệu:* Giữ lõi Option A + `U5` (đã hỗ trợ cấu hình ngưỡng `green_min`/`yellow_min` và `--export-selective-vcd-ids` / `--sample-ids-file`), hoàn thiện giao diện Web `apps/web/` và mở rộng đo kiểm trên mô hình lớn hơn (`7B+`) hoặc bộ dữ liệu mới.
+  2. *Hướng nghiên cứu chuyên sâu 1 mô hình:* Thử nghiệm phương pháp can thiệp sâu tầng chú ý / công cụ thị giác đo đạc (Visual Tool-Use) cho 4 nhóm trần nhận thức `map`/`illusion`/`video`/`math`.
+
+---
+
+## 6. Tích hợp Web Repo & Bàn giao Frontend
+
+- Cầu nối Worker `worker/detect_hallusion.py` và script `worker/hallusion/register_web_runs.py` (`hb-web-{smolvlm2,qwen3,phi4}`) đã phơi bày đầy đủ cả dữ liệu Stage 1 và **Stage 2 (`stage2_mitigation` + `U5` Risk Zones)** với 100% tương thích ngược.
+- Đảm bảo **0 thay đổi** lên `apps/web/`, `apps/api/`, `shared/`, `contracts/` và **0 lỗi hồi quy** đối với nhánh MMHal `Tri-Jury v1`.
+- Chi tiết API và schema `metadata.hallusion_audit` (gồm `stage2_mitigation`) xem tại [HALLUSIONBENCH_WEB_CONTRACT.md](HALLUSIONBENCH_WEB_CONTRACT.md).
