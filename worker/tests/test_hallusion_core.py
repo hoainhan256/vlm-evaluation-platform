@@ -1706,5 +1706,109 @@ class TestMitigationRouter(unittest.TestCase):
             )
 
 
+class TestValidatePa2Record(unittest.TestCase):
+    def _canonical_record(self) -> dict:
+        from worker.hallusion.fixtures import build_fixture_contract_a
+
+        rec = dict(next(
+            r for r in build_fixture_contract_a()
+            if r["visual_input"] in {1, 2} and r["subcategory"] in {"ocr", "table"} and r["status"] == "completed"
+        ))
+        rec["mode"] = "pa2_ocr_grounded"
+        rec["ocr_lines_count"] = 12
+        rec["ocr_tags"] = ["LARGE_TITLE", "BODY"]
+        return rec
+
+    def _legacy_record(self) -> dict:
+        return {
+            "sample_id": "hb-VS-table-0-1-0-v1",
+            "model": "qwen3-vl-4b-instruct",
+            "method": "pa2_ocr_grounded_prompt",
+            "subcategory": "table",
+            "visual_input": 1,
+            "ocr_lines_count": 2,
+            "ocr_tags": ["LARGE_TITLE", "BODY"],
+            "prompt": "Detected text...\nAnswer with Yes or No only.",
+            "status": "completed",
+            "error": None,
+            "raw_response": "Yes",
+            "yes_no_probs": {
+                "p_yes": 0.9,
+                "p_no": 0.1,
+                "margin": 2.197,
+            },
+            "elapsed_ms": 1200.5,
+        }
+
+    def test_accepts_canonical_pa2_record_and_checks_expected_model_id(self) -> None:
+        from worker.hallusion.schemas import HallusionSchemaError, validate_pa2_record
+
+        rec = self._canonical_record()
+        validated = validate_pa2_record(rec, expected_model_id=rec["model_id"])
+        self.assertEqual(validated["mode"], "pa2_ocr_grounded")
+        self.assertEqual(validated["ocr_lines_count"], 12)
+        self.assertEqual(validated["ocr_tags"], ["LARGE_TITLE", "BODY"])
+
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(rec, expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
+
+    def test_accepts_legacy_kaggle_pa2_record_and_validates_slug_identity(self) -> None:
+        from worker.hallusion.schemas import HallusionSchemaError, validate_pa2_record
+
+        rec = self._legacy_record()
+        validated = validate_pa2_record(rec, expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
+        self.assertEqual(validated["method"], "pa2_ocr_grounded_prompt")
+        self.assertEqual(validated["sample_id"], "hb-VS-table-0-1-0-v1")
+
+        # Failed legacy record is also valid when raw_response is None and error is non-empty.
+        failed = dict(rec, status="failed", error="CUDA OOM", raw_response=None, yes_no_probs=None)
+        validated_failed = validate_pa2_record(failed, expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
+        self.assertEqual(validated_failed["status"], "failed")
+
+        # Unknown slug must fail.
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(rec, model="unknown-model-99b"), expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
+
+        # Slug resolving to a different model_id than expected must fail.
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(rec, expected_model_id="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+
+    def test_rejects_v0_chart_out_of_scope_gt_leakage_and_invalid_fields(self) -> None:
+        from worker.hallusion.schemas import HallusionSchemaError, validate_pa2_record
+
+        canonical = self._canonical_record()
+        legacy = self._legacy_record()
+
+        # v=0 forbidden
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(legacy, visual_input=0))
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(canonical, visual_input=0, figure_key=None, image_ref=None))
+
+        # chart and non-ocr/table subcategories forbidden
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(legacy, subcategory="chart"))
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(canonical, subcategory="illusion"))
+
+        # GT leakage forbidden (top-level and nested)
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(legacy, gt_answer="1"))
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(canonical, extra={"reference": "yes"}))
+
+        # Invalid ocr_lines_count / ocr_tags / non-finite margin / wrong mode-method
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(canonical, ocr_lines_count=-1))
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(canonical, ocr_tags=[123]))
+        bad_probs = dict(legacy)
+        bad_probs["yes_no_probs"] = {"p_yes": 0.5, "p_no": 0.5, "margin": float("nan")}
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(bad_probs)
+        with self.assertRaises(HallusionSchemaError):
+            validate_pa2_record(dict(legacy, method="pa3_observe_then_answer"))
+
+
 if __name__ == "__main__":
     unittest.main()
