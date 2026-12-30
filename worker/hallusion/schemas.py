@@ -633,9 +633,9 @@ def validate_pa2_record(
                 f"{ctx}.visual_input must be 1 or 2 (v=0 is forbidden for PA-2)"
             )
         sub = _require_nonempty_str(data["subcategory"], f"{ctx}.subcategory").strip().lower()
-        if sub not in _PA2_ALLOWED_SUBCATEGORIES:
+        if sub == "chart":
             raise HallusionSchemaError(
-                f"{ctx}.subcategory must be in {sorted(_PA2_ALLOWED_SUBCATEGORIES)}, got {data['subcategory']!r}"
+                f"{ctx}.subcategory='chart' is forbidden for PA-2"
             )
         spec = get_model_spec(data["model"])
         if expected_model_id is not None and spec["repo_id"] != expected_model_id:

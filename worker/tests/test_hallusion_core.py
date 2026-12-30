@@ -1767,6 +1767,10 @@ class TestValidatePa2Record(unittest.TestCase):
         validated_failed = validate_pa2_record(failed, expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
         self.assertEqual(validated_failed["status"], "failed")
 
+        # Legacy Kaggle research files may include non-chart visual rows (e.g. map/video) that the router ignores.
+        legacy_map = validate_pa2_record(dict(rec, subcategory="map"), expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
+        self.assertEqual(legacy_map["subcategory"], "map")
+
         # Unknown slug must fail.
         with self.assertRaises(HallusionSchemaError):
             validate_pa2_record(dict(rec, model="unknown-model-99b"), expected_model_id="Qwen/Qwen3-VL-4B-Instruct")
