@@ -83,9 +83,10 @@
 **Kết luận rút ra từ Stage 1 (tất cả đảm bảo `v0_vcd_invoked = 0` và `chart_ocr_override = 0`):**
 1. **Cắt giảm mạnh chi phí VCD (`58.5%`–`90.5%` số lượt gọi VCD trên `test`)** trong khi **vượt Always-VCD** trên cả `SmolVLM2` (`+2.21 pp` so với Always-VCD, đảo `fixed/broken` từ `30/35` sang `32/26`) và `Qwen3-VL-4B` (`37.85%` vs `37.22%`, `27/16` vs `23/19`), đồng thời giữ lại **98.8% mức tăng** của `Phi-4` (`25.24%` vs `25.55%`) dù chỉ gọi VCD trên **9.5%** số mẫu ảnh!
 2. **Hạn chế ca làm sai ngược (`broken`):** Nhờ không áp VCD tràn lan lên các câu mô hình đã chắc chắn (`p_hallucination < τ`), số ca `broken` giảm đồng loạt trên cả 3 mô hình (`SmolVLM2: 35→26`, `Qwen3: 19→16`, `Phi-4: 21→17`).
-3. **Phương án dự phòng theo loại lỗi:**
-   - Với `table` (`OCR v2` 100%): áp dụng `ocr_override` bảo thủ; với `ocr` (83.1%): báo cáo song song `warning_only` và kiểm thử bằng tay 64 ca để quyết định giữ `override` hay chuyển sang `warning_only` ở những ca chữ nghệ thuật/ngoại ngữ.
-   - Với `video`, `illusion`, `math` (100% `VI`/`Mix`): không can thiệp OCR, chỉ kích hoạt VCD khi `p_hallucination >= τ` và gắn cảnh báo độ tin cậy cho người dùng; đồng thời mở nhánh nghiên cứu Stage 2–3 trên tập `dev` (tinh chỉnh `α` VCD, `OCR-Augmented Prompting`, tách khung `video`).
+3. **Phương án dự phòng theo loại lỗi & Kiểm thử tay 64 ca:**
+   - Với `table` (`OCR v2` 100%): áp dụng `ocr_override` bảo thủ; với `ocr` (83.1%): báo cáo song song `warning_only` và kết hợp `PA-2` ở Stage 2 để triệt tiêu bẫy chữ nhỏ.
+   - **Kiểm thử tay 64 ca toàn nhóm (`Trung 24 SmolVLM2 + Trường 20 Qwen3 + Vũ 20 Phi-4`, 0 trùng lặp):** tổng đạt **40 Positive** (`32 real_fix` + `8 prevented_regression`) so với **6 Negative** (`new_regression`), **Net `+34`**, `11 still_hallucinated`, `7 unclear`; an toàn **`2/2` ca `v=0` và `20/20` ca `chart` đạt `0` vi phạm** (`criteria.passed = true`).
+   - Với `video`, `illusion`, `math` (100% `VI`/`Mix`): không can thiệp OCR, chỉ kích hoạt VCD chọn lọc và chuyển vùng rủi ro `YELLOW`/`RED` sang người kiểm duyệt.
 
 ---
 
@@ -137,5 +138,6 @@
 ## 6. Tích hợp Web Repo & Bàn giao Frontend
 
 - Cầu nối Worker `worker/detect_hallusion.py` và script `worker/hallusion/register_web_runs.py` (`hb-web-{smolvlm2,qwen3,phi4}`) đã phơi bày đầy đủ cả dữ liệu Stage 1 và **Stage 2 (`stage2_mitigation` + `U5` Risk Zones)** với 100% tương thích ngược.
-- Đảm bảo **0 thay đổi** lên `apps/web/`, `apps/api/`, `shared/`, `contracts/` và **0 lỗi hồi quy** đối với nhánh MMHal `Tri-Jury v1`.
+- Đảm bảo **0 thay đổi** lên `apps/web/`, `apps/api/`, `shared/`, `contracts/` trong đợt phát triển Stage 2 và **0 lỗi hồi quy** đối với nhánh MMHal `Tri-Jury v1`.
+- **Kiểm chứng CI toàn repo (CPU-only, không cần GPU):** `worker/tests` **318/318 PASS**, `d05/tests` **14/14 PASS**, `d03.test_mmhal_jury` **9/9 PASS**, `python -m worker contracts/examples/premise-demo.json` **PASS**, `npm test` (`@vlm/api` **29/29**, `@vlm/web` **33/33**) **PASS**, `npm run build` **PASS**.
 - Chi tiết API và schema `metadata.hallusion_audit` (gồm `stage2_mitigation`) xem tại [HALLUSIONBENCH_WEB_CONTRACT.md](HALLUSIONBENCH_WEB_CONTRACT.md).

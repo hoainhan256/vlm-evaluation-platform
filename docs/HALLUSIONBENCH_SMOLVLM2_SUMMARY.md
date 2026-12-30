@@ -225,3 +225,37 @@ Chuyển đổi:
   (cùng 70 `sample_id` và 11 `group_id` tập `test` với Qwen3 & Phi-4; chỉ gồm 24 ảnh duy nhất,
   đủ 100% cục bộ) tại `artifacts/hallusion/review/` để Trung & Trường chấm chéo độc lập và Vũ
   làm trọng tài hòa giải.
+- **Kiểm thử tay sau giảm ảo giác (TRUNG-S1.2, 24 ca SmolVLM2):** Positive **13** (`10 real_fix`
+  + `3 prevented_regression`), Negative **3** (`new_regression`), Neutral **8** (`6 still_hallucinated`
+  + `2 unclear`), Net **+10**; `2` ca `v=0` và `12` ca `chart` đạt `0` vi phạm. Trong gói tổng hợp
+  64 ca toàn nhóm (`Trung 24 + Trường 20 + Vũ 20`), tổng đạt **40 Positive / 6 Negative / Net +34**,
+  `0` trùng lặp, `0` vi phạm `v=0`/`chart`, `criteria.passed = true`.
+
+## 8. Stage 2 Option A (`P08/P10/P13/P13+PA2`) & Cổng Rủi Ro `U5`
+
+Số liệu trích trực tiếp từ `artifacts/hallusion/smolvlm2-2.2b-instruct/stage2_mitigation_report.json`
+và `u5_audit/u5_risk_zone_summary.json` (fit 100% trên 49 `group_id` tập `dev`, 0% Test leakage;
+tham số Dev: `b0 = 0.00`, `b_base = +1.00`, `b_vcd = +2.25`, `delta = 0.00`, `b_pa2 = +2.50`;
+ngưỡng U5: `green_min = 1.50`, `yellow_min = 0.50`).
+
+### 8.1. So sánh 4 preset trên Frozen Test (795 mẫu) & Full Honest (1.129 mẫu = 5-fold Dev OOF + Test)
+
+| Preset | Test `qAcc` | `fAcc` | `aAcc` | BalAcc | MCC | Fixed/Broken (Net) | McNemar `p` | VCD / PA-2 calls | Extra GPU (phút) | Full Honest `qAcc` |
+|---|---:|---:|---:|---:|---:|---|---:|---|---:|---:|
+| `baseline` | 23.34% | 26.83% | 57.86% | 59.13% | 0.1804 | 0/0 (+0) | 1.0000 | 0 / 0 | 0.00 | 25.89% |
+| `P08_C0_O_pos` | 24.29% | 29.67% | 58.62% | 60.05% | 0.1985 | 7/1 (+6) | 0.0703 | 0 / 0 | 0.00 | 26.33% |
+| `P10_C1_O_pos` | 27.13% | 31.71% | 62.64% | 60.74% | 0.2293 | 105/67 (+38) | 0.00464 | 0 / 0 | 0.00 | 29.87% |
+| `P13_Esel_O_pos` *(mặc định)* | **27.13%** | 31.71% | 62.64% | 60.74% | 0.2293 | 105/67 (+38) | 0.00464 | 0 / 0 | **0.00** | 29.65% |
+| `P13_PA2_ocr_table` *(opt-in)* | **29.34%** | **33.33%** | **63.77%** | **61.31%** | **0.2506** | **124/77 (+47)** | **0.00112** | 0 / 122 | **+2.49** | **31.19%** |
+
+- **An toàn bất biến:** `178/178` mẫu `v=0` giữ nguyên Baseline (`risk_zone = GUARD_UNTOUCHED`, `0` vi phạm); `206/206` mẫu `chart` có `0` vi phạm OCR/PA-2.
+- **Tăng trưởng:** `P13_PA2_ocr_table` đạt **`+6.00 pp`** Test `qAcc` (`+5.30 pp` Full Honest) so với Baseline, đồng thời xử lý đúng ca bẫy chữ nhỏ `hb-VD-ocr-2-1-0-v2` (Shawshank).
+
+### 8.2. Cổng Rủi Ro 3 Vùng `U5` (Frozen Test Visual)
+
+| Preset | `GREEN_VERIFIED` | `GREEN_AUTO_ACCEPT` | `YELLOW_MITIGATE` | `RED_NEEDS_REVIEW` | Đơn điệu (`G >= Y >= R`) |
+|---|---:|---:|---:|---:|---|
+| `P13_Esel_O_pos` | **100.00%** (`46/46`) | 66.42% (`178/268`) | 60.53% (`138/228`) | 51.61% (`64/124`) | Có (`true`) |
+| `P13_PA2_ocr_table` | **100.00%** (`36/36`) | **68.62%** (`199/290`) | 62.27% (`137/220`) | 52.50% (`63/120`) | Có (`true`) |
+
+- Kiểm toán độc lập qua `python -m worker.hallusion.review_pack summarize-u5-risk-zones` trên toàn bộ 1.129 bản ghi `routed_stage2_P13_PA2_ocr_table.jsonl`: phân bố vùng `36 / 417 / 310 / 188 / 178`, `is_monotonic_green_ge_yellow_ge_red = true`, `safety.passed = true`.
