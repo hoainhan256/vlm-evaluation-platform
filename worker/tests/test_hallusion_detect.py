@@ -4679,5 +4679,283 @@ class HallusionStage1RouterContractTests(_ModuleContractMixin, unittest.TestCase
         self.assertEqual(baseline, baseline_snapshot)
 
 
+class TestClassifyOcrEvidenceTier(_ModuleContractMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.records_a = build_fixture_contract_a()
+        cls.by_id = {record["sample_id"]: record for record in cls.records_a}
+
+    def _record(
+        self,
+        root: Path,
+        *,
+        sample_id: str,
+        question: str,
+        response: str,
+        relative_path: str,
+    ) -> dict[str, Any]:
+        record = copy.deepcopy(self.by_id[sample_id])
+        target = root / relative_path
+        _write_png(target, size=400, rgb=_token_rgb(relative_path))
+        record.update(
+            {
+                "question": question,
+                "prompt": f"{question}\nAnswer with Yes or No only.",
+                "raw_response": response,
+                "image_ref": relative_path,
+                "image_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            }
+        )
+        return record
+
+    def _chain(
+        self,
+        tmp: str,
+        *,
+        sample_id: str,
+        question: str,
+        response: str,
+        parsed_base: str,
+        name: str,
+        line_specs: Sequence[tuple[str, Sequence[Sequence[int]]]],
+    ) -> tuple[dict[str, Any], tuple[str, str | None, dict[str, Any] | None]]:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "OcrLine",
+            "detect_ocr",
+            "classify_ocr_evidence_tier",
+        )
+        root = Path(tmp) / "images"
+        record = self._record(
+            root,
+            sample_id=sample_id,
+            question=question,
+            response=response,
+            relative_path=f"{name}.png",
+        )
+        lines = [module.OcrLine(text, 0.95, list(bbox)) for text, bbox in line_specs]
+        ocr_row = module.detect_ocr(
+            [record],
+            _FakeOcrBackend(lines),
+            Path(tmp) / "cache" / name,
+            image_root=root,
+        )[0]
+        tier = module.classify_ocr_evidence_tier(ocr_row, parsed_base)
+        return ocr_row, tier
+
+    @staticmethod
+    def _row(line: str, y: int, x: int = 0) -> tuple[str, list[list[int]]]:
+        return line, [[x, y], [x + 80, y], [x + 80, y + 15], [x, y + 15]]
+
+    def test_guards_return_none_for_out_of_scope_or_malformed_rows(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        base: dict[str, Any] = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": [{"text": "H2O", "confidence": 0.95, "bbox": []}],
+            "finding": {"claim": "OCR evidence for explicit target 'h2o' is supported."},
+        }
+        none = ("none", None, None)
+
+        self.assertEqual(module.classify_ocr_evidence_tier(None, "yes"), none)
+        self.assertEqual(module.classify_ocr_evidence_tier(base, None), none)
+        self.assertEqual(module.classify_ocr_evidence_tier(base, "uncertain"), none)
+
+        for key, bad_value in (
+            ("subcategory", "chart"),
+            ("subcategory", "map"),
+            ("visual_input", 0),
+            ("visual_input", 3),
+            ("visual_input", True),
+            ("status", "uncertain"),
+            ("verdict", "uncertain"),
+            ("evidence_lines", []),
+        ):
+            row = dict(base)
+            row[key] = bad_value
+            self.assertEqual(
+                module.classify_ocr_evidence_tier(row, "yes"),
+                none,
+                f"{key}={bad_value!r}",
+            )
+
+    def test_cross_lock_table_row_pair_and_numeric_range(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            question = (
+                "According to the information provided in the table, "
+                'does Taylor Swift release the album "Midnights"?'
+            )
+            same_lines = [
+                self._row("Taylor Swift", 100),
+                self._row("Midnights", 100, x=200),
+            ]
+            diff_lines = [
+                self._row("Taylor Swift", 100),
+                self._row("Midnights", 220, x=200),
+            ]
+            same_ocr, same_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question=question,
+                response="Yes",
+                parsed_base="yes",
+                name="table-same",
+                line_specs=same_lines,
+            )
+            diff_ocr, diff_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question=question,
+                response="Yes",
+                parsed_base="yes",
+                name="table-diff",
+                line_specs=diff_lines,
+            )
+
+            range_question = "Does the number range from 3.14 to 3.15?"
+            true_ocr, true_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=range_question,
+                response="Yes",
+                parsed_base="yes",
+                name="range-true",
+                line_specs=[self._row("3.14", 100)],
+            )
+            false_ocr, false_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=range_question,
+                response="Yes",
+                parsed_base="yes",
+                name="range-false",
+                line_specs=[self._row("3.20", 100)],
+            )
+
+        self.assertEqual(same_ocr["verdict"], "supported")
+        self.assertEqual(diff_ocr["verdict"], "contradicted")
+        self.assertEqual(same_tier[0], "structural_positive")
+        self.assertEqual(same_tier[1], "yes")
+        self.assertEqual(diff_tier[0], "structural_positive")
+        self.assertEqual(diff_tier[1], "no")
+        self.assertEqual(same_tier[2]["rule"], "structural_numeric_table")
+        self.assertEqual(true_ocr["verdict"], "supported")
+        self.assertEqual(false_ocr["verdict"], "contradicted")
+        self.assertEqual(true_tier[0], "structural_positive")
+        self.assertEqual(true_tier[1], "yes")
+        self.assertEqual(false_tier[0], "structural_positive")
+        self.assertEqual(false_tier[1], "no")
+
+    def test_cross_lock_comparison_operators_are_structural(self) -> None:
+        cases = (
+            ("Is 100 larger than 50?", "Yes", "yes", "supported", True),
+            ("Is 100 smaller than 50?", "Yes", "yes", "contradicted", False),
+            ("Are 1000 and 999 equal?", "Yes", "yes", "contradicted", False),
+        )
+        for index, (question, response, parsed, verdict, expected_truth) in enumerate(cases):
+            with tempfile.TemporaryDirectory() as tmp:
+                ocr_row, tier = self._chain(
+                    tmp,
+                    sample_id="hb-VS-table-3-1-0-v1",
+                    question=question,
+                    response=response,
+                    parsed_base=parsed,
+                    name=f"comparison-{index}",
+                    line_specs=[
+                        self._row("100", 100) if "1000" not in question
+                        else self._row("1000", 100),
+                        self._row("50", 120) if "999" not in question
+                        else self._row("999", 120),
+                    ],
+                )
+                self.assertEqual(ocr_row["verdict"], verdict, question)
+                self.assertEqual(tier[0], "structural_positive", question)
+                self.assertEqual(tier[1], "yes" if expected_truth else "no", question)
+
+    def test_cross_lock_entity_found_and_negative_absence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entity_ocr, entity_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=(
+                    "According to the poster, does this poster show the movie "
+                    "The Shawshank Redemption?"
+                ),
+                response="Yes",
+                parsed_base="yes",
+                name="entity-found",
+                line_specs=[self._row("The Shawshank Redemption", 100)],
+            )
+            absent_ocr, absent_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign show 'H2O'?",
+                response="No",
+                parsed_base="no",
+                name="target-absent",
+                line_specs=[self._row("CO2", 100)],
+            )
+
+        self.assertEqual(entity_ocr["verdict"], "supported")
+        self.assertEqual(entity_tier[0], "entity_positive")
+        self.assertEqual(entity_tier[1], "yes")
+        self.assertEqual(entity_tier[2]["rule"], "positive_presence")
+        self.assertEqual(absent_ocr["verdict"], "supported")
+        self.assertTrue(absent_ocr["evidence_lines"])
+        self.assertEqual(absent_tier, ("negative_absence", None, None))
+
+    def test_explicit_entity_containing_equal_or_operator_is_not_structural(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        for claim in (
+            "OCR evidence for explicit entity 'equal rights' is supported.",
+            "OCR evidence for explicit entity 'a > b' is supported.",
+            "OCR evidence for explicit target 'x == y' is supported.",
+        ):
+            row = {
+                "subcategory": "ocr",
+                "visual_input": 1,
+                "status": "evaluated",
+                "verdict": "supported",
+                "evidence_lines": [{"text": "equal rights", "confidence": 0.9, "bbox": []}],
+                "finding": {"claim": claim},
+            }
+            tier = module.classify_ocr_evidence_tier(row, "yes")
+            self.assertEqual(tier[0], "entity_positive", claim)
+            self.assertEqual(tier[1], "yes", claim)
+
+    def test_classify_is_anti_leakage_against_strict_no_gt_mapping(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        row = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": [{"text": "H2O", "confidence": 0.95, "bbox": []}],
+            "finding": {"claim": "OCR evidence for explicit target 'h2o' is supported."},
+            "gt_answer": "poisoned",
+            "reference": "poisoned",
+            "label": "poisoned",
+        }
+        wrapped = _NoGroundTruthMapping(row)
+        self.assertEqual(
+            module.classify_ocr_evidence_tier(wrapped, "yes"),
+            module.classify_ocr_evidence_tier(
+                {key: value for key, value in row.items() if key not in {"gt_answer", "reference", "label"}},
+                "yes",
+            ),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

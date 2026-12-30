@@ -1046,6 +1046,68 @@ def detect_ocr(
     return results
 
 
+_EXPLICIT_OCR_TARGET_MARKERS: tuple[str, ...] = (
+    "explicit entity ",
+    "explicit target ",
+    "explicit numeric target ",
+)
+_STRUCTURAL_OCR_COMPARISON_RE = re.compile(r"\s(?:>|<|==|=)\s")
+
+
+def classify_ocr_evidence_tier(
+    ocr_row: Mapping[str, Any] | None,
+    parsed_base: str | None,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    """Classify an evaluated OCR row into a Stage 2 evidence tier (0% GT)."""
+    if not isinstance(ocr_row, Mapping) or parsed_base not in {"yes", "no"}:
+        return ("none", None, None)
+    subcategory = str(ocr_row.get("subcategory") or "").strip().lower()
+    if subcategory not in ALLOWED_SUBCATEGORIES:
+        return ("none", None, None)
+    visual_input = ocr_row.get("visual_input")
+    if isinstance(visual_input, bool) or visual_input not in {1, 2}:
+        return ("none", None, None)
+    if ocr_row.get("status") != "evaluated":
+        return ("none", None, None)
+    verdict = ocr_row.get("verdict")
+    if verdict not in {"supported", "contradicted"}:
+        return ("none", None, None)
+    evidence_lines = ocr_row.get("evidence_lines")
+    if not isinstance(evidence_lines, list) or not evidence_lines:
+        return ("none", None, None)
+
+    inferred = parsed_base if verdict == "supported" else ("no" if parsed_base == "yes" else "yes")
+    finding = ocr_row.get("finding")
+    claim = str(finding.get("claim") or "") if isinstance(finding, Mapping) else ""
+    claim_lower = claim.lower()
+    if any(marker in claim_lower for marker in _EXPLICIT_OCR_TARGET_MARKERS):
+        is_struct = False
+    else:
+        is_struct = (
+            "numeric range" in claim_lower
+            or "table row pair" in claim_lower
+            or bool(_STRUCTURAL_OCR_COMPARISON_RE.search(claim_lower))
+        )
+    detail = {
+        "ocr_verdict": verdict,
+        "claim": claim[:180],
+        "evidence_lines": [str(line) for line in evidence_lines[:4]],
+    }
+    if is_struct:
+        return (
+            "structural_positive",
+            inferred,
+            {**detail, "rule": "structural_numeric_table"},
+        )
+    if inferred == "yes":
+        return (
+            "entity_positive",
+            "yes",
+            {**detail, "rule": "positive_presence"},
+        )
+    return ("negative_absence", None, None)
+
+
 def main(argv: Sequence[str] | None = None, *, backend: Any | None = None) -> None:
     """Run OCR evidence detection for a Contract A JSONL file."""
     parser = argparse.ArgumentParser(description=__doc__)
