@@ -53,12 +53,48 @@ function sampleSignature(run, sample, context, configKey = null) {
 function apiConfigKey(options = {}) {
   const backend = normalizeMMHalBackend(options.backend);
   if (backend !== 'tri-jury-api') return null;
+  if (!options.api_provider && !options.api_base_url && !options.api_model && !options.api_vision_mode) {
+    return null;
+  }
   return [
     options.api_provider || 'gemini',
     (options.api_base_url || '').trim(),
     (options.api_model || '').trim(),
     options.api_vision_mode || 'api_vision',
   ];
+}
+
+function detectRowError(row) {
+  if (row?.error) return row.error;
+  const audit = row?.audit;
+  const jury = audit?.jury;
+  if (!jury) return null;
+  if (jury.route === 'tie_break_error' || jury.route === 'stage1_error' || audit.outcome === 'error') {
+    return audit.errors?.[0] || 'Giám khảo phân xử gặp lỗi kỹ thuật.';
+  }
+  if (
+    jury.tiebreaker_invoked
+    && !jury.final_flag
+    && Array.isArray(audit.errors)
+    && audit.errors.some((msg) => /^gemma4:/i.test(String(msg)))
+  ) {
+    return audit.errors.find((msg) => /^gemma4:/i.test(String(msg))) || audit.errors[0];
+  }
+  return null;
+}
+
+function isStage1AgreedRow(row) {
+  const jury = row?.audit?.jury;
+  return Boolean(jury && jury.tiebreaker_invoked === false && !detectRowError(row));
+}
+
+function isReusableStage1Disagreement(row) {
+  const audit = row?.audit;
+  const votes = audit?.jury?.votes;
+  if (!votes || typeof votes.v10 !== 'boolean' || typeof votes.internvl !== 'boolean') return false;
+  if (votes.v10 === votes.internvl) return false;
+  const errs = audit.errors ?? [];
+  return !errs.some((msg) => /^(v10|internvl):/i.test(String(msg)));
 }
 
 export function createPilotDetector({ root, invoke }) {
@@ -78,10 +114,20 @@ export function createPilotDetector({ root, invoke }) {
       const context = contextHash(run);
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const sigKey = configKey ?? saved.config_key ?? null;
-      const rows = saved.rows.filter((row) => {
+      const savedKey = saved.config_key ?? null;
+      const rows = [];
+      for (const row of saved.rows) {
         const sample = byId.get(row.sample_id);
-        return sample && row.input_signature === sampleSignature(run, sample, context, sigKey);
-      });
+        if (!sample) continue;
+        const exactMatch = row.input_signature === sampleSignature(run, sample, context, sigKey);
+        const stage1ReuseMatch = !exactMatch
+          && Boolean(savedKey)
+          && row.input_signature === sampleSignature(run, sample, context, savedKey)
+          && isStage1AgreedRow(row);
+        if (!exactMatch && !stage1ReuseMatch) continue;
+        const effectiveError = detectRowError(row);
+        rows.push(effectiveError && !row.error ? { ...row, error: effectiveError } : row);
+      }
       return { ...saved, rows };
     } catch (error) {
       if (error.code === 'ENOENT') return null;
@@ -123,16 +169,21 @@ export function createPilotDetector({ root, invoke }) {
     const byId = new Map(saved.rows.map((row) => [row.sample_id, row]));
     return {
       ...run,
-      samples: run.samples.map((sample) => byId.has(sample.sample_id) ? {
-        ...sample,
-        ...(byId.get(sample.sample_id).audit ? {
-          metadata: { ...sample.metadata, mmhal_audit: byId.get(sample.sample_id).audit },
-        } : {}),
-        findings: [
-          ...sample.findings.filter((item) => !byId.get(sample.sample_id).findings.some((finding) => finding.detector_id === item.detector_id)),
-          ...byId.get(sample.sample_id).findings,
-        ],
-      } : sample),
+      samples: run.samples.map((sample) => {
+        if (!byId.has(sample.sample_id)) return sample;
+        const row = byId.get(sample.sample_id);
+        const rowFindings = row.error ? [] : row.findings;
+        return {
+          ...sample,
+          ...(row.audit ? {
+            metadata: { ...sample.metadata, mmhal_audit: row.audit },
+          } : {}),
+          findings: [
+            ...sample.findings.filter((item) => !rowFindings.some((finding) => finding.detector_id === item.detector_id)),
+            ...rowFindings,
+          ],
+        };
+      }),
     };
   }
 
@@ -169,6 +220,17 @@ export function createPilotDetector({ root, invoke }) {
             if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);
             if (options.api_model) extraArgs.push('--api-model', options.api_model);
             if (options.api_vision_mode) extraArgs.push('--api-vision-mode', options.api_vision_mode);
+            const existingPath = sidecar(run, backend);
+            try {
+              const existingRaw = JSON.parse(await readFile(existingPath, 'utf8'));
+              const visualSet = new Set(visual);
+              const hasReusable = (existingRaw.rows ?? []).some(
+                (row) => visualSet.has(row.sample_id) && isReusableStage1Disagreement(row),
+              );
+              if (hasReusable) extraArgs.push('--prior-sidecar', existingPath);
+            } catch (error) {
+              if (error.code !== 'ENOENT') throw error;
+            }
             if (options.api_key) invokeOpts.extraEnv = { MMHAL_API_KEY: options.api_key };
           }
         }
@@ -199,7 +261,12 @@ export function createPilotDetector({ root, invoke }) {
       const previous = await read(run, isMMHal(run) ? { ...options, backend } : undefined);
       result.model_id ??= previous?.model_id ?? null;
       result.model_revision ??= previous?.model_revision ?? null;
-      const rows = new Map((previous?.rows ?? []).map((row) => [row.sample_id, row]));
+      const rows = new Map((previous?.rows ?? []).map((row) => [
+        row.sample_id,
+        isStage1AgreedRow(row) && byId.has(row.sample_id)
+          ? { ...row, input_signature: sampleSignature(run, byId.get(row.sample_id), context, cfgKey) }
+          : row,
+      ]));
       for (const row of result.rows) {
         rows.set(row.sample_id, { ...row, input_signature: sampleSignature(run, byId.get(row.sample_id), context, cfgKey) });
       }

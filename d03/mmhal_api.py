@@ -39,13 +39,138 @@ from d03 import mmhal_gemma4 as g4
 METHOD = "mmhal-api-judge-v1"
 DEFAULT_PROVIDER = "gemini"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
+GEMINI_DEFAULT_MODEL = "gemini-flash-latest"
+GEMINI_EQUIVALENT_FLASH_FALLBACKS: tuple[str, ...] = (
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-flash-lite-latest",
+)
 BEEKNOEE_BASE_URL = "https://platform.beeknoee.com/v1"
 BEEKNOEE_DEFAULT_MODEL = "bee-tok/deepseek-v4.1-flash-1214"
 DEFAULT_TIMEOUT_SEC = 120
 MAX_IMAGE_SIDE = 1120
 TURN1_MAX_TOKENS = 1500
 TURN2_MAX_TOKENS = 2048
+
+_MODEL_UNAVAILABLE_RE = re.compile(
+    r"(?:no\s+longer\s+available|not\s+found|deprecated|retired|"
+    r"unknown\s+model|invalid\s+model|does\s+not\s+exist|not\s+supported\s+for|"
+    r"model_not_found|not_found)",
+    re.I,
+)
+_EXCLUDED_FLASH_TOKENS = (
+    "embedding", "imagen", "veo", "tts", "audio", "live", "aqa", "learnlm",
+    "robotics", "computer-use", "deep-research", "lyria", "gemma",
+    "pro", "ultra", "exp", "image", "thinking-exp",
+)
+_VERSION_RE = re.compile(r"gemini-(\d+)(?:\.(\d+))?", re.I)
+
+
+def is_gemini_endpoint(provider: str | None, base_url: str | None) -> bool:
+    prov = (provider or "").strip().lower()
+    url = (base_url or "").strip().lower()
+    return prov == "gemini" or "generativelanguage.googleapis.com" in url
+
+
+def is_model_unavailable(status: int, raw: str = "") -> bool:
+    if status in (404, 410):
+        return True
+    if status == 400 and _MODEL_UNAVAILABLE_RE.search(raw or ""):
+        return True
+    return False
+
+
+def rank_same_cost_gemini_models(discovered_ids: list[str], failed_models: set[str] | None = None) -> list[str]:
+    """Filter and rank discovered Gemini models to equivalent-cost Flash/Flash-Lite models."""
+    failed = {m.strip().lower() for m in (failed_models or set()) if m}
+    scored: list[tuple[tuple[int, int, int, int, int], str]] = []
+    seen: set[str] = set()
+    for raw_id in discovered_ids:
+        mid = str(raw_id or "").strip()
+        if mid.lower().startswith("models/"):
+            mid = mid[len("models/"):]
+        low = mid.lower()
+        if not mid or low in seen or low in failed:
+            continue
+        if "gemini" not in low or "flash" not in low:
+            continue
+        if any(tok in low for tok in _EXCLUDED_FLASH_TOKENS):
+            continue
+        seen.add(low)
+        m = _VERSION_RE.search(low)
+        major = int(m.group(1)) if m else 0
+        minor = int(m.group(2)) if (m and m.group(2)) else 0
+        is_latest_alias = 1 if low in ("gemini-flash-latest", "gemini-flash-lite-latest") else 0
+        is_stable = 0 if ("preview" in low or re.search(r"-\d{3,4}$", low)) else 1
+        is_std_flash = 0 if "lite" in low else 1
+        scored.append(((is_latest_alias, is_stable, major, minor, is_std_flash), mid))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [mid for _, mid in scored]
+
+
+def discover_gemini_models(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: int = 15,
+    http_get: Callable[[str, dict[str, str], int], tuple[int, str]] | None = None,
+) -> list[str]:
+    url = f"{base_url.rstrip('/')}/models"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "vlm-evaluation-platform/mmhal-api-judge-v1",
+    }
+    try:
+        if http_get is not None:
+            status, raw = http_get(url, headers, timeout)
+        else:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status, raw = int(resp.status), resp.read().decode("utf-8", errors="replace")
+        if status < 200 or status >= 300:
+            return []
+        parsed = json.loads(raw)
+        items = parsed.get("data") or parsed.get("models") or []
+        out: list[str] = []
+        for item in items:
+            if isinstance(item, dict):
+                mid = item.get("id") or item.get("name")
+                if mid:
+                    out.append(str(mid))
+        return out
+    except Exception:
+        return []
+
+
+def resolve_gemini_fallback_models(
+    base_url: str,
+    api_key: str,
+    failed_models: set[str],
+    *,
+    cached_discovered: list[str] | None = None,
+    http_get: Callable[[str, dict[str, str], int], tuple[int, str]] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return (ordered equivalent-cost Flash fallback candidates, discovered raw IDs)."""
+    discovered = (
+        cached_discovered
+        if cached_discovered is not None
+        else discover_gemini_models(base_url, api_key, http_get=http_get)
+    )
+    ranked = rank_same_cost_gemini_models(discovered, failed_models)
+    failed_low = {m.strip().lower() for m in failed_models}
+    merged: list[str] = []
+    seen: set[str] = set()
+    for cand in (*ranked, *GEMINI_EQUIVALENT_FLASH_FALLBACKS):
+        low = cand.lower()
+        if low in failed_low or low in seen:
+            continue
+        seen.add(low)
+        merged.append(cand)
+    return merged, discovered
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "gemini": {
@@ -169,6 +294,7 @@ class Models:
         timeout_sec: int = DEFAULT_TIMEOUT_SEC,
         load_dino: bool = True,
         http_post: Callable[[str, dict[str, str], dict[str, Any], int], tuple[int, str]] | None = None,
+        http_get: Callable[[str, dict[str, str], int], tuple[int, str]] | None = None,
         local_anchor_fn: Callable[[Image.Image, str], dict[str, Any]] | None = None,
     ):
         self.provider = (provider or DEFAULT_PROVIDER).strip().lower()
@@ -182,12 +308,17 @@ class Models:
             or os.getenv("MMHAL_API_MODEL", "").strip()
             or defaults["model"]
         )
+        self.requested_model_name = self.model_name
+        self.fallback_from: str | None = None
+        self._failed_models: set[str] = set()
+        self._discovered_models: list[str] | None = None
         self.vision_mode = (vision_mode or os.getenv("MMHAL_API_VISION_MODE") or "auto").strip().lower()
         if self.vision_mode not in ("auto", "api_vision", "local_vision_bridge"):
             self.vision_mode = "auto"
         self.timeout_sec = max(15, int(timeout_sec))
         self._api_key = _resolve_api_key(api_key)
         self._http_post = http_post or self._default_http_post
+        self._http_get = http_get
         self._local_anchor_fn = local_anchor_fn
         self._vision_supported: bool | None = (
             False if self.vision_mode == "local_vision_bridge" else (True if self.vision_mode == "api_vision" else None)
@@ -265,31 +396,73 @@ class Models:
         else:
             user_content = user_text
 
-        body = {
-            "model": self.model_name,
-            "temperature": 0.0,
-            "max_tokens": int(max_tokens),
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-        }
-        status, raw = self._http_post(url, headers, body, self.timeout_sec)
+        def _send_once(candidate_model: str) -> tuple[int, str]:
+            body = {
+                "model": candidate_model,
+                "temperature": 0.0,
+                "max_tokens": int(max_tokens),
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            }
+            return self._http_post(url, headers, body, self.timeout_sec)
+
+        active_model = self.model_name
+        status, raw = _send_once(active_model)
+
+        if is_model_unavailable(status, raw) and is_gemini_endpoint(self.provider, self.base_url):
+            original_model = active_model
+            self._failed_models.add(original_model)
+            candidates, discovered = resolve_gemini_fallback_models(
+                self.base_url,
+                self._api_key,
+                self._failed_models,
+                cached_discovered=self._discovered_models,
+                http_get=self._http_get,
+            )
+            self._discovered_models = discovered
+            tried = [original_model]
+            for cand in candidates:
+                tried.append(cand)
+                c_status, c_raw = _send_once(cand)
+                if 200 <= c_status < 300:
+                    if self.fallback_from is None:
+                        self.fallback_from = original_model
+                    self.model_name = cand
+                    active_model = cand
+                    status, raw = c_status, c_raw
+                    break
+                if is_model_unavailable(c_status, c_raw):
+                    self._failed_models.add(cand)
+                    status, raw = c_status, c_raw
+                    continue
+                active_model = cand
+                status, raw = c_status, c_raw
+                break
+            else:
+                raise APIRequestError(
+                    f"Model `{original_model}` bị đóng băng hoặc không khả dụng (HTTP {status}) và không tìm được "
+                    f"model Gemini Flash tương đương khả dụng (đã thử: {', '.join(tried)}): {raw[:200]}",
+                    status=status,
+                    body=raw[:400],
+                )
+
         if status == 401 or status == 403:
             raise APIRequestError(
-                f"API từ chối xác thực (HTTP {status}). Kiểm tra lại API key hoặc quyền truy cập model `{self.model_name}`.",
+                f"API từ chối xác thực (HTTP {status}). Kiểm tra lại API key hoặc quyền truy cập model `{active_model}`.",
                 status=status,
                 body=raw[:240],
             )
         if status == 429:
             raise APIRequestError(
-                f"API vượt giới hạn tần suất / quota (HTTP 429) cho model `{self.model_name}`.",
+                f"API vượt giới hạn tần suất / quota (HTTP 429) cho model `{active_model}`.",
                 status=status,
                 body=raw[:240],
             )
         if status < 200 or status >= 300:
             raise APIRequestError(
-                f"API lỗi HTTP {status} ({self.model_name}): {raw[:200]}",
+                f"API lỗi HTTP {status} ({active_model}): {raw[:200]}",
                 status=status,
                 body=raw[:400],
             )
@@ -533,7 +706,8 @@ def verify(
 
     scope_notes = [
         (
-            f"Giám khảo API ({models.provider} · {models.model_name} · "
+            f"Giám khảo API ({models.provider} · {models.model_name}"
+            f"{f' · tự chuyển từ {models.fallback_from}' if models.fallback_from else ''} · "
             f"{'Hybrid VLM cục bộ đọc ảnh + API lý luận văn bản' if used_bridge else 'Vision API trực tiếp'})"
             f"{' + Grounding DINO định vị vùng ảnh' if models.dino is not None else ''}."
         )
@@ -554,6 +728,8 @@ def verify(
             "provider": models.provider,
             "base_url": models.base_url,
             "model": models.model_name,
+            "requested_model": models.requested_model_name,
+            "fallback_from": models.fallback_from,
             "vision_mode": "local_vision_bridge" if used_bridge else "api_vision",
             "dino_enabled": models.dino is not None,
         },

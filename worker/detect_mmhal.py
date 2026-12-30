@@ -11,7 +11,17 @@ import sys
 from pathlib import Path
 
 from d03 import mmhal_api as api_det
-from d03.mmhal_jury import METHOD, METHOD_API, MODELS, Models, verify, verify_batch, release_cuda_model
+from d03.mmhal_jury import (
+    METHOD,
+    METHOD_API,
+    MODELS,
+    Models,
+    can_reuse_stage1_row,
+    release_cuda_model,
+    verify,
+    verify_batch,
+    verify_tiebreak_reuse_batch,
+)
 from d03.tasks import check_tasks
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
@@ -111,6 +121,7 @@ def detect_mmhal(
     bundle: dict, meta: dict, sample_ids: list[str], resolver: DatasetResolver | None, adapter: ModelAdapter | None,
     hub_images: Path | None = None, tasks: dict | None = None,
     mmhal_backend: str = "tri-jury", api_config: dict | None = None,
+    prior_rows: dict[str, dict] | None = None,
 ) -> dict:
     grounded = is_mmhal(bundle)
     if grounded:
@@ -166,17 +177,47 @@ def detect_mmhal(
                     models = Models(tiebreaker="api", api_config=api_config)
                 else:
                     models = Models()
-                with torch.inference_mode():
-                    if len(batch_items) == 1:
-                        sid, q, a, rgb = batch_items[0]
-                        aud, fnd = verify(q, a, rgb, models)
-                        audits[sid] = aud
-                        precomputed[sid] = _contract_findings(fnd, method)
+
+                def _record_result(sid: str, aud: dict, fnd: list[dict]) -> None:
+                    audits[sid] = aud
+                    jury_route = (aud.get("jury") or {}).get("route")
+                    if jury_route in ("tie_break_error", "stage1_error") or aud.get("outcome") == "error":
+                        err_list = aud.get("errors") or []
+                        errors[sid] = str(err_list[0] if err_list else "Giám khảo phân xử gặp lỗi kỹ thuật.")
+                        precomputed[sid] = []
                     else:
-                        batch_out = verify_batch(batch_items, models)
+                        precomputed[sid] = _contract_findings(fnd, method)
+
+                reuse_items = []
+                fresh_items = []
+                if backend == "tri-jury-api" and prior_rows:
+                    for item in batch_items:
+                        prior = prior_rows.get(item[0])
+                        if can_reuse_stage1_row(prior):
+                            reuse_items.append((*item, prior))
+                        else:
+                            fresh_items.append(item)
+                else:
+                    fresh_items = list(batch_items)
+
+                with torch.inference_mode():
+                    if reuse_items:
+                        reuse_out = verify_tiebreak_reuse_batch(reuse_items, models)
+                        for sid, (aud, fnd) in reuse_out.items():
+                            _record_result(sid, aud, fnd)
+                    if len(fresh_items) == 1:
+                        sid, q, a, rgb = fresh_items[0]
+                        aud, fnd = verify(q, a, rgb, models)
+                        _record_result(sid, aud, fnd)
+                    elif len(fresh_items) > 1:
+                        batch_out = verify_batch(fresh_items, models)
                         for sid, (aud, fnd) in batch_out.items():
-                            audits[sid] = aud
-                            precomputed[sid] = _contract_findings(fnd, method)
+                            _record_result(sid, aud, fnd)
+                active_api_model = getattr(models, "active_api_model", None)
+                if backend == "tri-jury-api" and active_api_model:
+                    cfg = dict(api_config or {})
+                    cfg["model"] = active_api_model
+                    _, _, model_id_str, model_rev_str = _resolve_mmhal_backend(mmhal_backend, cfg)
             except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError) as error:
                 load_failed = True
                 if isinstance(error, api_det.APIRequestError):
@@ -293,6 +334,7 @@ def main() -> None:
     parser.add_argument("--api-base-url", default="")
     parser.add_argument("--api-model", default="")
     parser.add_argument("--api-vision-mode", default="auto", choices=("auto", "api_vision", "local_vision_bridge"))
+    parser.add_argument("--prior-sidecar", type=Path)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--selection", type=Path)
     selection.add_argument("--image")
@@ -336,11 +378,23 @@ def main() -> None:
                 if args.mmhal_backend == "tri-jury-api"
                 else None
             )
+            prior_rows = None
+            if args.prior_sidecar and args.prior_sidecar.is_file():
+                try:
+                    prior_data = json.loads(args.prior_sidecar.read_text(encoding="utf-8"))
+                    prior_rows = {
+                        row["sample_id"]: row
+                        for row in (prior_data.get("rows") or [])
+                        if isinstance(row, dict) and row.get("sample_id")
+                    }
+                except (OSError, ValueError):
+                    prior_rows = None
             result = detect_mmhal(
                 bundle, meta, ids, resolver, adapter, args.hub_images,
                 json.loads(args.tasks.read_bytes()) if args.tasks else None,
                 mmhal_backend=args.mmhal_backend,
                 api_config=api_config,
+                prior_rows=prior_rows,
             )
         print(json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, RuntimeError) as error:

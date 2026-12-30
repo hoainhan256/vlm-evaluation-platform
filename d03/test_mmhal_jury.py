@@ -113,10 +113,126 @@ class TestMMHalJury(unittest.TestCase):
         audit, findings = jury.verify("What color?", "Bright red.", _mk_img(), mgr)
         self.assertEqual(audit["jury"]["route"], "tie_break_clean")
         self.assertTrue(audit["jury"]["gemma4_invoked"])
+        self.assertFalse(audit["jury"]["final_flag"])
+        self.assertEqual(audit["binary_verdict"], "not_hallucinated")
         self.assertFalse(any(f["verdict"] == "contradicted" for f in findings))
-        self.assertEqual(findings[0]["verdict"], "uncertain")
-        self.assertEqual(audit["outcome"], "limited")
+        self.assertEqual(findings[0]["verdict"], "supported")
+        self.assertIn("1/3 giám khảo từng cảnh báo", findings[0]["evidence"])
+        self.assertIn("dissent_note", audit["jury"])
+        self.assertEqual(audit["outcome"], "supported")
         self.assertEqual(audit["observation"], "Reddish-orange painted surface")
+
+    def test_tie_break_api_error_is_never_swallowed_as_clean(self):
+        from d03 import mmhal_api as api_det
+
+        def boom(*_args, **_kwargs):
+            raise api_det.APIRequestError("API lỗi HTTP 404 (gemini-2.5-flash)", status=404)
+
+        mgr = jury.Models(
+            tiebreaker="api",
+            api_config={"provider": "gemini", "model": "gemini-2.5-flash"},
+            v10_factory=lambda: "m10",
+            internvl_factory=lambda: "miv",
+            gemma4_factory=lambda: "mapi",
+            v10_verify=lambda q, a, img, m: _clean("mmhal-visual-v10"),
+            internvl_verify=lambda q, a, img, m: _contrad("mmhal-atom-v17", "[count] 5 dogs", "Only 2 dogs"),
+            gemma4_verify=boom,
+        )
+        audit, findings = jury.verify("How many?", "5 dogs.", _mk_img(), mgr)
+        self.assertEqual(audit["jury"]["route"], "tie_break_error")
+        self.assertIsNone(audit["jury"]["final_flag"])
+        self.assertEqual(audit["binary_verdict"], "error")
+        self.assertEqual(audit["outcome"], "error")
+        self.assertEqual(findings, [])
+        self.assertTrue(any("HTTP 404" in err for err in audit["errors"]))
+
+    def test_gemini_frozen_model_auto_falls_back_to_equivalent_flash_tier(self):
+        import json
+        from d03 import mmhal_api as api_det
+
+        seen_models: list[str] = []
+
+        def fake_get(url, headers, timeout):
+            return 200, json.dumps({
+                "data": [
+                    {"id": "models/gemini-2.5-pro"},
+                    {"id": "models/gemini-2.5-flash"},
+                    {"id": "models/gemini-2.5-flash-lite"},
+                    {"id": "models/gemini-3.5-flash-lite"},
+                    {"id": "models/text-embedding-004"},
+                ]
+            })
+
+        def fake_post(url, headers, payload, timeout):
+            model = payload["model"]
+            seen_models.append(model)
+            if model == "gemini-2.5-flash":
+                return 404, '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}'
+            return 200, json.dumps({
+                "choices": [{"message": {"content": '{"main":"correct","reason":"ok","hallucinations":[]}'}}]
+            })
+
+        client = api_det.Models(
+            provider="gemini",
+            model="gemini-2.5-flash",
+            api_key="test-key",
+            load_dino=False,
+            http_post=fake_post,
+            http_get=fake_get,
+        )
+        out1 = client.chat("sys", {"q": "hi"})
+        self.assertIn("hallucinations", out1)
+        # Never picked expensive gemini-2.5-pro; switched to equivalent-cost flash tier (newest flash-lite)
+        self.assertEqual(seen_models, ["gemini-2.5-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(client.model_name, "gemini-3.5-flash-lite")
+        self.assertEqual(client.fallback_from, "gemini-2.5-flash")
+        # Second call goes straight to the locked fallback model with zero wasted 404
+        client.chat("sys", {"q": "second"})
+        self.assertEqual(seen_models, ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"])
+
+    def test_verify_tiebreak_reuse_skips_stage1_models_and_runs_only_slot3(self):
+        prior_row = {
+            "sample_id": "mmhal-002",
+            "findings": [{
+                "detector_id": jury.METHOD_API,
+                "claim": "[other] Vase on right stool",
+                "verdict": "uncertain",
+                "evidence": "[Qwen3-VL+DINO] Hội đồng 2/3 không xác nhận mâu thuẫn (chỉ 1/3 giám khảo cảnh báo): Vase is on left stool.",
+            }],
+            "audit": {
+                "direct": "Vase on right stool.",
+                "main": "wrong",
+                "reason": "Vase is on left stool.",
+                "observation": "Left table has vase.",
+                "outcome": "limited",
+                "regions": [],
+                "size": [640, 480],
+                "errors": ["gemma4: APIRequestError: HTTP 404"],
+                "jury": {
+                    "route": "tie_break_clean",
+                    "final_flag": False,
+                    "tiebreaker_invoked": True,
+                    "votes": {"v10": True, "internvl": False, "gemma4": False, "tiebreaker": False},
+                },
+            },
+        }
+        self.assertTrue(jury.can_reuse_stage1_row(prior_row))
+        mgr = jury.Models(
+            tiebreaker="api",
+            api_config={"provider": "gemini", "model": "gemini-flash-latest"},
+            v10_factory=lambda: self.fail("Stage 1 v10 must NOT load during reuse"),
+            internvl_factory=lambda: self.fail("Stage 1 internvl must NOT load during reuse"),
+            gemma4_factory=lambda: "mapi",
+            gemma4_verify=lambda q, a, img, m: _contrad("mmhal-api-judge-v1", "[spatial] right stool", "Vase is on left", [[5, 5, 100, 100]]),
+        )
+        out = jury.verify_tiebreak_reuse_batch([("mmhal-002", "Which stool?", "Right stool.", _mk_img(), prior_row)], mgr)
+        aud, fnd = out["mmhal-002"]
+        self.assertEqual(aud["jury"]["route"], "tie_break_flag")
+        self.assertTrue(aud["jury"]["final_flag"])
+        self.assertEqual(aud["binary_verdict"], "hallucinated")
+        self.assertTrue(any(f["verdict"] == "contradicted" for f in fnd))
+        self.assertEqual(len(aud["regions"]), 1)
+        self.assertTrue(any("Tái sử dụng kết quả vòng 1" in note for note in aud["scope_notes"]))
 
     def test_verify_batch_loads_each_voter_once_and_matches_single_sample(self):
         load_log: list[str] = []

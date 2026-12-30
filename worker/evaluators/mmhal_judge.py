@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping
 import urllib.error
 import urllib.request
 
+from d03 import mmhal_api as api_det
 from .core import EvaluationError
 from .mmhal import (
     MMHAL_API_JUDGE_PROTOCOL,
@@ -35,7 +36,7 @@ API_MAX_TOKENS = 1024
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-2.5-flash",
+        "model": api_det.GEMINI_DEFAULT_MODEL,
     },
     "beeknoee": {
         "base_url": "https://platform.beeknoee.com/v1",
@@ -43,7 +44,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     },
     "openai-compatible": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-2.5-flash",
+        "model": api_det.GEMINI_DEFAULT_MODEL,
     },
 }
 
@@ -216,48 +217,91 @@ def _post_chat_completion(
     api_key: str,
     model: str,
     user_prompt: str,
+    provider: str = DEFAULT_PROVIDER,
     timeout: int = DEFAULT_TIMEOUT_SEC,
+    model_state: dict[str, Any] | None = None,
 ) -> str:
     url = f"{base_url}/chat/completions"
-    body = json.dumps({
-        "model": model,
-        "temperature": 0,
-        "max_tokens": API_MAX_TOKENS,
-        "messages": [
-            {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "vlm-evaluation-platform/b06-mmhal-judge",
-        },
-        method="POST",
-    )
-    last_err: Exception | None = None
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            return _extract_choice_text(data)
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-                last_err = exc
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "vlm-evaluation-platform/b06-mmhal-judge",
+    }
+
+    def _send(candidate: str) -> tuple[int, str]:
+        body = json.dumps({
+            "model": candidate,
+            "temperature": 0,
+            "max_tokens": API_MAX_TOKENS,
+            "messages": [
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return int(resp.status), resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    last_err = exc
+                    continue
+                return int(exc.code), detail
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    last_err = exc
+                    continue
+                raise EvaluationError(f"Không gọi được API giám khảo: {exc}") from exc
+        raise EvaluationError(f"API giám khảo thất bại sau nhiều lần thử: {last_err}")
+
+    state = model_state if model_state is not None else {}
+    active_model = str(state.get("active_model") or model)
+    status, raw = _send(active_model)
+    if api_det.is_model_unavailable(status, raw) and api_det.is_gemini_endpoint(provider, base_url):
+        failed: set[str] = state.setdefault("failed_models", set())
+        failed.add(active_model)
+        candidates, discovered = api_det.resolve_gemini_fallback_models(
+            base_url,
+            api_key,
+            failed,
+            cached_discovered=state.get("discovered_models"),
+        )
+        state["discovered_models"] = discovered
+        tried = [active_model]
+        for cand in candidates:
+            tried.append(cand)
+            c_status, c_raw = _send(cand)
+            if 200 <= c_status < 300:
+                state["fallback_from"] = state.get("fallback_from") or active_model
+                state["active_model"] = cand
+                active_model = cand
+                status, raw = c_status, c_raw
+                break
+            if api_det.is_model_unavailable(c_status, c_raw):
+                failed.add(cand)
+                status, raw = c_status, c_raw
                 continue
-            raise EvaluationError(f"API giám khảo lỗi HTTP {exc.code}: {detail}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-                last_err = exc
-                continue
-            raise EvaluationError(f"Không gọi được API giám khảo: {exc}") from exc
-    raise EvaluationError(f"API giám khảo thất bại sau nhiều lần thử: {last_err}")
+            active_model = cand
+            status, raw = c_status, c_raw
+            break
+        else:
+            raise EvaluationError(
+                f"Model `{active_model}` bị đóng băng hoặc không khả dụng (HTTP {status}) và không tìm được "
+                f"model Gemini Flash tương đương (đã thử: {', '.join(tried)}): {raw[:300]}"
+            )
+
+    if status < 200 or status >= 300:
+        raise EvaluationError(f"API giám khảo lỗi HTTP {status} ({active_model}): {raw[:300]}")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise EvaluationError(f"API giám khảo trả về JSON không hợp lệ: {exc}") from exc
+    return _extract_choice_text(data)
 
 
 def _hf_cache_candidates() -> list[str | None]:
@@ -473,19 +517,25 @@ def judge_mmhal_bundle(
         resolved_base_url = _normalize_base_url(base_url, resolved_provider)
         resolved_model = (api_model or "").strip() or defaults["model"]
         resolved_key = "" if scorer_fn is not None else _resolve_api_key(api_key)
+        api_state: dict[str, Any] = {"active_model": resolved_model}
         judge_name = f"API:{resolved_model}"
         protocol = MMHAL_API_JUDGE_PROTOCOL
         score_source = "auto_api_judge"
 
         def run_one(sample: Mapping[str, Any]) -> str:
+            nonlocal judge_name
             if scorer_fn is not None:
                 return scorer_fn(sample)
-            return _post_chat_completion(
+            out = _post_chat_completion(
                 base_url=resolved_base_url,
                 api_key=resolved_key,
-                model=resolved_model,
+                model=str(api_state["active_model"]),
+                provider=resolved_provider,
                 user_prompt=build_sample_prompt(sample),
+                model_state=api_state,
             )
+            judge_name = f"API:{api_state['active_model']}"
+            return out
     else:
         local_key = (local_model or DEFAULT_LOCAL_MODEL).strip()
         if local_key not in LOCAL_JUDGE_CATALOG:

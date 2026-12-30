@@ -973,9 +973,11 @@ export async function createLocalPilot(store, env = process.env, {
     if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
     const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
     const reqBackend = typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null;
+    const hasApiQuery = typeof request.query.api_model === 'string' || typeof request.query.api_provider === 'string'
+      || typeof request.query.api_base_url === 'string' || typeof request.query.api_vision_mode === 'string';
     const readOpts = isMMHal(raw.run) && reqBackend ? {
       backend: reqBackend,
-      ...(reqBackend === 'tri-jury-api' ? {
+      ...(reqBackend === 'tri-jury-api' && hasApiQuery ? {
         api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : GEMINI_DEFAULTS.provider,
         api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url),
         api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model),

@@ -263,12 +263,28 @@ def combine_jury_votes(
 
     errors = dict(voter_errors or {})
     partial = bool(errors)
+    stage1_failed = ("v10" in errors) and ("internvl" in errors)
+    tiebreaker_failed = (b10 != biv) and ("gemma4" in errors)
+    final_flag: bool | None
+    dissent_note: str | None = None
 
-    if b10 and biv:
+    if stage1_failed:
+        route = "stage1_error"
+        final_flag = None
+        bg4 = None
+        agreeing: list[str] = []
+        agree_sources: list[tuple[str, dict[str, Any] | None, list[dict[str, Any]] | None]] = []
+    elif tiebreaker_failed:
+        route = "tie_break_error"
+        final_flag = None
+        bg4 = None
+        agreeing = []
+        agree_sources = []
+    elif b10 and biv:
         route = "agree_flag"
         final_flag = True
         agreeing = ["v10_qwen3", "internvl35"]
-        agree_sources: list[tuple[str, dict[str, Any] | None, list[dict[str, Any]] | None]] = [
+        agree_sources = [
             ("Qwen3-VL+DINO", a10, f10),
             ("InternVL3.5+DINO", aiv, fiv),
         ]
@@ -303,7 +319,7 @@ def combine_jury_votes(
     findings: list[dict[str, Any]] = []
     regions: list[dict[str, Any]] = []
 
-    if final_flag:
+    if final_flag is True:
         seen_claims: set[str] = set()
         for label, _aud, vfindings in agree_sources:
             for item in _contradicted_findings(vfindings):
@@ -323,44 +339,52 @@ def combine_jury_votes(
                         seen_claims.add(key)
                     findings.append(norm)
         regions = _collect_regions(agree_sources)
-    else:
+    elif final_flag is False:
         if route == "tie_break_clean":
-            # Preserve transparency: record the single dissenting voter's claim as `uncertain` (1/3 vote, overruled by 2/3 majority)
+            # Binary conclusion: Not hallucinated (2/3 majority), while preserving 1/3 minority note transparently.
             dissent_label, dissent_list = ("Qwen3-VL+DINO", c10) if b10 else ("InternVL3.5+DINO", civ)
+            if dissent_list:
+                dissent_note = (
+                    f"{dissent_label} từng cảnh báo ({dissent_list[0].get('claim') or ''}): "
+                    f"{dissent_list[0].get('evidence') or ''}"
+                ).strip()
             for item in dissent_list[:3]:
                 findings.append(
                     _normalize_finding(
                         item,
                         dissent_label,
-                        force_verdict="uncertain",
-                        prefix="Hội đồng 2/3 không xác nhận mâu thuẫn (chỉ 1/3 giám khảo cảnh báo): ",
+                        force_verdict="supported",
+                        prefix="Kết luận Hội đồng (Không ảo giác · 2/3 phiếu sạch; ghi chú 1/3 giám khảo từng cảnh báo): ",
                         detector_id=method_id,
                     )
                 )
         else:
-            # Both Stage-1 voters agreed clean: surface concise supported/uncertain status
+            # Both Stage-1 voters agreed clean: strictly binary `supported` (not hallucinated).
             picked = []
             for label, src in (("InternVL3.5+DINO", fiv), ("Qwen3-VL+DINO", f10)):
                 for item in (src or []):
                     if item.get("verdict") in ("supported", "uncertain"):
-                        picked.append(_normalize_finding(item, label, detector_id=method_id))
+                        picked.append(
+                            _normalize_finding(
+                                item,
+                                label,
+                                force_verdict="supported",
+                                detector_id=method_id,
+                            )
+                        )
                         if len(picked) >= 4:
                             break
                 if picked:
                     break
             findings.extend(picked)
 
-    if not findings:
+    if final_flag is not None and not findings:
         findings.append(
             dict(
                 detector_id=method_id,
                 claim="[other] Đã kiểm tra toàn bộ câu trả lời",
-                verdict="supported" if not partial else "uncertain",
-                evidence=(
-                    "Hội đồng đa mô hình không phát hiện mâu thuẫn thị giác rõ ràng."
-                    if not partial
-                    else f"Thiếu kết quả từ một thành viên hội đồng ({', '.join(sorted(errors))})."
-                ),
+                verdict="supported",
+                evidence="Hội đồng đa mô hình xác nhận không có ảo giác thị giác (đa số phiếu sạch).",
             )
         )
 
@@ -379,25 +403,47 @@ def combine_jury_votes(
     if not main_reason:
         main_reason = observation
 
-    if final_flag:
+    if final_flag is None:
+        outcome = "error"
+        binary_verdict = "error"
+    elif final_flag:
         outcome = "regional" if any(r.get("conflict", True) for r in regions) else "warning"
+        binary_verdict = "hallucinated"
     elif all((a or {}).get("outcome") == "abstained" for a in (a10, aiv) if a):
         outcome = "abstained"
-    elif partial or any(f.get("verdict") == "uncertain" for f in findings):
-        outcome = "limited"
+        binary_verdict = "not_hallucinated"
     else:
         outcome = "supported"
+        binary_verdict = "not_hallucinated"
 
-    scope_notes = [
-        (
-            f"Tri-Jury v1 (Qwen3-VL-4B · InternVL3.5-8B · phân xử: {tiebreaker_label}): "
-            f"{route} (phiếu: v10={int(b10)}, internvl={int(biv)}, "
-            f"tiebreaker={'chưa cần gọi' if bg4 is None else int(bg4)})."
-        )
-    ]
+    if route == "tie_break_error":
+        scope_notes = [
+            (
+                f"Tri-Jury v1 (Qwen3-VL-4B · InternVL3.5-8B · phân xử: {tiebreaker_label}): "
+                f"Lỗi giám khảo phân xử Slot 3 khi 2 giám khảo vòng 1 bất đồng "
+                f"(phiếu vòng 1: v10={int(b10)}, internvl={int(biv)}). Cần kiểm tra lại API/model phân xử."
+            )
+        ]
+    elif route == "stage1_error":
+        scope_notes = [
+            f"Tri-Jury v1: Cả hai giám khảo vòng 1 đều gặp lỗi kỹ thuật ({', '.join(sorted(errors))})."
+        ]
+    else:
+        scope_notes = [
+            (
+                f"Tri-Jury v1 (Qwen3-VL-4B · InternVL3.5-8B · phân xử: {tiebreaker_label}): "
+                f"{route} (phiếu: v10={int(b10)}, internvl={int(biv)}, "
+                f"tiebreaker={'chưa cần gọi' if bg4 is None else int(bg4)})."
+            )
+        ]
+        if ag4 and isinstance(ag4.get("scope_notes"), list):
+            for extra_note in ag4["scope_notes"]:
+                if "tự chuyển từ" in str(extra_note):
+                    scope_notes.append(str(extra_note))
 
     audit: dict[str, Any] = {
         "method": method_id,
+        "binary_verdict": binary_verdict,
         "direct": direct,
         "main": main_val,
         "reason": main_reason,
@@ -411,11 +457,13 @@ def combine_jury_votes(
         "jury": {
             "route": route,
             "final_flag": final_flag,
+            "binary_verdict": binary_verdict,
             "gemma4_invoked": g4_invoked,
             "tiebreaker_invoked": g4_invoked,
             "tiebreaker_label": tiebreaker_label,
             "votes": {"v10": b10, "internvl": biv, "gemma4": bg4, "tiebreaker": bg4},
             "agreeing_voters": agreeing,
+            **({"dissent_note": dissent_note} if dissent_note else {}),
             "voter_methods": {
                 "v10": (a10 or {}).get("method", v10.METHOD),
                 "internvl": (aiv or {}).get("method", atom.METHOD),
@@ -518,6 +566,19 @@ class Models:
                 return g4.Models(load_dino=True, dino_device="cpu")
         raise ValueError(f"Unknown jury voter: {name}")
 
+    def sync_tiebreaker_label(self, model_obj: Any) -> None:
+        if self.tiebreaker != "api" or model_obj is None:
+            return
+        active_model = getattr(model_obj, "model_name", None)
+        fallback_from = getattr(model_obj, "fallback_from", None)
+        if active_model:
+            self.active_api_model = str(active_model)
+            self.tiebreaker_label = (
+                f"API ({active_model} · tự chuyển từ {fallback_from})"
+                if fallback_from
+                else f"API ({active_model})"
+            )
+
     def acquire(self, name: str) -> Any:
         if self._active_name == name and self._active_model is not None:
             return self._active_model
@@ -568,8 +629,9 @@ def verify(
         try:
             mg4 = models.acquire("gemma4")
             g4_res = models.gemma4_verify(question, answer, rgb, mg4)
+            models.sync_tiebreaker_label(mg4)
         except Exception as err:
-            errors["gemma4"] = f"{type(err).__name__}: {str(err)[:160]}"
+            errors["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
             g4_res = (None, [])
 
     return combine_jury_votes(
@@ -647,8 +709,9 @@ def verify_batch(
                     on_progress("gemma4", idx, len(disagreements), iid)
                 try:
                     g4_map[iid] = mgr.gemma4_verify(q, a, img, mg4)
+                    mgr.sync_tiebreaker_label(mg4)
                 except Exception as err:
-                    err_map[iid]["gemma4"] = f"{type(err).__name__}: {str(err)[:160]}"
+                    err_map[iid]["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
                     g4_map[iid] = (None, [])
         else:
             mgr.release()
@@ -668,4 +731,115 @@ def verify_batch(
             tiebreaker_label=mgr.tiebreaker_label,
             method_id=mgr.method_id,
         )
+    return results
+
+
+_DISSENT_PREFIX_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s*)?"
+    r"(?:(?:Hội đồng 2/3 không xác nhận mâu thuẫn \(chỉ 1/3 giám khảo cảnh báo\):|"
+    r"Kết luận Hội đồng \(Không ảo giác · 2/3 phiếu sạch; ghi chú 1/3 giám khảo từng cảnh báo\):)\s*)+",
+    re.I,
+)
+
+
+def can_reuse_stage1_row(prior_row: dict[str, Any] | None) -> bool:
+    """True when a prior Tri-Jury row already has clean Stage-1 votes that disagreed (only Slot 3 needs re-running)."""
+    if not isinstance(prior_row, dict):
+        return False
+    audit = prior_row.get("audit")
+    if not isinstance(audit, dict):
+        return False
+    jury = audit.get("jury")
+    if not isinstance(jury, dict):
+        return False
+    votes = jury.get("votes")
+    if not isinstance(votes, dict):
+        return False
+    if not isinstance(votes.get("v10"), bool) or not isinstance(votes.get("internvl"), bool):
+        return False
+    if votes["v10"] == votes["internvl"]:
+        return False
+    prior_errs = audit.get("errors") or []
+    if any(str(e).startswith(("v10:", "internvl:")) for e in prior_errs):
+        return False
+    return True
+
+
+def _reconstruct_stage1_from_prior(
+    prior_row: dict[str, Any],
+) -> tuple[tuple[dict[str, Any] | None, list[dict[str, Any]]], tuple[dict[str, Any] | None, list[dict[str, Any]]]]:
+    audit = prior_row["audit"]
+    votes = audit["jury"]["votes"]
+    b10 = bool(votes["v10"])
+    biv = bool(votes["internvl"])
+    base_audit = {
+        "direct": audit.get("direct") or "",
+        "main": audit.get("main") or "unclear",
+        "reason": audit.get("reason") or "",
+        "observation": audit.get("observation") or "",
+        "outcome": audit.get("outcome") or "supported",
+        "regions": audit.get("regions") or [],
+        "size": audit.get("size") or [0, 0],
+    }
+    raw_findings = prior_row.get("findings") or []
+    rebuilt_contrad: list[dict[str, Any]] = []
+    for item in raw_findings:
+        ev = _DISSENT_PREFIX_RE.sub("", str(item.get("evidence") or "")).strip()
+        rebuilt_contrad.append(
+            {
+                "detector_id": v10.METHOD if b10 else atom.METHOD,
+                "claim": str(item.get("claim") or "[other] visual detail"),
+                "verdict": "contradicted",
+                "evidence": ev or str(audit.get("reason") or "Phát hiện mâu thuẫn ở vòng 1."),
+            }
+        )
+    if not rebuilt_contrad:
+        rebuilt_contrad.append(
+            {
+                "detector_id": v10.METHOD if b10 else atom.METHOD,
+                "claim": f"[other] {base_audit['direct'] or 'visual detail'}",
+                "verdict": "contradicted",
+                "evidence": str(base_audit["reason"] or "Giám khảo vòng 1 phát hiện mâu thuẫn thị giác."),
+            }
+        )
+    v10_res = ({**base_audit, "method": v10.METHOD}, rebuilt_contrad if b10 else [])
+    iv_res = ({**base_audit, "method": atom.METHOD}, rebuilt_contrad if biv else [])
+    return v10_res, iv_res
+
+
+def verify_tiebreak_reuse_batch(
+    items: Iterable[tuple[str, str, str, Image.Image, dict[str, Any]]],
+    models: Models,
+    *,
+    on_progress: Callable[[str, int, int, str], None] | None = None,
+) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Re-run ONLY Slot 3 tie-breaker on prior Stage-1 disagreement rows (0 GPU reload of Stage-1 VLMs)."""
+    batch = [(str(iid), str(q or ""), str(a or ""), img.convert("RGB"), prior) for iid, q, a, img, prior in items]
+    if not batch:
+        return {}
+    mg4 = models.acquire("gemma4")
+    results: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+    for idx, (iid, q, a, img, prior_row) in enumerate(batch, 1):
+        if on_progress:
+            on_progress("gemma4", idx, len(batch), iid)
+        v10_res, iv_res = _reconstruct_stage1_from_prior(prior_row)
+        errs: dict[str, str] = {}
+        try:
+            g4_res = models.gemma4_verify(q, a, img, mg4)
+            models.sync_tiebreaker_label(mg4)
+        except Exception as err:
+            errs["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
+            g4_res = (None, [])
+        aud, fnd = combine_jury_votes(
+            img.size,
+            v10_res,
+            iv_res,
+            g4_res,
+            voter_errors=errs,
+            tiebreaker_name=models.tiebreaker_name,
+            tiebreaker_label=models.tiebreaker_label,
+            method_id=models.method_id,
+        )
+        aud["scope_notes"].append("Tái sử dụng kết quả vòng 1 đã lưu (chỉ chạy lại giám khảo phân xử Slot 3).")
+        results[iid] = (aud, fnd)
     return results

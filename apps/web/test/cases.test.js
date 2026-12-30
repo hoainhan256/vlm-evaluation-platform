@@ -102,3 +102,62 @@ test('lọc và đếm theo verdict', () => {
   assert.equal(summarizeCases(cases).unchecked, 1);
   assert.equal(pickDefaultCase(cases), 'a');
 });
+
+test('Tri-Jury v1 phân loại nhị phân dứt khoát và tách lỗi API khỏi chưa kết luận', () => {
+  const cleanTieBreak = toCase({
+    ...base,
+    sample_id: 'c1',
+    metadata: {
+      mmhal_audit: {
+        outcome: 'supported',
+        errors: [],
+        jury: { route: 'tie_break_clean', final_flag: false, tiebreaker_invoked: true },
+      },
+    },
+    findings: [
+      { detector_id: 'mmhal-tri-jury-api-v1', claim: 'c', verdict: 'uncertain', evidence: 'dissent' },
+    ],
+  });
+  const hall = toCase({
+    ...base,
+    sample_id: 'h1',
+    metadata: {
+      mmhal_audit: {
+        outcome: 'regional',
+        errors: [],
+        jury: { route: 'agree_flag', final_flag: true, tiebreaker_invoked: false },
+      },
+    },
+    findings: [
+      { detector_id: 'mmhal-tri-jury-api-v1', claim: 'c', verdict: 'contradicted', evidence: 'bad' },
+    ],
+  });
+  const api404 = toCase({
+    ...base,
+    sample_id: 'e1',
+    metadata: {
+      mmhal_audit: {
+        outcome: 'limited',
+        errors: ['gemma4: APIRequestError: API lỗi HTTP 404 (gemini-2.5-flash)'],
+        jury: { route: 'tie_break_clean', final_flag: false, tiebreaker_invoked: true },
+      },
+    },
+    findings: [
+      { detector_id: 'mmhal-tri-jury-api-v1', claim: 'c', verdict: 'uncertain', evidence: 'stale' },
+    ],
+  });
+
+  assert.equal(cleanTieBreak.verdict, 'supported');
+  assert.equal(hall.verdict, 'contradicted');
+  assert.equal(api404.verdict, null);
+  assert.match(api404.detection_error, /HTTP 404/);
+  assert.equal(caseState(api404), 'failed');
+  assert.deepEqual(summarizeCases([cleanTieBreak, hall, api404]), {
+    total: 3,
+    contradicted: 1,
+    uncertain: 0,
+    supported: 1,
+    unchecked: 0,
+    failed: 1,
+  });
+});

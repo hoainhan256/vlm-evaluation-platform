@@ -81,9 +81,9 @@ export const TOOLTIPS = {
     title: 'Gợi ý chọn Model ID',
     options: [
       {
-        name: 'gemini-2.5-flash',
-        tag: 'Cân bằng',
-        when: 'Mặc định cho hầu hết trường hợp: nhanh, phí thấp, đọc ảnh ổn và có sẵn bước suy luận cho các mẫu MMHal.',
+        name: 'gemini-flash-latest',
+        tag: 'Mặc định · Tự dự phòng',
+        when: 'Luôn trỏ sang bản Gemini Flash ổn định mới nhất. Nếu model bạn nhập (như gemini-2.5-flash) bị Google đóng băng hoặc trả HTTP 404, hệ thống sẽ tự dò và chuyển sang model Flash/Flash-Lite cùng phân khúc chi phí.',
       },
       {
         name: 'gemini-2.5-pro',
@@ -250,21 +250,17 @@ export const TOOLTIPS = {
     title: 'Cách lọc nhanh danh sách ca',
     options: [
       {
-        name: 'Nghi có ảo giác',
+        name: 'Có ảo giác / Mâu thuẫn',
         tag: 'Nên xem trước',
-        when: 'Mở nhóm này trước để đối chiếu câu bị gắn cờ với trích dẫn mâu thuẫn và hộp tọa độ GroundingDINO trên ảnh.',
+        when: 'Với Tri-Jury v1, đây là các mẫu hội đồng kết luận Có ảo giác (≥ 2/3 phiếu). Mở trước để xem trích dẫn mâu thuẫn và hộp tọa độ GroundingDINO trên ảnh.',
       },
       {
-        name: 'Thiếu dữ kiện / Chưa kết luận',
-        when: 'Gồm câu model từ chối trả lời hoặc ca chỉ có 1/3 giám khảo nghi ngờ. Nhãn này không có nghĩa là câu trả lời đúng, nên xem lại khi cần chắc chắn.',
+        name: 'Không ảo giác / Hỗ trợ',
+        when: 'Với Tri-Jury v1, đây là các mẫu hội đồng kết luận Không ảo giác (≥ 2/3 phiếu sạch, bao gồm cả câu trả lời đúng và câu từ chối thận trọng).',
       },
       {
-        name: 'Ảnh hỗ trợ',
-        when: 'Các câu đã qua kiểm chứng và chưa phát hiện chi tiết mâu thuẫn với ảnh.',
-      },
-      {
-        name: 'Chưa kiểm tra / Lỗi',
-        when: 'Tìm nhanh mẫu còn sót chưa detect hoặc gặp lỗi kỹ thuật để chạy bổ sung.',
+        name: 'Chưa kiểm tra / Lỗi kỹ thuật',
+        when: 'Tìm nhanh mẫu chưa detect hoặc mẫu bị lỗi API/model ở Slot 3 để chạy bổ sung mà không phải chạy lại vòng 1.',
       },
     ],
   },

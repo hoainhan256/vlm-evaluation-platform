@@ -55,6 +55,8 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
   const state = caseState(sample);
   const mmmu = Array.isArray(sample.metadata?.options);
   const { mmhal_audit: audit, ...metadata } = sample.metadata ?? {};
+  const jury = audit?.jury ?? null;
+  const effectiveDetectionError = detectionError || sample.detection_error || null;
   const score = sample.evaluation?.result;
 
   return (
@@ -116,26 +118,47 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
       <><h3><UiIcon name="scanEye" size={16} />Phát hiện theo mẫu</h3>
         {audit && (
           <div className="mmhal-audit">
-            {audit.partial && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
+            {jury && (
+              <div className={`jury-verdict-banner ${effectiveDetectionError ? 'is-error' : sample.verdict === 'contradicted' ? 'is-hallucinated' : 'is-clean'}`}>
+                <span className={`badge ${effectiveDetectionError ? 'failed' : sample.verdict === 'contradicted' ? 'contradicted' : 'supported'}`}>
+                  <UiIcon name={effectiveDetectionError ? 'xCircle' : sample.verdict === 'contradicted' ? 'triangleAlert' : 'check'} size={16} />
+                  {effectiveDetectionError
+                    ? 'Lỗi giám khảo phân xử (cần chạy lại)'
+                    : sample.verdict === 'contradicted'
+                      ? 'Kết luận Tri-Jury v1: Có ảo giác'
+                      : 'Kết luận Tri-Jury v1: Không ảo giác'}
+                </span>
+                <span className="jury-vote-summary">
+                  Phiếu: Qwen3-VL={jury.votes?.v10 ? 'Ảo giác' : 'Sạch'} · InternVL3.5={jury.votes?.internvl ? 'Ảo giác' : 'Sạch'}
+                  {jury.tiebreaker_invoked
+                    ? ` · ${jury.tiebreaker_label || 'Phân xử'}=${effectiveDetectionError ? 'Lỗi API' : jury.votes?.tiebreaker ? 'Ảo giác' : 'Sạch'}`
+                    : ' · Đồng thuận vòng 1'}
+                </span>
+              </div>
+            )}
+            {audit.partial && !effectiveDetectionError && <p className="notice">Chỉ kiểm tra được một phần câu trả lời.</p>}
             {audit.direct && <p><strong>Phần trả lời trực tiếp:</strong> <q>{audit.direct}</q></p>}
             <p><strong>Ý chính ({mainLabels[audit.main]}):</strong> {audit.reason}</p>
             <p><strong>Quan sát trước khi đọc câu trả lời:</strong> {audit.observation}</p>
+            {jury?.dissent_note && <p className="notice"><strong>Ghi chú thiểu số (1/3 giám khảo):</strong> {jury.dissent_note}</p>}
             {audit.scope_notes?.map((note) => <p className="notice" key={note}>{note}</p>)}
             {audit.focus && <p><strong>Chi tiết kiểm tra thêm:</strong> <q>{audit.focus}</q></p>}
             {audit.second_read && <p><strong>SmolVLM2 đọc ảnh:</strong> {audit.second_read}</p>}
             {audit.focus_read && <p><strong>SmolVLM2 kiểm tra chi tiết:</strong> {audit.focus_read}</p>}
             {audit.focus_check && <p><strong>Qwen3-VL kiểm tra chi tiết:</strong> {audit.focus_check}</p>}
-            <p><strong>Chi tiết thị giác:</strong> {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
-              sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
+            {!jury && (
+              <p><strong>Chi tiết thị giác:</strong> {auditLabels[audit.outcome] ?? (sample.verdict === 'contradicted' ? 'Nghi có ảo giác' :
+                sample.verdict === 'supported' ? 'Các chi tiết đã kiểm tra được ảnh hỗ trợ' : 'Chưa đủ bằng chứng')}</p>
+            )}
           </div>
         )}
         {sample.findings.length > 0 && <p className="finding-types">{([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · '))}</p>}
-        {detectionError
-          ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {detectionError}</p>
+        {effectiveDetectionError
+          ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {effectiveDetectionError}</p>
           : <CaseStateNotice state={state} sample={sample} />}
       </>
 
-      {!audit?.outcome && sample.verdict === 'uncertain' && (
+      {!audit?.outcome && !jury && sample.verdict === 'uncertain' && (
         <p className="notice">
           Detector chưa đủ căn cứ để kết luận. Trạng thái này không có nghĩa là ca đúng.
         </p>

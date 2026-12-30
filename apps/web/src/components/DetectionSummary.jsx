@@ -1,14 +1,26 @@
 import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
-import { summarizeCases } from '../lib/cases';
+import { isTriJuryCases, summarizeCases } from '../lib/cases';
 import { UiIcon } from './UiIcon.jsx';
 
+const JURY_ROUTE_LABELS = {
+  agree_flag: 'Đồng thuận 2/2 · Có ảo giác',
+  tie_break_flag: 'Phân xử 2/3 · Có ảo giác',
+  agree_clean: 'Đồng thuận 2/2 · Không ảo giác',
+  tie_break_clean: 'Phân xử 2/3 · Không ảo giác',
+};
+
 export function DetectionSummary({ cases, errors, onInspect }) {
-  const failedIds = new Set(errors.map((item) => item.sample_id));
+  const binary = isTriJuryCases(cases);
+  const failedIds = new Set([
+    ...errors.map((item) => item.sample_id),
+    ...cases.filter((sample) => Boolean(sample.detection_error)).map((sample) => sample.sample_id),
+  ]);
   const reviewed = cases.filter((sample) => !failedIds.has(sample.sample_id));
   const counts = summarizeCases(reviewed);
   const flagged = reviewed.filter((sample) => sample.verdict === 'contradicted');
 
   const audits = reviewed.filter((s) => s.metadata?.mmhal_audit);
+  const juryAudits = audits.filter((s) => s.metadata?.mmhal_audit?.jury);
   const grounded = new Map();
   const byTask = new Map();
   for (const sample of reviewed) {
@@ -47,24 +59,46 @@ export function DetectionSummary({ cases, errors, onInspect }) {
     </ul>;
   }
 
+  const kpis = binary
+    ? [
+      ['Có ảo giác', counts.contradicted, 'triangleAlert'],
+      ['Không ảo giác', counts.supported, 'check'],
+      ...(counts.uncertain > 0 ? [['Chưa kết luận', counts.uncertain, 'clock']] : []),
+      ['Chưa kiểm tra', counts.unchecked, 'layers'],
+      ['Lỗi kỹ thuật', counts.failed + failedIds.size, 'xCircle'],
+    ]
+    : [
+      ['Nghi có ảo giác', counts.contradicted, 'triangleAlert'],
+      ['Có bằng chứng hỗ trợ', counts.supported, 'check'],
+      [audits.length ? 'Thiếu dữ kiện hoặc từ chối' : 'Chưa kết luận', counts.uncertain, 'clock'],
+      ['Chưa kiểm tra', counts.unchecked, 'layers'],
+      ['Lỗi kỹ thuật', counts.failed + failedIds.size, 'xCircle'],
+    ];
+
   return (
     <section className="detection-summary" aria-labelledby="detection-summary-heading">
       <h2 id="detection-summary-heading"><UiIcon name="scanEye" size={24} />Tổng hợp phát hiện</h2>
       <div className="metrics">
-        {[
-          ['Nghi có ảo giác', counts.contradicted],
-          ['Có bằng chứng hỗ trợ', counts.supported],
-          [audits.length ? 'Thiếu dữ kiện hoặc từ chối' : 'Chưa kết luận', counts.uncertain],
-          ['Chưa kiểm tra', counts.unchecked],
-          ['Lỗi kỹ thuật', counts.failed + failedIds.size],
-        ].map(([label, value], index) => (
+        {kpis.map(([label, value, icon]) => (
           <div key={label}>
-            <UiIcon className="kpi-icon" name={['triangleAlert', 'check', 'clock', 'layers', 'xCircle'][index]} size={24} />
+            <UiIcon className="kpi-icon" name={icon} size={24} />
             <span>{label}</span><strong>{value}</strong>
           </div>
         ))}
       </div>
-      {audits.length > 0 && <>
+      {binary && juryAudits.length > 0 && <>
+        <h3>Phân loại nhị phân Tri-Jury v1 theo nhánh bỏ phiếu</h3>
+        <p>
+          Phân loại dứt khoát trên {juryAudits.length} mẫu đã hoàn tất: <strong>{counts.contradicted} Có ảo giác</strong> ·{' '}
+          <strong>{counts.supported} Không ảo giác</strong>
+          {failedIds.size > 0 ? ` · ${failedIds.size} mẫu lỗi kỹ thuật cần chạy lại` : ''}.
+        </p>
+        {Object.entries(JURY_ROUTE_LABELS).map(([route, title]) => {
+          const rows = juryAudits.filter((s) => s.metadata.mmhal_audit.jury.route === route);
+          return rows.length > 0 && <details key={route}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
+        })}
+      </>}
+      {!binary && audits.length > 0 && <>
         {Object.entries(auditLabels).map(([key, title]) => {
           const rows = audits.filter((s) => s.metadata.mmhal_audit.outcome === key);
           return rows.length > 0 && <details key={key}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
@@ -82,7 +116,7 @@ export function DetectionSummary({ cases, errors, onInspect }) {
           </details>;
         })}
       </>}
-      {grounded.size > 0 && <h3>Cảnh báo MMHal theo loại khẳng định mâu thuẫn</h3>}
+      {grounded.size > 0 && <h3>{binary ? 'Phân loại ảo giác theo nhóm lỗi' : 'Cảnh báo MMHal theo loại khẳng định mâu thuẫn'}</h3>}
       {[...grounded].map(([type, rows]) => (
         <details key={type}><summary>{type} · {rows.length} mẫu</summary>{list(rows)}</details>
       ))}
@@ -97,8 +131,8 @@ export function DetectionSummary({ cases, errors, onInspect }) {
           </details>;
         })}
       </>}
-      <h3>Mẫu cần xác minh ảo giác ({flagged.length})</h3>
-      {flagged.length ? list(flagged) : <p>Chưa có mẫu nào được đánh dấu mâu thuẫn.</p>}
+      <h3>{binary ? `Danh sách mẫu Có ảo giác (${flagged.length})` : `Mẫu cần xác minh ảo giác (${flagged.length})`}</h3>
+      {flagged.length ? list(flagged) : <p>{binary ? 'Chưa có mẫu nào bị gắn cờ Có ảo giác.' : 'Chưa có mẫu nào được đánh dấu mâu thuẫn.'}</p>}
       {groups.size > 0 && <h3>Lỗi khác trong nhóm chưa kết luận</h3>}
       {[...groups].map(([title, samples]) => (
         <details key={title}>
