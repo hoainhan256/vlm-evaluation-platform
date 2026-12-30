@@ -25,7 +25,7 @@ from .schemas import (
     validate_contract_e_record,
     write_jsonl,
 )
-from .splits import canonical_group_id
+from .splits import SplitAssignment, canonical_group_id, load_splits_json
 
 REVIEW_COLUMNS = (
     "annotation_id",
@@ -89,6 +89,26 @@ COMPARISON_COLUMNS = (
 MITIGATION_SUMMARY_SCHEMA_VERSION = "1.0"
 MITIGATION_SUMMARY_JSON_NAME = "manual_mitigation_summary.json"
 MITIGATION_SUMMARY_MD_NAME = "manual_mitigation_summary.md"
+U5_SUMMARY_SCHEMA_VERSION = "1.0"
+U5_SUMMARY_JSON_NAME = "u5_risk_zone_summary.json"
+U5_SUMMARY_MD_NAME = "u5_risk_zone_summary.md"
+U5_ZONE_ORDER = (
+    "GREEN_VERIFIED",
+    "GREEN_AUTO_ACCEPT",
+    "YELLOW_MITIGATE",
+    "RED_NEEDS_REVIEW",
+    "GUARD_UNTOUCHED",
+)
+_U5_CHART_FORBIDDEN_ACTION_SOURCES = frozenset(
+    {
+        "ocr_u4_structural",
+        "ocr_u4_positive_evidence",
+        "ocr_override",
+        "warning_only",
+        "pa2_ocr_grounded",
+        "pa2_ocr_grounded_prompt",
+    }
+)
 MITIGATION_REVIEW_REQUIRED_COLUMNS = (
     "sample_id",
     "model_id",
@@ -115,7 +135,13 @@ VALID_MITIGATION_VERDICTS = (
     "new_regression",
     "unclear",
 )
-VALID_MITIGATION_ACTIONS = ("baseline", "vcd", "ocr_override", "warning_only")
+VALID_MITIGATION_ACTIONS = (
+    "baseline",
+    "vcd",
+    "ocr_override",
+    "warning_only",
+    "pa2_ocr_grounded",
+)
 VALID_MITIGATION_CATEGORIES = ("VD", "VS")
 VALID_MITIGATION_SUBCATEGORIES = (
     "chart",
@@ -1359,7 +1385,8 @@ def summarize_mitigation_checks(
     chart_rows = [row for row in combined_rows if row["subcategory"] == "chart"]
     chart_overrides = [row for row in chart_rows if row["stage1_action"] == "ocr_override"]
     chart_warnings = [row for row in chart_rows if row["stage1_action"] == "warning_only"]
-    chart_ocr_actions = [*chart_overrides, *chart_warnings]
+    chart_pa2 = [row for row in chart_rows if row["stage1_action"] == "pa2_ocr_grounded"]
+    chart_ocr_actions = [*chart_overrides, *chart_warnings, *chart_pa2]
     safety = {
         "v0_rows": len(v0_rows),
         "v0_violations": len(v0_violations),
@@ -1370,6 +1397,7 @@ def summarize_mitigation_checks(
         "chart_rows": len(chart_rows),
         "chart_ocr_override_violations": len(chart_overrides),
         "chart_ocr_warning_only_violations": len(chart_warnings),
+        "chart_pa2_ocr_grounded_violations": len(chart_pa2),
         "chart_ocr_action_violations": len(chart_ocr_actions),
         "chart_ocr_action_samples": [
             {
@@ -1410,6 +1438,372 @@ def summarize_mitigation_checks(
         },
     }
     markdown = _render_mitigation_summary_markdown(report)
+    return {
+        "report": report,
+        "json": atomic_write_json(json_path, report),
+        "markdown": atomic_write_text(markdown_path, markdown),
+    }
+
+
+def _u5_normalize_binary(value: Any) -> str | None:
+    """Normalize a yes/no answer from a routed record or evaluation map."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in {"yes", "1", "true"}:
+        return "yes"
+    if text in {"no", "0", "false"}:
+        return "no"
+    return None
+
+
+def _u5_ground_truth(eval_map: Mapping[str, Any], sample_id: str) -> str:
+    if sample_id not in eval_map:
+        raise ValueError(f"Missing ground truth for routed sample {sample_id}")
+    value: Any = eval_map[sample_id]
+    if hasattr(value, "reference"):
+        value = getattr(value, "reference")
+    elif isinstance(value, Mapping):
+        matched: Any = None
+        for key in ("gt_answer", "reference", "reference_answer", "ground_truth", "label"):
+            candidate = value.get(key)
+            if candidate is not None and not isinstance(candidate, bool) and str(candidate).strip():
+                matched = candidate
+                break
+        value = matched
+    normalized = _u5_normalize_binary(value)
+    if normalized is None:
+        raise ValueError(
+            f"Invalid HallusionBench ground truth {value!r} for routed sample {sample_id}"
+        )
+    return normalized
+
+
+def _u5_visual_input(record: Mapping[str, Any], sample_id: str) -> int:
+    raw = record.get("visual_input")
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid visual_input {raw!r} for routed sample {sample_id}")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid visual_input {raw!r} for routed sample {sample_id}"
+        ) from exc
+    if value not in {0, 1, 2}:
+        raise ValueError(f"Unsupported visual_input {value} for routed sample {sample_id}")
+    return value
+
+
+def summarize_u5_risk_zones(
+    routed_records: Sequence[Mapping[str, Any]],
+    *,
+    eval_map: Mapping[str, Any] | None = None,
+    splits: SplitAssignment | None = None,
+) -> dict[str, Any]:
+    """Summarize Stage 2 U5 risk zones, guard safety, and optional per-zone accuracy."""
+    items: list[dict[str, Any]] = []
+    for index, record in enumerate(routed_records):
+        if not isinstance(record, Mapping):
+            raise ValueError(f"Routed record at index {index} must be an object")
+        raw_sample_id = record.get("sample_id")
+        if raw_sample_id is None or isinstance(raw_sample_id, bool) or not str(raw_sample_id).strip():
+            raise ValueError(f"Routed record at index {index} is missing sample_id")
+        sample_id = str(raw_sample_id).strip()
+        routing = record.get("stage2_routing")
+        if not isinstance(routing, Mapping):
+            raise ValueError(f"Routed record {sample_id} is missing stage2_routing")
+        zone = str(routing.get("risk_zone") or "").strip()
+        if zone not in U5_ZONE_ORDER:
+            raise ValueError(f"Routed record {sample_id} has invalid risk_zone {zone!r}")
+        visual_input = _u5_visual_input(record, sample_id)
+        items.append(
+            {
+                "record": record,
+                "sample_id": sample_id,
+                "zone": zone,
+                "visual_input": visual_input,
+                "subcategory": str(record.get("subcategory") or "").strip().lower(),
+                "data_quality_flag": str(record.get("data_quality_flag") or "").strip(),
+                "routing": routing,
+            }
+        )
+
+    zone_counter = Counter(item["zone"] for item in items)
+    zone_counts = {zone: int(zone_counter.get(zone, 0)) for zone in U5_ZONE_ORDER}
+
+    v0_violations: list[str] = []
+    chart_violations: list[str] = []
+    for item in items:
+        routing = item["routing"]
+        action_source = str(routing.get("action_source") or "").strip()
+        vcd_invoked = bool(routing.get("vcd_invoked"))
+        pa2_invoked = bool(routing.get("pa2_invoked"))
+        if item["visual_input"] == 0 and (
+            item["zone"] != "GUARD_UNTOUCHED"
+            or vcd_invoked
+            or pa2_invoked
+            or (action_source and action_source != "guard_passthrough")
+        ):
+            v0_violations.append(item["sample_id"])
+        if item["subcategory"] == "chart":
+            tier = str(routing.get("ocr_evidence_tier") or "").strip()
+            if (
+                pa2_invoked
+                or action_source in _U5_CHART_FORBIDDEN_ACTION_SOURCES
+                or tier in {"structural_positive", "entity_positive"}
+            ):
+                chart_violations.append(item["sample_id"])
+
+    safety = {
+        "v0_rows": sum(1 for item in items if item["visual_input"] == 0),
+        "v0_non_guard_violations": len(v0_violations),
+        "v0_violation_samples": v0_violations,
+        "chart_rows": sum(1 for item in items if item["subcategory"] == "chart"),
+        "chart_ocr_or_pa2_violations": len(chart_violations),
+        "chart_violation_samples": chart_violations,
+    }
+    safety["passed"] = not v0_violations and not chart_violations
+
+    mode = "detection_only" if eval_map is None else "evaluation"
+    accuracy: dict[str, Any] | None = None
+    is_monotonic: bool | None = None
+    excluded_counts: dict[str, int] | None = None
+
+    if eval_map is not None:
+        scopes = ["overall"]
+        if splits is not None:
+            scopes.extend(["dev", "test"])
+        counters: dict[str, dict[str, dict[str, int]]] = {
+            scope: {
+                zone: {"count": 0, "scored": 0, "correct": 0}
+                for zone in U5_ZONE_ORDER
+            }
+            for scope in scopes
+        }
+        excluded: Counter[str] = Counter()
+
+        for item in items:
+            record = item["record"]
+            record_scopes = ["overall"]
+            if splits is not None:
+                split_name = splits.split_for_sample(item["sample_id"])
+                if split_name is None:
+                    for group_key in ("group_id", "pair_key", "figure_key"):
+                        group_value = record.get(group_key)
+                        if (
+                            group_value is not None
+                            and not isinstance(group_value, bool)
+                            and str(group_value).strip()
+                        ):
+                            split_name = splits.split_for_group(str(group_value).strip())
+                            if split_name is not None:
+                                break
+                if split_name in {"dev", "test"}:
+                    record_scopes.append(split_name)
+
+            if item["visual_input"] in {1, 2}:
+                for scope in record_scopes:
+                    counters[scope][item["zone"]]["count"] += 1
+
+            eligible = True
+            if item["visual_input"] == 0:
+                excluded["v0"] += 1
+                eligible = False
+            if item["data_quality_flag"] == "source_label_conflict":
+                excluded["source_label_conflict"] += 1
+                eligible = False
+            status = str(record.get("status") or "").strip()
+            if status != "completed":
+                excluded["technical_or_format_error"] += 1
+                eligible = False
+            decision = _u5_normalize_binary(item["routing"].get("verified_decision"))
+            if decision not in {"yes", "no"}:
+                excluded["unparsed_decision"] += 1
+                eligible = False
+            if not eligible:
+                continue
+            ground_truth = _u5_ground_truth(eval_map, item["sample_id"])
+            correct = decision == ground_truth
+            for scope in record_scopes:
+                cell = counters[scope][item["zone"]]
+                cell["scored"] += 1
+                if correct:
+                    cell["correct"] += 1
+
+        accuracy = {}
+        for scope in scopes:
+            scope_accuracy: dict[str, dict[str, Any]] = {}
+            for zone in U5_ZONE_ORDER:
+                cell = counters[scope][zone]
+                scope_accuracy[zone] = {
+                    "count": cell["count"],
+                    "scored": cell["scored"],
+                    "correct": cell["correct"],
+                    "accuracy": (
+                        cell["correct"] / cell["scored"] if cell["scored"] else None
+                    ),
+                }
+            accuracy[scope] = scope_accuracy
+
+        overall = accuracy["overall"]
+        green_values = [
+            overall[zone]["accuracy"]
+            for zone in ("GREEN_VERIFIED", "GREEN_AUTO_ACCEPT")
+            if overall[zone]["accuracy"] is not None
+        ]
+        yellow = overall["YELLOW_MITIGATE"]["accuracy"]
+        red = overall["RED_NEEDS_REVIEW"]["accuracy"]
+        if green_values and yellow is not None and red is not None:
+            is_monotonic = min(green_values) >= yellow >= red
+        excluded_counts = dict(sorted(excluded.items()))
+
+    return {
+        "schema_version": U5_SUMMARY_SCHEMA_VERSION,
+        "mode": mode,
+        "total_records": len(items),
+        "zone_order": list(U5_ZONE_ORDER),
+        "zone_counts": zone_counts,
+        "safety": safety,
+        "accuracy": accuracy,
+        "excluded_record_counts": excluded_counts,
+        "is_monotonic_green_ge_yellow_ge_red": is_monotonic,
+    }
+
+
+def _format_u5_accuracy(value: float | None, correct: int, scored: int) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value * 100:.1f}% ({correct}/{scored})"
+
+
+def _render_u5_risk_zone_summary_markdown(report: Mapping[str, Any]) -> str:
+    mode_label = (
+        "detection_only (0% ground truth)"
+        if report["mode"] == "detection_only"
+        else "evaluation (ground truth provided)"
+    )
+    lines = [
+        "# U5 Risk Zone Summary",
+        "",
+        f"- Mode: **{mode_label}**",
+        f"- Total routed records: **{report['total_records']}**",
+        "",
+        "## Zone distribution",
+        "",
+        "| Risk zone | Records |",
+        "|---|---:|",
+    ]
+    for zone in U5_ZONE_ORDER:
+        lines.append(f"| `{zone}` | {report['zone_counts'][zone]} |")
+
+    safety = report["safety"]
+    lines.extend(
+        [
+            "",
+            "## Safety checks",
+            "",
+            "| Check | Rows | Violations |",
+            "|---|---:|---:|",
+            "| `v=0` must stay `GUARD_UNTOUCHED` | "
+            f"{safety['v0_rows']} | {safety['v0_non_guard_violations']} |",
+            "| `chart` must not use OCR/PA-2 | "
+            f"{safety['chart_rows']} | {safety['chart_ocr_or_pa2_violations']} |",
+            "",
+            "- Safety checks passed: **{}**".format(
+                "yes" if safety["passed"] else "no"
+            ),
+        ]
+    )
+
+    accuracy = report.get("accuracy")
+    if accuracy is None:
+        lines.extend(
+            [
+                "",
+                "Accuracy is not computed in detection-only mode (0% ground truth).",
+            ]
+        )
+    else:
+        scopes = ["overall"] + [name for name in ("dev", "test") if name in accuracy]
+        lines.extend(
+            [
+                "",
+                "## Per-zone visual accuracy (excluding `source_label_conflict`)",
+                "",
+                "| Risk zone | " + " | ".join(scopes) + " |",
+                "|---|" + "---|" * len(scopes),
+            ]
+        )
+        for zone in U5_ZONE_ORDER:
+            cells = []
+            for scope in scopes:
+                cell = accuracy[scope][zone]
+                cells.append(
+                    _format_u5_accuracy(
+                        cell["accuracy"], cell["correct"], cell["scored"]
+                    )
+                )
+            lines.append(f"| `{zone}` | " + " | ".join(cells) + " |")
+        monotonic = report.get("is_monotonic_green_ge_yellow_ge_red")
+        lines.extend(
+            [
+                "",
+                "- Monotonicity (`GREEN >= YELLOW >= RED`): **{}**".format(
+                    "not enough data"
+                    if monotonic is None
+                    else ("yes" if monotonic else "no")
+                ),
+            ]
+        )
+        excluded = report.get("excluded_record_counts") or {}
+        if excluded:
+            lines.append(
+                "- Excluded from accuracy: "
+                + ", ".join(f"`{key}`={value}" for key, value in excluded.items())
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def export_u5_risk_zone_summary(
+    routed_path: Path,
+    output_dir: Path,
+    *,
+    dataset_path: Path | None = None,
+    splits_path: Path | None = None,
+) -> dict[str, Any]:
+    """Read routed Stage 2 JSONL and write U5 risk-zone JSON/Markdown summaries."""
+    if splits_path is not None and dataset_path is None:
+        raise ValueError("--splits requires --dataset")
+    output_dir = Path(output_dir)
+    json_path = output_dir / U5_SUMMARY_JSON_NAME
+    markdown_path = output_dir / U5_SUMMARY_MD_NAME
+    repo_root = Path(__file__).resolve().parents[2]
+    artifacts_root = repo_root / "artifacts"
+    resolved_output_dir = output_dir.resolve()
+    if resolved_output_dir.is_relative_to(repo_root) and not resolved_output_dir.is_relative_to(
+        artifacts_root
+    ):
+        raise ValueError("U5 summary output must be outside Git or under artifacts/")
+
+    input_paths = [Path(routed_path)]
+    eval_map: Mapping[str, Any] | None = None
+    splits: SplitAssignment | None = None
+    if dataset_path is not None:
+        from worker.datasets.hallusionbench import HallusionBenchDatasetAdapter
+
+        input_paths.append(Path(dataset_path))
+        eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(Path(dataset_path))
+    if splits_path is not None:
+        input_paths.append(Path(splits_path))
+        splits = load_splits_json(Path(splits_path))
+    guard_distinct_paths(input_paths, [json_path, markdown_path])
+
+    records = read_jsonl(Path(routed_path))
+    report = summarize_u5_risk_zones(records, eval_map=eval_map, splits=splits)
+    markdown = _render_u5_risk_zone_summary_markdown(report)
     return {
         "report": report,
         "json": atomic_write_json(json_path, report),
@@ -1509,6 +1903,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     mitigation_parser.add_argument("--output-dir", type=Path, required=True)
 
+    u5_parser = subparsers.add_parser("summarize-u5-risk-zones")
+    u5_parser.add_argument("--routed", type=Path, required=True)
+    u5_parser.add_argument("--output-dir", type=Path, required=True)
+    u5_parser.add_argument("--dataset", type=Path, default=None)
+    u5_parser.add_argument("--splits", type=Path, default=None)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "export":
@@ -1558,6 +1958,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         elif args.command == "summarize-mitigation-check":
             reviews = [_parse_mitigation_review_spec(spec) for spec in args.review]
             summarize_mitigation_checks(reviews, args.output_dir)
+        elif args.command == "summarize-u5-risk-zones":
+            export_u5_risk_zone_summary(
+                args.routed,
+                args.output_dir,
+                dataset_path=args.dataset,
+                splits_path=args.splits,
+            )
         else:
             model_dirs = [_parse_model_dir_spec(spec) for spec in args.model_dir]
             export_model_comparison(model_dirs, args.output_json, args.output_md)

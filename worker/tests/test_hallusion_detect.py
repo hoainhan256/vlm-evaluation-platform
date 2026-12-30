@@ -4957,5 +4957,304 @@ class TestClassifyOcrEvidenceTier(_ModuleContractMixin, unittest.TestCase):
         )
 
 
+class TestStage2ReviewPackU5(_ModuleContractMixin, unittest.TestCase):
+    MITIGATION_COLUMNS = (
+        "sample_id",
+        "model_id",
+        "bucket",
+        "category",
+        "subcategory",
+        "visual_input",
+        "image_ref",
+        "question",
+        "baseline_pred",
+        "vcd_pred",
+        "stage1_pred",
+        "stage1_action",
+        "p_hallucination",
+        "data_quality_flag",
+        "human_verdict_after",
+        "evidence_note",
+        "fallback_suggestion",
+    )
+
+    def _mitigation_csv(self, path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
+        with path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(
+                handle, fieldnames=list(self.MITIGATION_COLUMNS), lineterminator="\n"
+            )
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        return path
+
+    @staticmethod
+    def _mitigation_row(sample_id: str, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "sample_id": sample_id,
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "bucket": "fixed",
+            "category": "VS",
+            "subcategory": "ocr",
+            "visual_input": "1",
+            "image_ref": f"datasets/hallusionbench/images/{sample_id}.png",
+            "question": f"Question for {sample_id}?",
+            "baseline_pred": "Yes",
+            "vcd_pred": "No",
+            "stage1_pred": "No",
+            "stage1_action": "pa2_ocr_grounded",
+            "p_hallucination": "0.7000",
+            "data_quality_flag": "",
+            "human_verdict_after": "real_fix",
+            "evidence_note": "The image shows the relevant evidence.",
+            "fallback_suggestion": "",
+        }
+        row.update(overrides)
+        return row
+
+    @staticmethod
+    def _routed(
+        sample_id: str,
+        zone: str,
+        *,
+        visual_input: int = 1,
+        subcategory: str = "ocr",
+        action_source: str | None = None,
+        vcd_invoked: bool = False,
+        pa2_invoked: bool = False,
+        verified_decision: str = "yes",
+        baseline_pred: str = "yes",
+        data_quality_flag: str | None = None,
+        status: str = "completed",
+    ) -> dict[str, Any]:
+        if action_source is None:
+            action_source = "guard_passthrough" if visual_input == 0 else "c1_dev_calibrated"
+        return {
+            "sample_id": sample_id,
+            "visual_input": visual_input,
+            "subcategory": subcategory,
+            "status": status,
+            "data_quality_flag": data_quality_flag,
+            "stage2_routing": {
+                "preset": "P13_PA2_ocr_table",
+                "action_source": action_source,
+                "verified_decision": verified_decision,
+                "baseline_pred": baseline_pred,
+                "risk_zone": zone,
+                "vcd_invoked": vcd_invoked,
+                "pa2_invoked": pa2_invoked,
+            },
+        }
+
+    def test_mitigation_summary_accepts_pa2_and_flags_v0_chart_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row("ok-pa2"),
+                    self._mitigation_row(
+                        "v0-pa2",
+                        visual_input="0",
+                        subcategory="",
+                        stage1_action="pa2_ocr_grounded",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply PA-2 to v=0.",
+                    ),
+                    self._mitigation_row(
+                        "chart-pa2",
+                        subcategory="chart",
+                        stage1_action="pa2_ocr_grounded",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply PA-2 to chart.",
+                    ),
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["overall"]["action_counts"]["pa2_ocr_grounded"], 3)
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertEqual(report["safety"]["chart_rows"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+
+    def test_u5_summary_without_eval_map_is_detection_only(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed("v-verified", "GREEN_VERIFIED", action_source="ocr_u4_structural"),
+            self._routed("v-auto", "GREEN_AUTO_ACCEPT"),
+            self._routed("v-yellow", "YELLOW_MITIGATE"),
+            self._routed("v-red", "RED_NEEDS_REVIEW"),
+            self._routed("v-zero", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        report = module.summarize_u5_risk_zones(records)
+
+        self.assertEqual(report["mode"], "detection_only")
+        self.assertEqual(report["total_records"], 5)
+        self.assertEqual(
+            report["zone_counts"],
+            {
+                "GREEN_VERIFIED": 1,
+                "GREEN_AUTO_ACCEPT": 1,
+                "YELLOW_MITIGATE": 1,
+                "RED_NEEDS_REVIEW": 1,
+                "GUARD_UNTOUCHED": 1,
+            },
+        )
+        self.assertEqual(report["safety"]["v0_non_guard_violations"], 0)
+        self.assertEqual(report["safety"]["chart_ocr_or_pa2_violations"], 0)
+        self.assertTrue(report["safety"]["passed"])
+        self.assertIsNone(report["accuracy"])
+        self.assertIsNone(report["is_monotonic_green_ge_yellow_ge_red"])
+
+    def test_u5_summary_detects_guard_and_chart_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed(
+                "bad-v0",
+                "GREEN_AUTO_ACCEPT",
+                visual_input=0,
+                action_source="c1_dev_calibrated",
+                vcd_invoked=True,
+            ),
+            self._routed(
+                "bad-chart",
+                "GREEN_VERIFIED",
+                subcategory="chart",
+                action_source="pa2_ocr_grounded_prompt",
+                pa2_invoked=True,
+            ),
+        ]
+        report = module.summarize_u5_risk_zones(records)
+
+        self.assertEqual(report["safety"]["v0_non_guard_violations"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_or_pa2_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+        self.assertEqual(report["safety"]["v0_violation_samples"], ["bad-v0"])
+        self.assertEqual(report["safety"]["chart_violation_samples"], ["bad-chart"])
+
+    def test_u5_summary_with_eval_map_computes_zone_accuracy_and_monotonicity(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed("verified-1", "GREEN_VERIFIED", verified_decision="yes"),
+            self._routed("auto-1", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-2", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-3", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-4", "GREEN_AUTO_ACCEPT", verified_decision="no"),
+            self._routed(
+                "auto-conflict",
+                "GREEN_AUTO_ACCEPT",
+                verified_decision="no",
+                data_quality_flag="source_label_conflict",
+            ),
+            self._routed("yellow-1", "YELLOW_MITIGATE", verified_decision="yes"),
+            self._routed("yellow-2", "YELLOW_MITIGATE", verified_decision="no"),
+            self._routed("red-1", "RED_NEEDS_REVIEW", verified_decision="yes"),
+            self._routed("red-2", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("red-3", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("red-4", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("zero-1", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        gt = {
+            "verified-1": "yes",
+            "auto-1": "yes",
+            "auto-2": "yes",
+            "auto-3": "yes",
+            "auto-4": "yes",
+            "auto-conflict": "yes",
+            "yellow-1": "yes",
+            "yellow-2": "yes",
+            "red-1": "yes",
+            "red-2": "yes",
+            "red-3": "yes",
+            "red-4": "yes",
+            "zero-1": "yes",
+        }
+        splits = SplitAssignment(
+            schema_version="1.0",
+            seed=0,
+            dev_ratio=0.3,
+            group_to_split={},
+            sample_to_split={
+                record["sample_id"]: ("dev" if index < 4 else "test")
+                for index, record in enumerate(records)
+            },
+            dev_group_ids=(),
+            test_group_ids=(),
+            strata_summary={},
+        )
+        report = module.summarize_u5_risk_zones(records, eval_map=gt, splits=splits)
+
+        self.assertEqual(report["mode"], "evaluation")
+        overall = report["accuracy"]["overall"]
+        self.assertEqual(overall["GREEN_VERIFIED"]["accuracy"], 1.0)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["count"], 5)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["scored"], 4)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["correct"], 3)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["accuracy"], 0.75)
+        self.assertEqual(overall["YELLOW_MITIGATE"]["accuracy"], 0.5)
+        self.assertEqual(overall["RED_NEEDS_REVIEW"]["accuracy"], 0.25)
+        self.assertEqual(overall["GUARD_UNTOUCHED"]["scored"], 0)
+        self.assertFalse(overall["GUARD_UNTOUCHED"]["count"])
+        self.assertIn("dev", report["accuracy"])
+        self.assertIn("test", report["accuracy"])
+        self.assertTrue(report["is_monotonic_green_ge_yellow_ge_red"])
+
+        non_monotonic = [
+            self._routed("v-1", "GREEN_VERIFIED", verified_decision="yes"),
+            self._routed("a-1", "GREEN_AUTO_ACCEPT", verified_decision="no"),
+            self._routed("y-1", "YELLOW_MITIGATE", verified_decision="yes"),
+            self._routed("r-1", "RED_NEEDS_REVIEW", verified_decision="no"),
+        ]
+        gt_non_monotonic = {
+            "v-1": "yes",
+            "a-1": "yes",
+            "y-1": "yes",
+            "r-1": "yes",
+        }
+        bad = module.summarize_u5_risk_zones(non_monotonic, eval_map=gt_non_monotonic)
+        self.assertFalse(bad["is_monotonic_green_ge_yellow_ge_red"])
+
+    def test_u5_cli_writes_json_and_markdown_summary(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "summarize_u5_risk_zones",
+            "main",
+        )
+        records = [
+            self._routed("v-auto", "GREEN_AUTO_ACCEPT"),
+            self._routed("v-zero", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            routed = root / "routed.jsonl"
+            with routed.open("w", encoding="utf-8", newline="\n") as handle:
+                for record in records:
+                    handle.write(json.dumps(record) + "\n")
+            output_dir = root / "out"
+            module.main(
+                [
+                    "summarize-u5-risk-zones",
+                    "--routed",
+                    str(routed),
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+            json_path = output_dir / "u5_risk_zone_summary.json"
+            md_path = output_dir / "u5_risk_zone_summary.md"
+            self.assertTrue(json_path.is_file())
+            self.assertTrue(md_path.is_file())
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            markdown = md_path.read_text(encoding="utf-8")
+
+            self.assertEqual(payload["total_records"], 2)
+            self.assertEqual(payload["zone_counts"]["GREEN_AUTO_ACCEPT"], 1)
+            self.assertEqual(payload["zone_counts"]["GUARD_UNTOUCHED"], 1)
+            self.assertIn("U5 Risk Zone Summary", markdown)
+            self.assertIn("GREEN_AUTO_ACCEPT", markdown)
+
+
 if __name__ == "__main__":
     unittest.main()
