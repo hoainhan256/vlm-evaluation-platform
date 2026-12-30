@@ -8,7 +8,7 @@ import {
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
-import { notifyActivityChanged } from '../lib/activity.js';
+import { notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 import { usePolling } from './usePolling.js';
 
 const RUBRIC = [
@@ -49,6 +49,7 @@ export function MMHalJudging({ backend, run, onSaved }) {
   const [submittingAuto, setSubmittingAuto] = useState(false);
   const [pendingJobId, setPendingJobId] = useState(null);
   const [autoError, setAutoError] = useState('');
+  const [controllingAuto, setControllingAuto] = useState(false);
 
   const [text, setText] = useState('');
   const [busyManual, setBusyManual] = useState(false);
@@ -64,6 +65,7 @@ export function MMHalJudging({ backend, run, onSaved }) {
     [backend, run.run_id, pendingJobId],
   );
   const autoJob = statusPoll.data?.auto_job ?? null;
+  const autoPaused = autoJob?.status === 'paused';
   const autoRunning = autoJob?.status === 'running' || Boolean(pendingJobId && autoJob?.job_id !== pendingJobId);
 
   useEffect(() => {
@@ -124,6 +126,35 @@ export function MMHalJudging({ backend, run, onSaved }) {
       setAutoError(err.message);
     } finally {
       setSubmittingAuto(false);
+    }
+  }
+
+  async function stopAutoJudge() {
+    if (controllingAuto) return;
+    setControllingAuto(true);
+    setAutoError('');
+    try {
+      await requestStopTask('judge', run.run_id);
+      statusPoll.refresh();
+    } catch (err) {
+      setAutoError(err.message);
+    } finally {
+      setControllingAuto(false);
+    }
+  }
+
+  async function resumeAutoJudge() {
+    if (controllingAuto) return;
+    setControllingAuto(true);
+    setAutoError('');
+    try {
+      const started = await requestResumeTask('judge', run.run_id, { apiKey: apiKey.trim() || undefined });
+      setPendingJobId(started.job_id);
+      statusPoll.refresh();
+    } catch (err) {
+      setAutoError(err.message);
+    } finally {
+      setControllingAuto(false);
     }
   }
 
@@ -263,6 +294,26 @@ export function MMHalJudging({ backend, run, onSaved }) {
                   ? 'Chấm điểm bằng giám khảo API'
                   : 'Chấm điểm bằng mô hình cục bộ'}
             </button>
+            {autoRunning && (
+              <button
+                type="button"
+                className="inline-stop-btn"
+                disabled={controllingAuto}
+                onClick={stopAutoJudge}
+              >
+                {controllingAuto ? 'Đang ngưng…' : 'Ngưng chấm'}
+              </button>
+            )}
+            {autoPaused && !autoRunning && (
+              <button
+                type="button"
+                className="secondary inline-resume-btn"
+                disabled={controllingAuto}
+                onClick={resumeAutoJudge}
+              >
+                {controllingAuto ? 'Đang nối lại…' : 'Tiếp tục chấm'}
+              </button>
+            )}
           </div>
 
           {mode === 'api' && !apiReady && (
@@ -278,13 +329,18 @@ export function MMHalJudging({ backend, run, onSaved }) {
               )}
             </div>
           )}
+          {autoPaused && !autoRunning && (
+            <p className="notice detect-status detect-paused" role="status">
+              {autoJob.error || 'Đã tạm ngưng chấm điểm theo yêu cầu. Bấm Tiếp tục chấm để chạy lại.'}
+            </p>
+          )}
           {autoJob?.status === 'completed' && !autoRunning && (
             <p className="notice detect-status" role="status">
               Đã chấm xong {autoJob.completed_count}/{autoJob.total_count} mẫu bằng {autoJob.judge_label}.
             </p>
           )}
-          {(autoError || autoJob?.error) && (
-            <p role="alert" className="notice notice-error detect-status">{autoError || autoJob.error}</p>
+          {(autoError || (!autoPaused && autoJob?.error)) && (
+            <p role="alert" className="notice notice-error detect-status">{autoError || (!autoPaused ? autoJob.error : '')}</p>
           )}
         </form>
       )}

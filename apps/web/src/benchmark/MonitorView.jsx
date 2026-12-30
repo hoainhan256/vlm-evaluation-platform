@@ -7,6 +7,7 @@ import { PHASE_LABELS, STATUS_LABELS, bucketStatuses, buildRetryPayload, isActiv
 import { describeSelection } from './selection.js';
 import { usePolling } from './usePolling.js';
 import { UiIcon } from '../components/UiIcon.jsx';
+import { requestResumeTask, requestStopTask } from '../lib/activity.js';
 
 const FAST_MS = 1000;
 const IDLE_MS = 5000;
@@ -233,8 +234,38 @@ function Results({ run }) {
   );
 }
 
-function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored }) {
+function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored, onJobsChanged }) {
+  const [controlling, setControlling] = useState(false);
+  const [controlError, setControlError] = useState('');
   const progress = summarizeProgress(job.progress);
+  const canControl = backend.mode === 'http' && job.execution !== 'kaggle';
+  const isPaused = job.status === 'failed' && Boolean(job.paused);
+
+  async function handleStop() {
+    setControlling(true);
+    setControlError('');
+    try {
+      await requestStopTask('infer', job.job_id);
+      onJobsChanged?.();
+    } catch (err) {
+      setControlError(err.message);
+    } finally {
+      setControlling(false);
+    }
+  }
+
+  async function handleResume() {
+    setControlling(true);
+    setControlError('');
+    try {
+      await requestResumeTask('infer', job.job_id);
+      onJobsChanged?.();
+    } catch (err) {
+      setControlError(err.message);
+    } finally {
+      setControlling(false);
+    }
+  }
   const runSamples = run?.samples ?? [];
   const counts = {
     completed: runSamples.filter((s) => s.status === 'completed').length,
@@ -263,6 +294,24 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       </div>
 
       {job.phase && isActive(job.status) && <p className="phase">{PHASE_LABELS[job.phase] ?? job.phase}</p>}
+
+      {canControl && isActive(job.status) && (
+        <div className="retry">
+          <button type="button" className="inline-stop-btn" onClick={handleStop} disabled={controlling}>
+            {controlling ? 'Đang ngưng…' : 'Ngưng lượt chạy'}
+          </button>
+          <span className="muted">Dừng ngay tiến trình trên máy và giữ lại các mẫu đã có đầu ra.</span>
+        </div>
+      )}
+      {canControl && isPaused && (
+        <div className="retry">
+          <button type="button" className="primary inline-resume-btn" onClick={handleResume} disabled={controlling}>
+            {controlling ? 'Đang nối lại…' : 'Tiếp tục chạy phần còn lại'}
+          </button>
+          <span className="muted">Chạy tiếp từ các mẫu chưa hoàn tất.</span>
+        </div>
+      )}
+      {controlError && <p className="notice notice-error" role="alert">{controlError}</p>}
 
       <Meter progress={job.progress} label={`Tiến độ ${job.job_id}`} />
       <p className="meter-text">
@@ -410,7 +459,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
         <div className="monitor-layout">
           <JobList jobs={jobs} selectedId={selected?.job_id} onSelect={onSelect} />
           {selected
-            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} />
+            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} onJobsChanged={() => { jobsPoll.refresh(); runPoll.refresh(); }} />
             : <p className="notice notice-error" role="alert">Không tìm thấy job <code>{jobId}</code>. Chọn một job trong danh sách.</p>}
         </div>
       )}

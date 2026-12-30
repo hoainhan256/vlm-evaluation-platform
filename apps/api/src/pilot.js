@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +21,130 @@ const isInference = (job) => job.runner === 'b03-local' || job.runner === 'hf-be
 const isDetection = (job) => job.runner === 'd04-local';
 const isKaggle = (job) => job.runner === 'hf-benchmark' && job.runner_config.execution === 'kaggle';
 const DETECTION_BATCH_SIZE = 100;
+const MMHAL_BATCH_SIZE = 4;
+
+function makeAbortError(message = 'Operation aborted') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
+}
+
+function isAbortLike(error) {
+  return error?.name === 'AbortError' || error?.code === 'ABORT_ERR';
+}
+
+function killProcessTree(child) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    killer.on('error', () => {
+      try { child.kill('SIGKILL'); } catch {}
+    });
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+    const force = setTimeout(() => {
+      try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {}
+    }, 3000);
+    force.unref?.();
+  } catch {}
+}
+
+function runCommandWithTreeKill(executable, args, options = {}) {
+  const { signal, timeout = 0, maxBuffer = 4 * 1024 * 1024, ...spawnOptions } = options;
+  if (signal?.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolvePromise, rejectPromise) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let outBytes = 0;
+    let errBytes = 0;
+    let timeoutId = null;
+
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (err) rejectPromise(err);
+      else resolvePromise(result);
+    };
+
+    const child = spawn(executable, args, {
+      ...spawnOptions,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const onAbort = () => {
+      killProcessTree(child);
+      finish(makeAbortError());
+    };
+
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    if (timeout > 0) {
+      timeoutId = setTimeout(() => {
+        killProcessTree(child);
+        const err = new Error(`Command timed out after ${timeout}ms`);
+        err.killed = true;
+        err.stderr = stderr;
+        finish(err);
+      }, timeout);
+      timeoutId.unref?.();
+    }
+
+    child.stdout?.on('data', (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes > maxBuffer) {
+        killProcessTree(child);
+        const err = new Error('stdout maxBuffer length exceeded');
+        err.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        err.stderr = stderr;
+        finish(err);
+        return;
+      }
+      stdout += chunk.toString('utf8');
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      errBytes += chunk.length;
+      if (errBytes <= maxBuffer) stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (error) => finish(error));
+    child.on('close', (code, exitSignal) => {
+      if (signal?.aborted) {
+        finish(makeAbortError());
+        return;
+      }
+      if (code === 0) {
+        finish(null, { stdout, stderr });
+      } else {
+        const err = new Error(`Command failed (${code ?? exitSignal})`);
+        err.code = code;
+        err.signal = exitSignal;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finish(err);
+      }
+    });
+  });
+}
+
+function pauseMessage(kind, completed = 0, total = 0) {
+  if (kind === 'detect') {
+    return `Đã tạm ngưng theo yêu cầu (đã lưu ${completed}/${total} mẫu). Bấm Tiếp tục để chạy phần còn lại.`;
+  }
+  if (kind === 'judge') {
+    return 'Đã tạm ngưng chấm điểm theo yêu cầu. Bấm Tiếp tục để chấm lại lượt này.';
+  }
+  return 'Đã tạm ngưng theo yêu cầu. Các mẫu đã có đầu ra vẫn được giữ nguyên; bấm Tiếp tục để chạy nốt.';
+}
 
 function progressOf(job, run) {
   const byId = new Map(run?.samples.map((sample) => [sample.sample_id, sample]));
@@ -55,12 +179,19 @@ export async function createLocalPilot(store, env = process.env, {
   const projectPython = resolve(repoRoot, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
   const python = env.VLM_PYTHON || (existsSync(projectPython) ? projectPython : 'python');
   const hubCheck = createHuggingFaceRouter(hubFetch).checkSources;
+  const runManagedCommand = (executable, args, options = {}) => (
+    invoke === runPython
+      ? runCommandWithTreeKill(executable, args, options)
+      : invoke(executable, args, options)
+  );
   const hub = createHubRunner({
     root, python, env, inferenceTimeout, pollMs,
-    invoke: (executable, args, options) => invoke(executable, args, { ...childOptions, ...options }),
+    invoke: (executable, args, options) => runManagedCommand(executable, args, { ...childOptions, ...options }),
   });
   const shutdown = new AbortController();
   const ephemeralDetectKeys = new Map();
+  const ephemeralJudgeKeys = new Map();
+  const taskControls = new Map();
   const autoJudgeJobs = new Map();
   const hasJudgeEnvKey = () => Boolean(
     env.MMHAL_JUDGE_API_KEY?.trim()
@@ -82,15 +213,20 @@ export async function createLocalPilot(store, env = process.env, {
         // Progress file may not exist yet or be mid-replace.
       }
     }
-    const { progress_file, ...publicView } = job;
-    return publicView;
+    const { progress_file, request_config, ...publicView } = job;
+    return {
+      ...publicView,
+      ...(publicView.status === 'paused' ? {
+        needs_api_key: publicView.mode === 'api' && !ephemeralJudgeKeys.has(runId) && !hasJudgeEnvKey(),
+      } : {}),
+    };
   }
   const detector = createPilotDetector({
     root,
     invoke: async (args, options = {}) => {
       const { extraEnv, ...rest } = options;
       const mergedEnv = extraEnv ? { ...childOptions.env, ...extraEnv } : childOptions.env;
-      return (await invoke(python, args, { ...childOptions, ...rest, env: mergedEnv })).stdout;
+      return (await runManagedCommand(python, args, { ...childOptions, ...rest, env: mergedEnv })).stdout;
     },
   });
   const { models, datasets } = env.VLM_WORKER_CONFIG
@@ -151,6 +287,8 @@ export async function createLocalPilot(store, env = process.env, {
     let directory;
     let exitCode;
     let progress = progressOf(job, null);
+    const control = { controller: new AbortController(), pauseRequested: false };
+    taskControls.set(job.job_id, control);
     try {
       const resume = job.retry_of || (job.recovering && await readRawRun(job.run_id));
       const explicitRetry = job.retry_of && !job.recovering;
@@ -171,23 +309,40 @@ export async function createLocalPilot(store, env = process.env, {
       try {
         const executable = job.runner_config.model_id === 'phi4-multimodal-instruct'
           ? env.VLM_PHI4_PYTHON || python : python;
-        await runPython(executable, ['-m', 'worker.runner', '--job', jobFile, '--artifact-root', root], {
-          ...childOptions, timeout: inferenceTimeout,
+        await runManagedCommand(executable, ['-m', 'worker.runner', '--job', jobFile, '--artifact-root', root], {
+          ...childOptions, timeout: inferenceTimeout, signal: control.controller.signal,
         });
         exitCode = 0;
       } catch (error) {
-        exitCode = error.code;
-        if (exitCode !== 1) console.error('B03 subprocess failed', job.job_id, exitCode ?? error.signal);
+        if (control.pauseRequested || isAbortLike(error)) {
+          exitCode = 'PAUSED';
+        } else {
+          exitCode = error.code;
+          if (exitCode !== 1) console.error('B03 subprocess failed', job.job_id, exitCode ?? error.signal);
+        }
       }
       progress = progressOf(job, (await readRawRun(job.run_id))?.run);
     } catch (error) {
-      console.error('Could not run B03 job', job.job_id, error.name);
+      if (!control.pauseRequested) console.error('Could not run B03 job', job.job_id, error.name);
     } finally {
+      taskControls.delete(job.job_id);
       if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+    if (control.pauseRequested) {
+      await store.updateJob(job.job_id, {
+        status: 'failed',
+        paused: true,
+        phase: 'paused',
+        finished_at: new Date().toISOString(),
+        progress: { ...progress, running: 0 },
+        error: pauseMessage('infer', progress.outputs, progress.requested),
+      }, 'running');
+      return;
     }
     const completed = (exitCode === 0 || exitCode === 1) && progress.outputs === progress.requested;
     await store.updateJob(job.job_id, {
       status: completed ? 'completed' : 'failed',
+      paused: false,
       phase: 'done',
       finished_at: new Date().toISOString(),
       progress: { ...progress, running: 0 },
@@ -197,9 +352,11 @@ export async function createLocalPilot(store, env = process.env, {
   }
 
   async function executeDetection(job) {
-    const result = job.result ?? {
+    const result = job.result ? structuredClone(job.result) : {
       processed_sample_ids: [], missing_inference_sample_ids: [], technical_error_count: 0, attempted_count: 0,
     };
+    const control = { controller: new AbortController(), pauseRequested: false };
+    taskControls.set(job.job_id, control);
     let failed = false;
     let customError = null;
     try {
@@ -213,27 +370,51 @@ export async function createLocalPilot(store, env = process.env, {
       const detectOpts = {
         ...(job.detect_config ?? {}),
         ...(ephemeralDetectKeys.has(job.job_id) ? { api_key: ephemeralDetectKeys.get(job.job_id) } : {}),
+        signal: control.controller.signal,
       };
-      const batchSize = isMMHal(raw.run) ? 8 : DETECTION_BATCH_SIZE;
+      const batchSize = isMMHal(raw.run) ? MMHAL_BATCH_SIZE : DETECTION_BATCH_SIZE;
       while (result.attempted_count < job.sample_ids.length) {
         if (stopping) return;
+        if (control.pauseRequested) break;
         const batch = job.sample_ids.slice(result.attempted_count, result.attempted_count + batchSize);
         const checked = await detector.execute(raw, batch, detectOpts);
         result.processed_sample_ids.push(...checked.processed_sample_ids);
         result.missing_inference_sample_ids.push(...checked.missing_inference_sample_ids);
         result.technical_error_count += checked.technical_error_count;
         result.attempted_count += batch.length;
+        if (control.pauseRequested) {
+          await store.updateJob(job.job_id, { phase: 'paused', result }, 'running');
+          break;
+        }
         await store.updateJob(job.job_id, { phase: 'detecting', result }, 'running');
       }
     } catch (error) {
-      failed = true;
-      console.error('D04 subprocess failed', job.job_id, error.code ?? error.name);
+      if (!control.pauseRequested && !isAbortLike(error)) {
+        failed = true;
+        console.error('D04 subprocess failed', job.job_id, error.code ?? error.name);
+      }
     } finally {
-      ephemeralDetectKeys.delete(job.job_id);
+      taskControls.delete(job.job_id);
+      if (!control.pauseRequested) {
+        ephemeralDetectKeys.delete(job.job_id);
+      }
+    }
+    if (control.pauseRequested) {
+      await store.updateJob(job.job_id, {
+        status: 'failed',
+        paused: true,
+        phase: 'paused',
+        finished_at: new Date().toISOString(),
+        result,
+        error: pauseMessage('detect', result.attempted_count, job.sample_ids.length),
+      }, 'running');
+      return;
     }
     const ok = !failed && result.processed_sample_ids.length > 0;
     await store.updateJob(job.job_id, {
       status: ok ? 'completed' : 'failed',
+      paused: false,
+      phase: ok ? 'done' : 'failed',
       finished_at: new Date().toISOString(),
       result,
       error: ok ? null : (customError || 'Lượt Detect chưa hoàn tất. Kết quả đã lưu theo lô vẫn có thể xem. Hãy kiểm tra lại các mẫu còn lại.'),
@@ -242,17 +423,34 @@ export async function createLocalPilot(store, env = process.env, {
 
   async function executeHub(job) {
     const update = (patch) => store.updateJob(job.job_id, patch, 'running');
+    const control = { controller: new AbortController(), pauseRequested: false };
+    taskControls.set(job.job_id, control);
+    const combinedSignal = AbortSignal.any([shutdown.signal, control.controller.signal]);
     let bundle;
     let error = null;
     try {
-      bundle = await hub.run(job, (phase) => update({ phase }), (kaggle_run) => update({ kaggle_run }), shutdown.signal);
+      bundle = await hub.run(job, (phase) => update({ phase }), (kaggle_run) => update({ kaggle_run }), combinedSignal);
       if (bundle.status === 'failed') error = 'Một số mẫu lỗi kỹ thuật. Xem trạng thái từng mẫu.';
     } catch (failure) {
       if (shutdown.signal.aborted && job.runner_config.execution === 'kaggle') return;
+      if (control.pauseRequested || isAbortLike(failure)) {
+        const progress = progressOf(job, (await readRawRun(job.run_id))?.run);
+        await update({
+          status: 'failed',
+          paused: true,
+          phase: 'paused',
+          error: pauseMessage('infer', progress.outputs, progress.requested),
+          progress: { ...progress, running: 0 },
+          finished_at: new Date().toISOString(),
+        });
+        return;
+      }
       error = failure instanceof SyntaxError ? 'Không đọc được JSON kết quả từ worker.' : failure.message;
+    } finally {
+      taskControls.delete(job.job_id);
     }
     await update({
-      status: error ? 'failed' : 'completed', phase: 'done', error,
+      status: error ? 'failed' : 'completed', paused: false, phase: 'done', error,
       progress: progressOf(job, bundle), finished_at: new Date().toISOString(),
     });
   }
@@ -305,8 +503,17 @@ export async function createLocalPilot(store, env = process.env, {
       if (isInference(job) && !inferByRun.has(job.run_id)) inferByRun.set(job.run_id, job);
     }
     const activeTasks = [];
+    const pausedTasks = [];
+    const activeRunKinds = new Set();
+    const seenPausedRunKinds = new Set();
+    const newerNonPausedByRunKind = new Set();
     for (const job of jobs) {
-      if (!active(job)) continue;
+      const kind = isDetection(job) ? 'detect' : 'infer';
+      const rk = `${kind}:${job.run_id}`;
+      if (active(job)) activeRunKinds.add(rk);
+      else if (!job.paused && !newerNonPausedByRunKind.has(rk)) newerNonPausedByRunKind.add(rk);
+    }
+    for (const job of jobs) {
       if (isDetection(job)) {
         const raw = await readRawRun(job.run_id);
         const run = raw?.run;
@@ -316,65 +523,349 @@ export async function createLocalPilot(store, env = process.env, {
           : backend === 'tri-jury'
             ? 'Tri-Jury v1 · Gemma-4-12B cục bộ'
             : 'Kiểm tra theo giao thức';
-        activeTasks.push({
-          id: job.job_id,
-          kind: 'detect',
-          status: job.status,
-          phase: job.phase ?? 'detecting',
-          run_id: job.run_id,
-          job_id: job.job_id,
-          backend,
-          title: `Detect ảo giác · ${run?.dataset?.label || 'Benchmark'}`,
-          subtitle: `${run?.model?.label || job.run_id} · ${methodText}`,
-          completed: job.result?.attempted_count ?? 0,
-          total: job.sample_ids.length,
-          started_at: job.started_at ?? job.created_at ?? null,
-          route: 'detect',
-        });
+        if (active(job)) {
+          activeTasks.push({
+            id: job.job_id,
+            kind: 'detect',
+            status: job.status,
+            phase: job.phase ?? 'detecting',
+            run_id: job.run_id,
+            job_id: job.job_id,
+            backend,
+            title: `Detect ảo giác · ${run?.dataset?.label || 'Benchmark'}`,
+            subtitle: `${run?.model?.label || job.run_id} · ${methodText}`,
+            completed: job.result?.attempted_count ?? 0,
+            total: job.sample_ids.length,
+            started_at: job.started_at ?? job.created_at ?? null,
+            route: 'detect',
+            can_stop: true,
+          });
+        } else if (job.paused && !activeRunKinds.has(`detect:${job.run_id}`) && !seenPausedRunKinds.has(`detect:${job.run_id}`)) {
+          // Only surface paused detect if no newer completed/running job replaced it on this run.
+          const firstForRun = jobs.find((item) => isDetection(item) && item.run_id === job.run_id);
+          if (firstForRun?.job_id === job.job_id) {
+            seenPausedRunKinds.add(`detect:${job.run_id}`);
+            const needsApiKey = backend === 'tri-jury-api' && !ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey();
+            pausedTasks.push({
+              id: job.job_id,
+              kind: 'detect',
+              status: 'paused',
+              phase: 'paused',
+              run_id: job.run_id,
+              job_id: job.job_id,
+              backend,
+              title: `Detect ảo giác · ${run?.dataset?.label || 'Benchmark'}`,
+              subtitle: `${run?.model?.label || job.run_id} · ${methodText}`,
+              completed: job.result?.attempted_count ?? 0,
+              total: job.sample_ids.length,
+              started_at: job.started_at ?? job.created_at ?? null,
+              updated_at: job.updated_at ?? job.finished_at ?? null,
+              route: 'detect',
+              needs_api_key: needsApiKey,
+              can_resume: true,
+            });
+          }
+        }
       } else if (isInference(job)) {
-        const view = await publicJob(job);
-        const prog = view.progress ?? { outputs: 0, requested: job.sample_ids.length };
-        activeTasks.push({
-          id: job.job_id,
-          kind: 'infer',
-          status: job.status,
-          phase: job.phase ?? job.status,
-          run_id: job.run_id,
-          job_id: job.job_id,
-          monitor_job_id: job.job_id,
-          title: `Chạy benchmark · ${job.dataset?.label || 'Dataset'}`,
-          subtitle: job.model?.label || job.run_id,
-          completed: prog.outputs ?? 0,
-          total: prog.requested ?? job.sample_ids.length,
-          started_at: job.started_at ?? job.created_at ?? null,
-          route: 'monitor',
-        });
+        if (active(job)) {
+          const view = await publicJob(job);
+          const prog = view.progress ?? { outputs: 0, requested: job.sample_ids.length };
+          activeTasks.push({
+            id: job.job_id,
+            kind: 'infer',
+            status: job.status,
+            phase: job.phase ?? job.status,
+            run_id: job.run_id,
+            job_id: job.job_id,
+            monitor_job_id: job.job_id,
+            title: `Chạy benchmark · ${job.dataset?.label || 'Dataset'}`,
+            subtitle: job.model?.label || job.run_id,
+            completed: prog.outputs ?? 0,
+            total: prog.requested ?? job.sample_ids.length,
+            started_at: job.started_at ?? job.created_at ?? null,
+            route: 'monitor',
+            can_stop: !isKaggle(job),
+          });
+        } else if (job.paused && !activeRunKinds.has(`infer:${job.run_id}`) && !seenPausedRunKinds.has(`infer:${job.run_id}`)) {
+          const firstForRun = jobs.find((item) => isInference(item) && item.run_id === job.run_id);
+          if (firstForRun?.job_id === job.job_id) {
+            seenPausedRunKinds.add(`infer:${job.run_id}`);
+            const view = await publicJob(job);
+            const prog = view.progress ?? { outputs: 0, requested: job.sample_ids.length };
+            pausedTasks.push({
+              id: job.job_id,
+              kind: 'infer',
+              status: 'paused',
+              phase: 'paused',
+              run_id: job.run_id,
+              job_id: job.job_id,
+              monitor_job_id: job.job_id,
+              title: `Chạy benchmark · ${job.dataset?.label || 'Dataset'}`,
+              subtitle: job.model?.label || job.run_id,
+              completed: prog.outputs ?? 0,
+              total: prog.requested ?? job.sample_ids.length,
+              started_at: job.started_at ?? job.created_at ?? null,
+              updated_at: job.updated_at ?? job.finished_at ?? null,
+              route: 'monitor',
+              needs_api_key: false,
+              can_resume: !isKaggle(job),
+            });
+          }
+        }
       }
     }
     for (const runId of autoJudgeJobs.keys()) {
       const judgeJob = await readAutoJudgeStatus(runId);
-      if (!judgeJob || judgeJob.status !== 'running') continue;
+      if (!judgeJob) continue;
       const raw = await readRawRun(runId);
       const run = raw?.run;
       const monitorJob = inferByRun.get(runId);
-      activeTasks.push({
-        id: judgeJob.job_id,
-        kind: 'judge',
-        status: 'running',
-        phase: 'judging',
-        run_id: runId,
-        job_id: judgeJob.job_id,
-        monitor_job_id: monitorJob?.job_id ?? null,
-        title: `Chấm điểm MMHal (B06) · ${judgeJob.judge_label}`,
-        subtitle: `${run?.model?.label || runId} · ${run?.dataset?.label || 'MMHal-Bench'}`,
-        completed: judgeJob.completed_count ?? 0,
-        total: judgeJob.total_count ?? 0,
-        started_at: judgeJob.started_at ?? null,
-        route: 'monitor',
-      });
+      if (judgeJob.status === 'running') {
+        activeTasks.push({
+          id: judgeJob.job_id,
+          kind: 'judge',
+          status: 'running',
+          phase: 'judging',
+          run_id: runId,
+          job_id: judgeJob.job_id,
+          monitor_job_id: monitorJob?.job_id ?? null,
+          title: `Chấm điểm MMHal (B06) · ${judgeJob.judge_label}`,
+          subtitle: `${run?.model?.label || runId} · ${run?.dataset?.label || 'MMHal-Bench'}`,
+          completed: judgeJob.completed_count ?? 0,
+          total: judgeJob.total_count ?? 0,
+          started_at: judgeJob.started_at ?? null,
+          route: 'monitor',
+          can_stop: true,
+        });
+      } else if (judgeJob.status === 'paused') {
+        pausedTasks.push({
+          id: judgeJob.job_id,
+          kind: 'judge',
+          status: 'paused',
+          phase: 'paused',
+          run_id: runId,
+          job_id: judgeJob.job_id,
+          monitor_job_id: monitorJob?.job_id ?? null,
+          title: `Chấm điểm MMHal (B06) · ${judgeJob.judge_label}`,
+          subtitle: `${run?.model?.label || runId} · ${run?.dataset?.label || 'MMHal-Bench'}`,
+          completed: judgeJob.completed_count ?? 0,
+          total: judgeJob.total_count ?? 0,
+          started_at: judgeJob.started_at ?? null,
+          updated_at: judgeJob.finished_at ?? null,
+          route: 'monitor',
+          needs_api_key: Boolean(judgeJob.needs_api_key),
+          can_resume: true,
+        });
+      }
     }
     response.set('Cache-Control', 'no-store');
-    return response.json({ active: activeTasks });
+    return response.json({ active: activeTasks, paused: pausedTasks });
+  });
+
+  function launchAutoJudgeTask({ run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, requestConfig }) {
+    const directory = requestConfig.directory;
+    const progressFile = requestConfig.progressFile;
+    const jobId = `judge-${randomUUID()}`;
+    const record = {
+      job_id: jobId,
+      run_id: run.run_id,
+      mode,
+      judge_label: judgeLabel,
+      status: 'running',
+      completed_count: 0,
+      total_count: completed.length,
+      current_sample_id: completed[0]?.sample_id ?? null,
+      error: null,
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      progress_file: progressFile,
+      request_config: requestConfig,
+    };
+    const control = { controller: new AbortController(), pauseRequested: false };
+    taskControls.set(jobId, control);
+    if (runtimeApiKey) ephemeralJudgeKeys.set(run.run_id, runtimeApiKey);
+    autoJudgeJobs.set(run.run_id, record);
+
+    const task = (async () => {
+      const temporary = join(root, run.run_id, `.mmhal-evaluation-${randomUUID()}.tmp`);
+      const combinedSignal = AbortSignal.any([shutdown.signal, control.controller.signal]);
+      try {
+        const mergedEnv = {
+          ...childOptions.env,
+          PYTHONIOENCODING: 'utf-8',
+          ...(runtimeApiKey ? { MMHAL_JUDGE_API_KEY: runtimeApiKey } : {}),
+        };
+        const { stdout } = await runManagedCommand(python, args, {
+          ...childOptions,
+          env: mergedEnv,
+          signal: combinedSignal,
+          timeout: Math.max(inferenceTimeout, 60 * 60 * 1000),
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        const evaluated = validateBundle(JSON.parse(stdout));
+        if ((await readRawRun(run.run_id))?.fingerprint !== fingerprint) {
+          throw new Error('Đầu ra gốc đã thay đổi trong lúc chấm. Hãy chạy chấm điểm lại.');
+        }
+        await writeFile(temporary, JSON.stringify({ run_fingerprint: fingerprint, run: evaluated }), { mode: 0o600 });
+        await rename(temporary, join(root, run.run_id, 'mmhal-evaluation.json'));
+        record.status = 'completed';
+        record.completed_count = completed.length;
+        record.finished_at = new Date().toISOString();
+        ephemeralJudgeKeys.delete(run.run_id);
+      } catch (error) {
+        if (control.pauseRequested || isAbortLike(error)) {
+          record.status = 'paused';
+          record.error = pauseMessage('judge', record.completed_count, record.total_count);
+          record.finished_at = new Date().toISOString();
+        } else {
+          const detail = error.stderr?.split('\n').find((line) => line.startsWith('Evaluator command failed: '));
+          record.status = 'failed';
+          record.error = detail
+            ? detail.slice('Evaluator command failed: '.length).trim()
+            : (error.message || 'Không thể chạy mô hình giám khảo tự động.');
+          record.finished_at = new Date().toISOString();
+          ephemeralJudgeKeys.delete(run.run_id);
+        }
+      } finally {
+        taskControls.delete(jobId);
+        record.progress_file = null;
+        await rm(temporary, { force: true });
+        await rm(directory, { recursive: true, force: true });
+        work.delete(jobId);
+      }
+    })();
+    work.set(jobId, task);
+    return record;
+  }
+
+  router.post('/activity/:kind/:id/stop', async (request, response) => {
+    const { kind, id } = request.params;
+    if (!['detect', 'infer', 'judge'].includes(kind)) {
+      return response.status(400).json({ error: 'Loại tác vụ không hợp lệ.' });
+    }
+    if (kind === 'judge') {
+      const record = autoJudgeJobs.get(id);
+      if (!record || record.status !== 'running') {
+        return response.status(409).json({ error: 'Không có lượt chấm điểm đang chạy để ngưng.' });
+      }
+      const control = taskControls.get(record.job_id);
+      if (control) {
+        control.pauseRequested = true;
+        control.controller.abort();
+      }
+      return response.json({ ok: true, status: 'stopping', job_id: record.job_id });
+    }
+    const job = await store.getJob(id);
+    if (!job || (kind === 'detect' ? !isDetection(job) : !isInference(job))) {
+      return response.status(404).json({ error: 'Không tìm thấy tác vụ.' });
+    }
+    if (!active(job)) {
+      return response.status(409).json({ error: 'Tác vụ không còn ở trạng thái đang chạy.' });
+    }
+    if (job.status === 'queued') {
+      const progress = isInference(job) ? progressOf(job, (await readRawRun(job.run_id))?.run) : null;
+      const done = isDetection(job) ? (job.result?.attempted_count ?? 0) : (progress?.outputs ?? 0);
+      const total = job.sample_ids.length;
+      const updated = await store.updateJob(job.job_id, {
+        status: 'failed',
+        paused: true,
+        phase: 'paused',
+        finished_at: new Date().toISOString(),
+        ...(progress ? { progress: { ...progress, running: 0 } } : {}),
+        error: pauseMessage(kind, done, total),
+      }, 'queued');
+      if (!updated) return response.status(409).json({ error: 'Trạng thái tác vụ vừa thay đổi.' });
+      return response.json({ ok: true, status: 'paused', job: updated });
+    }
+    const control = taskControls.get(job.job_id);
+    if (!control) {
+      return response.status(409).json({ error: 'Tác vụ đang chuyển trạng thái, thử lại sau vài giây.' });
+    }
+    control.pauseRequested = true;
+    control.controller.abort();
+    return response.json({ ok: true, status: 'stopping', job_id: job.job_id });
+  });
+
+  router.post('/activity/:kind/:id/resume', async (request, response) => {
+    const submit = submissions.then(async () => {
+      if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
+      const { kind, id } = request.params;
+      if (!['detect', 'infer', 'judge'].includes(kind)) {
+        return response.status(400).json({ error: 'Loại tác vụ không hợp lệ.' });
+      }
+      const providedKey = typeof request.body?.api_key === 'string' ? request.body.api_key.trim() : '';
+
+      if (kind === 'judge') {
+        const prev = autoJudgeJobs.get(id);
+        if (!prev || prev.status !== 'paused' || !prev.request_config) {
+          return response.status(409).json({ error: 'Không có lượt chấm điểm đã tạm ngưng để tiếp tục.' });
+        }
+        const input = await judgingInput(id, response);
+        if (!input) return;
+        const { run, bytes, fingerprint, completed } = input;
+        const cfg = prev.request_config;
+        let runtimeApiKey = '';
+        if (cfg.mode === 'api') {
+          runtimeApiKey = providedKey || ephemeralJudgeKeys.get(id) || '';
+          if (!runtimeApiKey && !hasJudgeEnvKey()) {
+            return response.status(400).json({
+              error: 'Nhập API key (hoặc đặt GEMINI_API_KEY trong .env) để tiếp tục chấm điểm.',
+              needs_api_key: true,
+            });
+          }
+        }
+        const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-judge-'));
+        const rawFile = join(directory, 'bundle.json');
+        const progressFile = join(directory, 'progress.json');
+        await writeFile(rawFile, bytes, { mode: 0o600 });
+        const args = cfg.mode === 'api'
+          ? ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'api', '--provider', cfg.provider, '--base-url', cfg.baseUrl, '--api-model', cfg.model, '--progress-file', progressFile]
+          : ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'local', '--local-model', cfg.localId, '--progress-file', progressFile];
+        launchAutoJudgeTask({
+          run, bytes, fingerprint, completed,
+          mode: cfg.mode,
+          judgeLabel: prev.judge_label,
+          args,
+          runtimeApiKey,
+          requestConfig: { ...cfg, directory, progressFile },
+        });
+        return response.status(202).json(await readAutoJudgeStatus(run.run_id));
+      }
+
+      const job = await store.getJob(id);
+      if (!job || (kind === 'detect' ? !isDetection(job) : !isInference(job))) {
+        return response.status(404).json({ error: 'Không tìm thấy tác vụ.' });
+      }
+      if (job.status !== 'failed' || !job.paused) {
+        return response.status(409).json({ error: 'Chỉ có thể tiếp tục tác vụ đang tạm ngưng.' });
+      }
+      const sameRunJobs = (await managedJobs()).filter((item) => item.run_id === job.run_id);
+      if (sameRunJobs.some(active)) {
+        return response.status(409).json({ error: 'Lượt chạy này đã có tác vụ đang hoạt động.' });
+      }
+      if (kind === 'detect' && job.detect_config?.backend === 'tri-jury-api') {
+        if (providedKey) ephemeralDetectKeys.set(job.job_id, providedKey);
+        if (!ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey()) {
+          return response.status(400).json({
+            error: 'Nhập API key (hoặc thêm GEMINI_API_KEY vào .env) để tiếp tục lượt Detect API.',
+            needs_api_key: true,
+          });
+        }
+      }
+      const resumed = await store.updateJob(job.job_id, {
+        status: 'queued',
+        paused: false,
+        phase: 'queued',
+        error: null,
+        finished_at: null,
+        recovering: kind === 'infer',
+      }, 'failed');
+      if (!resumed) return response.status(409).json({ error: 'Trạng thái tác vụ vừa thay đổi.' });
+      kick();
+      return response.json({ ok: true, status: 'queued', job: kind === 'infer' ? await publicJob(resumed) : resumed });
+    });
+    submissions = submit.catch(() => {});
+    return submit;
   });
   router.get('/hugging-face/execution', (_request, response) => response.json({
     local: env.VLM_HF_BENCHMARK !== '0', kaggle: env.VLM_HF_BENCHMARK !== '0' && store.mode === 'mongo' && hub.kaggleConfigured,
@@ -647,6 +1138,7 @@ export async function createLocalPilot(store, env = process.env, {
       let args;
       let judgeLabel;
       let runtimeApiKey = '';
+      let requestConfig;
       const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-judge-'));
       const rawFile = join(directory, 'bundle.json');
       const progressFile = join(directory, 'progress.json');
@@ -668,6 +1160,7 @@ export async function createLocalPilot(store, env = process.env, {
           return response.status(400).json({ error: 'Nhập API key hoặc cấu hình GEMINI_API_KEY / MMHAL_API_KEY trong .env để chấm bằng API.' });
         }
         judgeLabel = `API (${model})`;
+        requestConfig = { mode: 'api', provider, baseUrl, model, directory, progressFile };
         args = [
           '-m', 'worker.evaluators', 'judge-mmhal', rawFile,
           '--mode', 'api',
@@ -685,6 +1178,7 @@ export async function createLocalPilot(store, env = process.env, {
           return response.status(400).json({ error: `Mô hình giám khảo cục bộ không hợp lệ: ${localId}.` });
         }
         judgeLabel = `Cục bộ (${localMeta.repo.split('/').pop()})`;
+        requestConfig = { mode: 'local', localId, directory, progressFile };
         args = [
           '-m', 'worker.evaluators', 'judge-mmhal', rawFile,
           '--mode', 'local',
@@ -694,62 +1188,9 @@ export async function createLocalPilot(store, env = process.env, {
       }
 
       await writeFile(rawFile, bytes, { mode: 0o600 });
-      const jobId = `judge-${randomUUID()}`;
-      const record = {
-        job_id: jobId,
-        run_id: run.run_id,
-        mode,
-        judge_label: judgeLabel,
-        status: 'running',
-        completed_count: 0,
-        total_count: completed.length,
-        current_sample_id: completed[0]?.sample_id ?? null,
-        error: null,
-        started_at: new Date().toISOString(),
-        finished_at: null,
-        progress_file: progressFile,
-      };
-      autoJudgeJobs.set(run.run_id, record);
-
-      const task = (async () => {
-        const temporary = join(root, run.run_id, `.mmhal-evaluation-${randomUUID()}.tmp`);
-        try {
-          const mergedEnv = {
-            ...childOptions.env,
-            PYTHONIOENCODING: 'utf-8',
-            ...(runtimeApiKey ? { MMHAL_JUDGE_API_KEY: runtimeApiKey } : {}),
-          };
-          const { stdout } = await invoke(python, args, {
-            ...childOptions,
-            env: mergedEnv,
-            signal: shutdown.signal,
-            timeout: Math.max(inferenceTimeout, 60 * 60 * 1000),
-            maxBuffer: 16 * 1024 * 1024,
-          });
-          const evaluated = validateBundle(JSON.parse(stdout));
-          if ((await readRawRun(run.run_id))?.fingerprint !== fingerprint) {
-            throw new Error('Đầu ra gốc đã thay đổi trong lúc chấm. Hãy chạy chấm điểm lại.');
-          }
-          await writeFile(temporary, JSON.stringify({ run_fingerprint: fingerprint, run: evaluated }), { mode: 0o600 });
-          await rename(temporary, join(root, run.run_id, 'mmhal-evaluation.json'));
-          record.status = 'completed';
-          record.completed_count = completed.length;
-          record.finished_at = new Date().toISOString();
-        } catch (error) {
-          const detail = error.stderr?.split('\n').find((line) => line.startsWith('Evaluator command failed: '));
-          record.status = 'failed';
-          record.error = detail
-            ? detail.slice('Evaluator command failed: '.length).trim()
-            : (error.message || 'Không thể chạy mô hình giám khảo tự động.');
-          record.finished_at = new Date().toISOString();
-        } finally {
-          record.progress_file = null;
-          await rm(temporary, { force: true });
-          await rm(directory, { recursive: true, force: true });
-          work.delete(jobId);
-        }
-      })();
-      work.set(jobId, task);
+      launchAutoJudgeTask({
+        run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, requestConfig,
+      });
 
       return response.status(202).json(await readAutoJudgeStatus(run.run_id));
     });

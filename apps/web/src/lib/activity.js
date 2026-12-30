@@ -24,12 +24,13 @@ export function getActivityProgress(task) {
   const total = Math.max(0, Number(task?.total) || 0);
   const completed = Math.min(total, Math.max(0, Number(task?.completed) || 0));
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
-  const indeterminate = total === 0 || completed === 0;
+  const indeterminate = task?.status !== 'paused' && (total === 0 || completed === 0);
   return { total, completed, percent, indeterminate };
 }
 
 export function getActivityPhaseLabel(task) {
   if (!task) return 'Đang xử lý…';
+  if (task.status === 'paused') return 'Đã tạm ngưng — dữ liệu đã lưu vẫn được giữ nguyên';
   if (task.status === 'queued') return 'Đang xếp hàng chờ worker…';
   const { completed } = getActivityProgress(task);
   if (task.kind === 'detect') {
@@ -64,4 +65,47 @@ export function isViewingActivityTask(task, { currentView, currentParam, current
   }
   return currentView === 'monitor'
     && (!task.monitor_job_id || currentParam === task.monitor_job_id || (!currentParam && currentRunId === task.run_id));
+}
+
+export function getActivityControlTargetId(taskOrKind, maybeId) {
+  if (typeof taskOrKind === 'string') return maybeId;
+  return taskOrKind?.kind === 'judge' ? taskOrKind.run_id : taskOrKind?.job_id;
+}
+
+export function getActivityStopUrl(kind, id) {
+  return `/api/activity/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/stop`;
+}
+
+export function getActivityResumeUrl(kind, id) {
+  return `/api/activity/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/resume`;
+}
+
+export async function requestStopTask(kind, id) {
+  const response = await fetch(getActivityStopUrl(kind, id), { method: 'POST' });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(data.error ?? `Không thể ngưng tác vụ (HTTP ${response.status}).`);
+    err.status = response.status;
+    throw err;
+  }
+  notifyActivityChanged();
+  return data;
+}
+
+export async function requestResumeTask(kind, id, { apiKey } = {}) {
+  const body = apiKey ? { api_key: apiKey } : {};
+  const response = await fetch(getActivityResumeUrl(kind, id), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(data.error ?? `Không thể tiếp tục tác vụ (HTTP ${response.status}).`);
+    err.status = response.status;
+    err.needsApiKey = Boolean(data.needs_api_key);
+    throw err;
+  }
+  notifyActivityChanged();
+  return data;
 }

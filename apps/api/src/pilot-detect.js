@@ -140,6 +140,12 @@ export function createPilotDetector({ root, invoke }) {
     const run = raw.run;
     const backend = normalizeMMHalBackend(options?.backend);
     const cfgKey = isMMHal(run) ? apiConfigKey(options) : null;
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      const err = new Error('Operation aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
     const directory = await mkdtemp(join(tmpdir(), 'vlm-detect-'));
     const temporary = join(root, run.run_id, `.d04-detection-${randomUUID()}.tmp`);
     try {
@@ -155,7 +161,7 @@ export function createPilotDetector({ root, invoke }) {
         await writeFile(tasks, JSON.stringify(Object.fromEntries(visual.map((id) => [id, plans.get(id).tasks]))));
         await writeFile(bundle, raw.bytes);
         const extraArgs = [];
-        const invokeOpts = { maxBuffer: 4 * 1024 * 1024 };
+        const invokeOpts = { maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) };
         if (isMMHal(run)) {
           if (backend !== 'tri-jury') extraArgs.push('--mmhal-backend', backend);
           if (backend === 'tri-jury-api') {

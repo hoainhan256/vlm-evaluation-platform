@@ -4,7 +4,7 @@ import { usePolling } from '../benchmark/usePolling';
 import { UiIcon } from './UiIcon.jsx';
 import { HelpTooltip } from './HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
-import { formatElapsed, notifyActivityChanged } from '../lib/activity.js';
+import { formatElapsed, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -23,6 +23,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [pendingJob, setPendingJob] = useState(null);
   const [count, setCount] = useState('');
   const [error, setError] = useState('');
+  const [controlling, setControlling] = useState(false);
   const [backend, setBackend] = useState('tri-jury');
   const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
   const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
@@ -51,6 +52,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   );
   const job = data?.job;
   const waiting = job?.status === 'queued' || job?.status === 'running';
+  const paused = job?.status === 'failed' && Boolean(job?.paused);
   const busy = submitting || waiting || Boolean(pendingJob);
   const plans = run.samples.filter((s) => s.status === 'completed').map((s) => runPlan(run, s));
   const visual = plans.filter((p) => p.mode === 'visual').length;
@@ -100,6 +102,35 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       setApiBaseUrl(preset.base_url);
       setApiModel(preset.model);
       setApiVisionMode(preset.vision_mode);
+    }
+  }
+
+  async function stopCurrent() {
+    if (!job?.job_id || controlling) return;
+    setControlling(true);
+    setError('');
+    try {
+      await requestStopTask('detect', job.job_id);
+      refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setControlling(false);
+    }
+  }
+
+  async function resumePaused() {
+    if (!job?.job_id || controlling) return;
+    setControlling(true);
+    setError('');
+    try {
+      await requestResumeTask('detect', job.job_id, { apiKey: apiKey.trim() || undefined });
+      setPendingJob(job.job_id);
+      refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setControlling(false);
     }
   }
 
@@ -266,6 +297,16 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                 {formatElapsed(job.started_at, nowMs)}
               </span>
             )}
+            {waiting && (
+              <button
+                type="button"
+                className="inline-stop-btn"
+                disabled={controlling}
+                onClick={stopCurrent}
+              >
+                {controlling ? 'Đang ngưng…' : 'Ngưng'}
+              </button>
+            )}
           </div>
           {waiting && (() => {
             const total = job.sample_ids.length || 0;
@@ -280,7 +321,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                 </p>
                 {indeterminate && mmhal && (
                   <p className="detect-running-note">
-                    Tiến độ được lưu và cộng dồn sau mỗi lô 8 mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
+                    Tiến độ được lưu và cộng dồn sau mỗi lô 4 mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
                   </p>
                 )}
                 <div
@@ -297,12 +338,34 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           })()}
         </div>
       )}
+      {paused && !busy && (
+        <div className="notice detect-status detect-paused" role="status">
+          <div className="detect-paused-head">
+            <UiIcon name="clock" size={16} />
+            <strong>Đã tạm ngưng lượt Detect</strong>
+            <span className="detect-paused-count">
+              {job.result?.attempted_count ?? 0}/{job.sample_ids.length} mẫu đã lưu
+            </span>
+          </div>
+          <p>{job.error || 'Các mẫu đã chạy theo lô vẫn được lưu an toàn. Bấm Tiếp tục để chạy nốt phần còn lại.'}</p>
+          <div className="detect-paused-actions">
+            <button
+              type="button"
+              className="primary inline-resume-btn"
+              disabled={controlling}
+              onClick={resumePaused}
+            >
+              {controlling ? 'Đang nối lại…' : 'Tiếp tục chạy phần còn lại'}
+            </button>
+          </div>
+        </div>
+      )}
       {job?.status === 'completed' && <p className="notice detect-status" role="status">
         Đã kiểm tra {job.result.processed_sample_ids.length} mẫu.
         {job.result.technical_error_count > 0 && ` Lỗi kỹ thuật ở ${job.result.technical_error_count} mẫu.`}
         {job.result.missing_inference_sample_ids.length > 0 && ` Còn ${job.result.missing_inference_sample_ids.length} mẫu thiếu đầu ra.`}
       </p>}
-      {(error || job?.error || pollError) && <p className="notice error detect-status" role="alert">{error || job?.error || pollError.message}</p>}
+      {(error || (!paused && job?.error) || pollError) && <p className="notice error detect-status" role="alert">{error || (!paused ? job?.error : '') || pollError.message}</p>}
     </section>
   );
 }

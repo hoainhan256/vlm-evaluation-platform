@@ -12,8 +12,11 @@ import { UiIcon } from './components/UiIcon.jsx';
 import {
   ACTIVITY_REFRESH_EVENT,
   formatElapsed,
+  getActivityControlTargetId,
   getActivityProgress,
   getActivityTargetHref,
+  requestResumeTask,
+  requestStopTask,
 } from './lib/activity.js';
 
 const BASE_TITLE = 'VLM Evaluation Lab';
@@ -48,17 +51,21 @@ function useHashRoute() {
   return [route, go];
 }
 
-function useActiveTasks() {
-  const [tasks, setTasks] = useState([]);
+function useActivityFeed() {
+  const [feed, setFeed] = useState({ active: [], paused: [] });
   useEffect(() => {
     if (backend.mode !== 'http') return undefined;
-    let active = true;
+    let mounted = true;
     async function poll() {
       try {
         const res = await fetch('/api/activity', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        if (active && Array.isArray(data.active)) setTasks(data.active);
+        if (!mounted) return;
+        setFeed({
+          active: Array.isArray(data.active) ? data.active : [],
+          paused: Array.isArray(data.paused) ? data.paused : [],
+        });
       } catch {
         // Keep last state silently during brief dev restarts.
       }
@@ -68,12 +75,12 @@ function useActiveTasks() {
     const timer = window.setInterval(poll, 3000);
     window.addEventListener(ACTIVITY_REFRESH_EVENT, onRefresh);
     return () => {
-      active = false;
+      mounted = false;
       window.clearInterval(timer);
       window.removeEventListener(ACTIVITY_REFRESH_EVENT, onRefresh);
     };
   }, []);
-  return tasks;
+  return feed;
 }
 
 function useNowTick(enabled) {
@@ -89,24 +96,35 @@ function useNowTick(enabled) {
 
 function App() {
   const [route, go] = useHashRoute();
-  const activeTasks = useActiveTasks();
+  const { active: activeTasks, paused: rawPausedTasks } = useActivityFeed();
+  const [dismissedKeys, setDismissedKeys] = useState(() => new Set());
+  const [busyTaskId, setBusyTaskId] = useState('');
+  const [activityError, setActivityError] = useState('');
   const nowMs = useNowTick(activeTasks.length > 0);
   const [currentRunId, setCurrentRunId] = useState('');
   const [detectFocus, setDetectFocus] = useState(null);
+
+  const pausedTasks = rawPausedTasks.filter(
+    (task) => !dismissedKeys.has(`${task.id}:${task.updated_at || ''}`),
+  );
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [route.view]);
 
   useEffect(() => {
-    if (!activeTasks.length) {
-      document.title = BASE_TITLE;
+    if (activeTasks.length > 0) {
+      const primary = activeTasks[0];
+      const { completed, total } = getActivityProgress(primary);
+      document.title = `(${activeTasks.length} đang chạy · ${completed}/${total}) ${BASE_TITLE}`;
       return;
     }
-    const primary = activeTasks[0];
-    const { completed, total } = getActivityProgress(primary);
-    document.title = `(${activeTasks.length} đang chạy · ${completed}/${total}) ${BASE_TITLE}`;
-  }, [activeTasks]);
+    if (pausedTasks.length > 0) {
+      document.title = `(${pausedTasks.length} tạm ngưng) ${BASE_TITLE}`;
+      return;
+    }
+    document.title = BASE_TITLE;
+  }, [activeTasks, pausedTasks]);
 
   const resumeTask = useCallback((task, { scrollOnly = false } = {}) => {
     if (!task) return;
@@ -135,13 +153,59 @@ function App() {
     }, 100);
   }, [go]);
 
+  const handleStopTask = useCallback(async (task) => {
+    setBusyTaskId(task.id);
+    setActivityError('');
+    try {
+      await requestStopTask(task.kind, getActivityControlTargetId(task));
+    } catch (err) {
+      setActivityError(err.message);
+    } finally {
+      setBusyTaskId('');
+    }
+  }, []);
+
+  const handleResumeTask = useCallback(async (task) => {
+    if (task.needs_api_key) {
+      setActivityError('Cần nhập lại API key trên trang lượt chạy để tiếp tục.');
+      resumeTask(task);
+      return;
+    }
+    setBusyTaskId(task.id);
+    setActivityError('');
+    try {
+      await requestResumeTask(task.kind, getActivityControlTargetId(task));
+      setDismissedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(`${task.id}:${task.updated_at || ''}`);
+        return next;
+      });
+    } catch (err) {
+      setActivityError(err.message);
+      if (err.needsApiKey) resumeTask(task);
+    } finally {
+      setBusyTaskId('');
+    }
+  }, [resumeTask]);
+
+  const handleDismissPaused = useCallback((task) => {
+    setDismissedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(`${task.id}:${task.updated_at || ''}`);
+      return next;
+    });
+  }, []);
+
   const activeByRoute = new Set(activeTasks.map((task) => task.route));
-  const primaryTask = activeTasks[0] ?? null;
-  const primaryElapsed = primaryTask ? formatElapsed(primaryTask.started_at, nowMs) : '';
+  const pausedByRoute = new Set(pausedTasks.map((task) => task.route));
+  const primaryTask = activeTasks[0] ?? pausedTasks[0] ?? null;
+  const primaryIsPaused = primaryTask?.status === 'paused';
+  const primaryElapsed = primaryTask && !primaryIsPaused ? formatElapsed(primaryTask.started_at, nowMs) : '';
   const primaryHref = primaryTask ? getActivityTargetHref(primaryTask) : '#';
+  const showRail = activeTasks.length > 0 || pausedTasks.length > 0 || Boolean(activityError);
 
   return (
-    <div className={`app-shell app-shell-${route.view}${activeTasks.length ? ' has-active-tasks' : ''}`}>
+    <div className={`app-shell app-shell-${route.view}${showRail ? ' has-active-tasks' : ''}`}>
       <header>
         <div className="masthead">
           <strong><UiIcon name="brain" size={20} className="brand-icon" />VLM Evaluation Lab</strong>
@@ -150,16 +214,18 @@ function App() {
               <a key={item.id} href={`#/${item.id}`} aria-current={route.view === item.id ? 'page' : undefined}>
                 <UiIcon name={item.icon} size={18} />
                 <span>{item.label}</span>
-                {activeByRoute.has(item.id) && (
+                {activeByRoute.has(item.id) ? (
                   <span className="nav-live-spinner" title="Đang có lượt chạy hoạt động" aria-label="Đang chạy" />
-                )}
+                ) : pausedByRoute.has(item.id) ? (
+                  <span className="nav-paused-dot" title="Có lượt đang tạm ngưng" aria-label="Tạm ngưng" />
+                ) : null}
               </a>
             ))}
           </nav>
           {primaryTask && (
             <a
               href={primaryHref}
-              className="sidebar-active-card"
+              className={`sidebar-active-card${primaryIsPaused ? ' is-paused' : ''}`}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
                 event.preventDefault();
@@ -167,27 +233,40 @@ function App() {
               }}
             >
               <span className="sidebar-active-top">
-                <span className="activity-spinner is-sm" aria-hidden="true" />
-                <span>Đang chạy ({activeTasks.length})</span>
+                {primaryIsPaused ? (
+                  <UiIcon name="clock" size={16} />
+                ) : (
+                  <span className="activity-spinner is-sm" aria-hidden="true" />
+                )}
+                <span>{primaryIsPaused ? `Tạm ngưng (${pausedTasks.length})` : `Đang chạy (${activeTasks.length})`}</span>
               </span>
               <strong className="sidebar-active-title">{primaryTask.title}</strong>
               <span className="sidebar-active-meta">
                 {primaryTask.completed}/{primaryTask.total} mẫu{primaryElapsed ? ` · ${primaryElapsed}` : ''}
               </span>
-              <span className="sidebar-active-cta">Mở trang lượt đang chạy →</span>
+              <span className="sidebar-active-cta">
+                {primaryIsPaused ? 'Mở để tiếp tục →' : 'Mở trang lượt đang chạy →'}
+              </span>
             </a>
           )}
         </div>
       </header>
-      {activeTasks.length > 0 && (
+      {showRail && (
         <div className="app-active-rail">
           <ActiveTasksBar
             tasks={activeTasks}
+            pausedTasks={pausedTasks}
             nowMs={nowMs}
+            busyTaskId={busyTaskId}
+            errorMessage={activityError}
             currentView={route.view}
             currentParam={route.param}
             currentRunId={currentRunId}
             onResume={resumeTask}
+            onStopTask={handleStopTask}
+            onResumeTask={handleResumeTask}
+            onDismissPaused={handleDismissPaused}
+            onClearError={() => setActivityError('')}
           />
         </div>
       )}

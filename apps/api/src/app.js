@@ -127,7 +127,7 @@ export function createApp(store, pilot = null, {
   // ====================================================
 
   if (pilot) app.use('/api', pilot.router);
-  app.get('/api/activity', (_request, response) => response.json({ active: [] }));
+  app.get('/api/activity', (_request, response) => response.json({ active: [], paused: [] }));
 
   // Tạo Job mới
 app.post('/api/jobs', async (request, response) => {

@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   formatElapsed,
+  getActivityControlTargetId,
   getActivityPhaseLabel,
   getActivityProgress,
+  getActivityResumeUrl,
+  getActivityStopUrl,
   getActivityTargetHref,
   isViewingActivityTask,
 } from '../src/lib/activity.js';
@@ -73,4 +76,15 @@ test('getActivityPhaseLabel explains loading state clearly', () => {
   assert.match(getActivityPhaseLabel({ kind: 'detect', status: 'running', completed: 8, total: 80 }), /còn lại/);
   assert.match(getActivityPhaseLabel({ kind: 'infer', status: 'queued', completed: 0, total: 5 }), /xếp hàng/);
   assert.match(getActivityPhaseLabel({ kind: 'judge', status: 'running', completed: 0, total: 10 }), /rubric/);
+  assert.match(getActivityPhaseLabel({ kind: 'detect', status: 'paused', completed: 4, total: 80 }), /tạm ngưng/);
+  assert.equal(getActivityProgress({ status: 'paused', completed: 0, total: 80 }).indeterminate, false);
+});
+
+test('stop/resume URL helpers map judge to run_id and detect/infer to job_id', () => {
+  const detect = { kind: 'detect', job_id: 'j-1', run_id: 'r-1' };
+  const judge = { kind: 'judge', job_id: 'jg-2', run_id: 'r-2' };
+  assert.equal(getActivityControlTargetId(detect), 'j-1');
+  assert.equal(getActivityControlTargetId(judge), 'r-2');
+  assert.equal(getActivityStopUrl('detect', getActivityControlTargetId(detect)), '/api/activity/detect/j-1/stop');
+  assert.equal(getActivityResumeUrl('judge', getActivityControlTargetId(judge)), '/api/activity/judge/r-2/resume');
 });
