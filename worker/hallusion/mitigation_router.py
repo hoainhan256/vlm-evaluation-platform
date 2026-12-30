@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 import math
 from pathlib import Path
+import re
 import statistics
 from typing import Any
 
@@ -16,6 +17,8 @@ from .decision_tree import classify_contract_a
 from .schemas import (
     FORBIDDEN_INFERENCE_KEYS,
     HallusionSchemaError,
+    _assert_finite_numbers,
+    _assert_no_forbidden_keys,
     atomic_write_json,
     atomic_write_text,
     guard_distinct_paths,
@@ -50,14 +53,12 @@ _U5_ZONE_ORDER: tuple[str, ...] = (
     "RED_NEEDS_REVIEW",
     "GUARD_UNTOUCHED",
 )
-_STRUCTURAL_OCR_CLAIM_TOKENS: tuple[str, ...] = (
-    "numeric range",
-    "table row pair",
-    " > ",
-    " < ",
-    " = ",
-    "equal",
+_EXPLICIT_OCR_TARGET_MARKERS: tuple[str, ...] = (
+    "explicit entity ",
+    "explicit target ",
+    "explicit numeric target ",
 )
+_STRUCTURAL_OCR_COMPARISON_RE = re.compile(r"\s(?:>|<|==|=)\s")
 
 _VALID_POLICIES = frozenset(
     {
@@ -814,7 +815,14 @@ def _fallback_classify_ocr_evidence_tier(
     finding = ocr_row.get("finding")
     claim = str(finding.get("claim") or "") if isinstance(finding, Mapping) else ""
     claim_lower = claim.lower()
-    is_struct = any(tok in claim_lower for tok in _STRUCTURAL_OCR_CLAIM_TOKENS)
+    if any(marker in claim_lower for marker in _EXPLICIT_OCR_TARGET_MARKERS):
+        is_struct = False
+    else:
+        is_struct = (
+            "numeric range" in claim_lower
+            or "table row pair" in claim_lower
+            or bool(_STRUCTURAL_OCR_COMPARISON_RE.search(claim_lower))
+        )
     if is_struct:
         return (
             "structural_positive",
@@ -926,6 +934,8 @@ def _validate_stage2_inputs(
         if unknown_vcd:
             raise ValueError(f"vcd_records contains unknown sample_id(s): {unknown_vcd[:5]}")
         for sid, v_rec in vcd_by_id.items():
+            _assert_no_forbidden_keys(v_rec, f"vcd_records[{sid}]")
+            _assert_finite_numbers(v_rec, f"vcd_records[{sid}]")
             b_rec = base_by_id[sid]
             for h_key, expected in (
                 ("model_id", model_id),
@@ -970,6 +980,20 @@ def _validate_stage2_inputs(
                 raise ValueError(
                     f"subcategory mismatch between baseline and PA-2 at {sid}"
                 )
+            if validated.get("mode") == "pa2_ocr_grounded":
+                for h_key, expected in (
+                    ("model_revision", model_revision),
+                    ("dataset_revision", dataset_revision),
+                ):
+                    if validated.get(h_key) != expected:
+                        raise ValueError(
+                            f"{h_key} mismatch between baseline ({expected!r}) and PA-2 ({validated.get(h_key)!r}) at {sid}"
+                        )
+                for field in ("category", "pair_key"):
+                    if b_rec.get(field) != validated.get(field):
+                        raise ValueError(
+                            f"{field} mismatch between baseline ({b_rec.get(field)!r}) and PA-2 ({validated.get(field)!r}) at {sid}"
+                        )
             pa2_by_id[sid] = validated
 
     perturb_by_id: dict[str, Mapping[str, Any]] = {}
@@ -979,6 +1003,8 @@ def _validate_stage2_inputs(
         if unknown_p:
             raise ValueError(f"perturb_records contains unknown sample_id(s): {unknown_p[:5]}")
         for sid, p_rec in perturb_by_id.items():
+            _assert_no_forbidden_keys(p_rec, f"perturb_records[{sid}]")
+            _assert_finite_numbers(p_rec, f"perturb_records[{sid}]")
             p_run = p_rec.get("run_id")
             if p_run is not None and base_run_id is not None and p_run != base_run_id:
                 raise ValueError(
@@ -1597,6 +1623,8 @@ def _evaluate_stage2_slice(
                     if (
                         c_row is not None
                         and not _is_source_label_conflict(rec)
+                        and not c_row["is_technical_error"]
+                        and not c_row["is_format_violation"]
                         and c_row["is_correct"] is not None
                     ):
                         zone_stats[zone]["scored"] += 1

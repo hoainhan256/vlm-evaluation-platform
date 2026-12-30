@@ -2384,5 +2384,276 @@ class TestStage2WebBridge(unittest.TestCase):
             self.assertFalse(s2_flags["pa2_records.jsonl"])
 
 
+class TestStage2CodeReviewFixes(unittest.TestCase):
+    def test_equality_claim_is_structural_and_explicit_entity_is_not_false_positive(self) -> None:
+        from worker.hallusion.mitigation_router import _fallback_classify_ocr_evidence_tier
+
+        eq_row = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "contradicted",
+            "evidence_lines": ["10", "12"],
+            "finding": {
+                "detector_id": "hb-ocr-v2",
+                "claim": "OCR evidence for 10 == 12 is contradicted.",
+                "verdict": "contradicted",
+                "evidence": "10; 12",
+            },
+        }
+        tier_eq, inferred_eq, _ = _fallback_classify_ocr_evidence_tier(eq_row, "yes")
+        self.assertEqual(tier_eq, "structural_positive")
+        self.assertEqual(inferred_eq, "no")
+
+        entity_equal_row = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": ["equal pay"],
+            "finding": {
+                "detector_id": "hb-ocr-v2",
+                "claim": "OCR evidence for explicit entity 'equal pay' is supported.",
+                "verdict": "supported",
+                "evidence": "equal pay",
+            },
+        }
+        tier_ent, inferred_ent, _ = _fallback_classify_ocr_evidence_tier(entity_equal_row, "yes")
+        self.assertEqual(tier_ent, "entity_positive")
+        self.assertEqual(inferred_ent, "yes")
+
+        target_gt_row = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": ["other text"],
+            "finding": {
+                "detector_id": "hb-ocr-v2",
+                "claim": "OCR evidence for explicit target 'a > b' is supported.",
+                "verdict": "supported",
+                "evidence": "other text",
+            },
+        }
+        tier_tgt, inferred_tgt, _ = _fallback_classify_ocr_evidence_tier(target_gt_row, "no")
+        self.assertEqual(tier_tgt, "negative_absence")
+        self.assertIsNone(inferred_tgt)
+
+    def test_format_violation_excluded_from_red_zone_scored_denominator(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.mitigation_router import build_stage2_mitigation_report
+        from worker.hallusion.splits import build_group_splits
+
+        base = deepcopy(build_fixture_contract_a())
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+
+        # Force every completed test visual sample to high confidence, then convert 1 into format_violation.
+        for r in base:
+            if splits.split_for_sample(r["sample_id"]) == "test" and r["visual_input"] > 0 and r["status"] == "completed":
+                r["raw_response"] = "Yes"
+                r["yes_no_probs"]["margin"] = 5.0
+                r["yes_no_probs"]["logit_yes"] = 5.0
+                r["yes_no_probs"]["logit_no"] = 0.0
+        target = next(
+            r for r in base
+            if splits.split_for_sample(r["sample_id"]) == "test"
+            and r["visual_input"] > 0 and r["status"] == "completed"
+        )
+        target["raw_response"] = "Yes or No, hard to tell"
+
+        report = build_stage2_mitigation_report(base, gt_map, splits, include_dev_oof=False)
+        red = report["presets"]["P10_C1_O_pos"]["test"]["risk_zones_visual"]["RED_NEEDS_REVIEW"]
+        # Only technical_error + our 1 format_violation are in RED_NEEDS_REVIEW -> scored MUST be 0.
+        self.assertGreaterEqual(red["count"], 1)
+        self.assertEqual(red["scored"], 0)
+
+    def test_strict_canonical_pa2_cross_checks_and_vcd_perturb_nan_gt_rejection(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_b,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.mitigation_router import (
+            fit_stage2_params_on_dev,
+            route_stage2_records,
+        )
+        from worker.hallusion.schemas import HallusionSchemaError
+        from worker.hallusion.splits import build_group_splits
+
+        base = build_fixture_contract_a()
+        vcd = build_fixture_contract_d()
+        perturb = build_fixture_contract_b()
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        params = {"b0": 0.0, "b_base": 0.0, "b_vcd": 0.0, "delta": 1.0, "b_pa2": 0.0}
+
+        sample_ocr = deepcopy(next(
+            r for r in base if r["visual_input"] > 0 and r["subcategory"] in {"ocr", "table"} and r["status"] == "completed"
+        ))
+        sample_ocr["mode"] = "pa2_ocr_grounded"
+        sample_ocr["ocr_lines_count"] = 1
+        sample_ocr["ocr_tags"] = ["BODY"]
+
+        # Mismatched model_revision on canonical PA-2 must fail.
+        bad_rev_pa2 = deepcopy(sample_ocr)
+        bad_rev_pa2["model_revision"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "model_revision"):
+            route_stage2_records(base, params, preset="P13_PA2_ocr_table", pa2_records=[bad_rev_pa2])
+
+        # Mismatched pair_key on canonical PA-2 must fail.
+        bad_pair_pa2 = deepcopy(sample_ocr)
+        bad_pair_pa2["pair_key"] = "DIFFERENT-PAIR"
+        with self.assertRaisesRegex(ValueError, "pair_key"):
+            route_stage2_records(base, params, preset="P13_PA2_ocr_table", pa2_records=[bad_pair_pa2])
+
+        # Non-finite margin or forbidden GT key in vcd_records must fail loudly.
+        bad_vcd_nan = deepcopy(vcd)
+        v_vis = next(r for r in bad_vcd_nan if r["visual_input"] > 0 and r["status"] == "completed")
+        v_vis["yes_no_probs"]["margin"] = float("inf")
+        with self.assertRaises(HallusionSchemaError):
+            route_stage2_records(base, params, preset="P13_Esel_O_pos", vcd_records=bad_vcd_nan)
+
+        bad_vcd_gt = deepcopy(vcd)
+        bad_vcd_gt[0]["gt_answer"] = "1"
+        with self.assertRaises(HallusionSchemaError):
+            route_stage2_records(base, params, preset="P13_Esel_O_pos", vcd_records=bad_vcd_gt)
+
+        # Non-finite margin or forbidden GT key in perturb_records must fail loudly.
+        bad_pert = deepcopy(perturb)
+        bad_pert[0]["gray"]["margin"] = float("nan")
+        with self.assertRaises(HallusionSchemaError):
+            fit_stage2_params_on_dev(base, gt_map, splits, perturb_records=bad_pert)
+
+    def test_nonzero_calibration_math_delta_gate_baseline_only_cli_and_bridge_precedence(self) -> None:
+        from copy import deepcopy
+        from worker.detect_hallusion import run_hallusion_detection
+        from worker.hallusion.fixtures import build_fixture_contract_a, build_fixture_contract_d, build_fixture_dataset_rows
+        from worker.hallusion.mitigation_router import (
+            main,
+            route_stage2_records,
+        )
+        from worker.hallusion.schemas import atomic_write_json, read_jsonl, write_jsonl
+        from worker.hallusion.splits import build_group_splits, save_splits_json
+
+        base = deepcopy(build_fixture_contract_a())
+        vcd = deepcopy(build_fixture_contract_d())
+
+        # Pick 2 visual chart samples (never OCR/PA-2) to test exact non-zero math inside & outside delta.
+        vis_non_ocr = [
+            r for r in base
+            if r["visual_input"] > 0 and r["subcategory"] not in {"ocr", "table"} and r["status"] == "completed"
+        ]
+        s_in = vis_non_ocr[0]
+        s_out = vis_non_ocr[1]
+        s_in["raw_response"] = "Yes"
+        s_in["yes_no_probs"]["margin"] = 1.75  # m_cal = 1.75 - 1.25 = +0.50 (|m_cal| <= delta=1.0 -> VCD invoked)
+        s_out["raw_response"] = "Yes"
+        s_out["yes_no_probs"]["margin"] = 3.25  # m_cal = 3.25 - 1.25 = +2.00 (|m_cal| > delta=1.0 -> VCD skipped)
+        for v in vcd:
+            if v["sample_id"] == s_in["sample_id"]:
+                v["raw_response"] = "No"
+                v["yes_no_probs"]["margin"] = -1.25  # m_vcd - b_vcd = -1.25 - 0.75 = -2.00 -> sc = 0.5*0.5 + 0.5*(-2.0) = -0.75 -> "no"
+
+        s_ocr = next(
+            r for r in base if r["visual_input"] > 0 and r["subcategory"] == "ocr" and r["status"] == "completed"
+        )
+        s_ocr["raw_response"] = "Yes"
+        pa2_one = deepcopy(s_ocr)
+        pa2_one["mode"] = "pa2_ocr_grounded"
+        pa2_one["ocr_lines_count"] = 2
+        pa2_one["ocr_tags"] = ["LARGE_TITLE", "BODY"]
+        pa2_one["yes_no_probs"] = {
+            "p_yes": 0.562177,
+            "p_no": 0.437823,
+            "p_yes_raw": 0.562177,
+            "p_no_raw": 0.437823,
+            "logit_yes": 0.25,
+            "logit_no": 0.0,
+            "margin": 0.25,  # sc = 0.25 - 0.50 = -0.25 -> "no"
+        }
+
+        params = {"b0": 0.40, "b_base": 1.25, "b_vcd": 0.75, "delta": 1.0, "b_pa2": 0.50}
+
+        # P08: sc = 1.75 - 0.40 = +1.35
+        r_p08 = {r["sample_id"]: r for r in route_stage2_records(base, params, preset="P08_C0_O_pos")}
+        self.assertAlmostEqual(r_p08[s_in["sample_id"]]["stage2_routing"]["cal_score"], 1.35, places=6)
+        self.assertEqual(r_p08[s_in["sample_id"]]["stage2_routing"]["verified_decision"], "yes")
+
+        # P10: sc = 1.75 - 1.25 = +0.50
+        r_p10 = {r["sample_id"]: r for r in route_stage2_records(base, params, preset="P10_C1_O_pos")}
+        self.assertAlmostEqual(r_p10[s_in["sample_id"]]["stage2_routing"]["cal_score"], 0.50, places=6)
+        self.assertEqual(r_p10[s_in["sample_id"]]["stage2_routing"]["risk_zone"], "YELLOW_MITIGATE")
+
+        # P13: s_in invokes VCD (sc = -0.75 -> "no"), s_out skips VCD (sc = +2.00 -> "yes")
+        r_p13 = {r["sample_id"]: r for r in route_stage2_records(base, params, preset="P13_Esel_O_pos", vcd_records=vcd)}
+        self.assertTrue(r_p13[s_in["sample_id"]]["stage2_routing"]["vcd_invoked"])
+        self.assertAlmostEqual(r_p13[s_in["sample_id"]]["stage2_routing"]["cal_score"], -0.75, places=6)
+        self.assertEqual(r_p13[s_in["sample_id"]]["stage2_routing"]["verified_decision"], "no")
+        self.assertEqual(r_p13[s_in["sample_id"]]["raw_response"], "No")
+        self.assertIsNone(r_p13[s_in["sample_id"]]["yes_no_probs"])
+
+        self.assertFalse(r_p13[s_out["sample_id"]]["stage2_routing"]["vcd_invoked"])
+        self.assertAlmostEqual(r_p13[s_out["sample_id"]]["stage2_routing"]["cal_score"], 2.00, places=6)
+        self.assertEqual(r_p13[s_out["sample_id"]]["stage2_routing"]["risk_zone"], "GREEN_AUTO_ACCEPT")
+
+        # P13+PA2: sc = 0.25 - 0.50 = -0.25 -> "no", RED_NEEDS_REVIEW
+        r_pa2 = {
+            r["sample_id"]: r
+            for r in route_stage2_records(base, params, preset="P13_PA2_ocr_table", vcd_records=vcd, pa2_records=[pa2_one])
+        }
+        self.assertTrue(r_pa2[s_ocr["sample_id"]]["stage2_routing"]["pa2_invoked"])
+        self.assertAlmostEqual(r_pa2[s_ocr["sample_id"]]["stage2_routing"]["cal_score"], -0.25, places=6)
+        self.assertEqual(r_pa2[s_ocr["sample_id"]]["stage2_routing"]["verified_decision"], "no")
+        self.assertEqual(r_pa2[s_ocr["sample_id"]]["stage2_routing"]["risk_zone"], "RED_NEEDS_REVIEW")
+
+        # Baseline-only CLI --stage2 --no-oof renders markdown cleanly without Full Honest section.
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_base = write_jsonl(tmp_dir / "base.jsonl", base)
+            p_ds = tmp_dir / "hb.json"
+            p_ds.write_text(json.dumps(build_fixture_dataset_rows()), encoding="utf-8")
+            p_splits = save_splits_json(splits, tmp_dir / "splits.json")
+            out_json = tmp_dir / "s2.json"
+            out_md = tmp_dir / "s2.md"
+            main([
+                "--stage2",
+                "--no-oof",
+                "--baseline", str(p_base),
+                "--dataset", str(p_ds),
+                "--splits", str(p_splits),
+                "--output-json", str(out_json),
+                "--output-md", str(out_md),
+            ])
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("Frozen Test Split Comparison", md_text)
+            self.assertNotIn("Full Honest Comparison", md_text)
+
+        # Web Bridge: routed_stage2_default.jsonl precedence + model_revision mismatch check.
+        bridge_helper = TestStage2WebBridge()
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, art_dir = bridge_helper._build_stage2_bridge_fixture(Path(tmp), include_stage2=True)
+            # Add routed_stage2_default.jsonl alongside routed_stage2_P13_PA2_ocr_table.jsonl
+            p13_rows = read_jsonl(art_dir / "routed_stage2_P13_PA2_ocr_table.jsonl")
+            write_jsonl(art_dir / "routed_stage2_default.jsonl", p13_rows)
+            res = run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+            self.assertEqual(res["run_summary"]["stage2_mitigation"]["active_routed_file"], "routed_stage2_default.jsonl")
+
+            # Mismatched model_revision on stage2_mitigation_report.json must raise ValueError.
+            rep_path = art_dir / "stage2_mitigation_report.json"
+            bad_rep = json.loads(rep_path.read_text(encoding="utf-8"))
+            bad_rep["model"]["revision"] = "deadbeef" * 5
+            atomic_write_json(rep_path, bad_rep)
+            with self.assertRaisesRegex(ValueError, "model_revision"):
+                run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
+
+
 if __name__ == "__main__":
     unittest.main()
