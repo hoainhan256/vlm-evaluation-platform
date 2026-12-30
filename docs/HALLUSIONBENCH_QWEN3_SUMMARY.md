@@ -365,7 +365,17 @@ Qwen3-VL-4B:
   `qAcc` so với P13 nên không được khuyến nghị cho Qwen3.
 - **Cập nhật Stage 2 Option A (commits `d28d378`–`523b05a`):** spec/plan Stage 2 và code Option A
   đã có trên repo (`mitigation_router.py --stage2`, `P13` mặc định, `P13_PA2_ocr_table` opt-in,
-  U5 risk gate); phần PA-2 runtime/runner (Task 4) đang được triển khai theo plan. Báo cáo tổng
+  U5 risk gate). Task 4 (PA-2 runtime/runner) đã hoàn tất phần code và test CPU trên fixture giả
+  lập: `build_pa2_ocr_grounded_prompt` lọc `conf >= 0.55`, gắn `LARGE_TITLE` (`h_rel >= 0.08`) /
+  `BODY` (`0.03 <= h_rel < 0.08`) / `SMALL_FINEPRINT` (`h_rel < 0.03`), sắp xếp theo
+  `(area_rel, h_rel, conf)`, tối đa 20 dòng, fallback `- (no confident text detected)`;
+  `runner.py --mode pa2` chỉ chạy `v in {1, 2}` và `subcategory in {"ocr", "table"}`, cache OCR
+  nguyên tỷ lệ riêng `pa2_ocr_cache/<sha256>.json` (`width`, `height`, `lines`, kiểm chứng ảnh
+  nhỏ `200×150` không bị phóng `2×`), hỗ trợ `--sample-ids-file` (JSON/text, giao `--split` trước
+  `--offset/--limit`, resume) và `audit` partial VCD (`--allow-partial-vcd`). Kiểm chứng:
+  `worker/tests` `307` tests OK (riêng `TestPa2PromptAndSelectiveRunner` `6/6` OK), `d05/tests`
+  `14` OK, `d03.test_mmhal_jury` `9` OK, `npm test` `33/33`, `npm run build` OK, fixture demo OK;
+  chưa chạy model/OCR thật cho PA-2 vì chờ artifact Stage 2 của nhóm. Báo cáo tổng
   hợp v2 của nhóm ghi nhận router Option A hiện hành đạt `38.80%` cho cả `P13_Esel_O_pos` và
   `P13_PA2_ocr_table` trên Qwen3 (BalAcc tăng lên `70.48%`); chênh lệch so với `38.17%` ở bảng
   trên là do track Kaggle độc lập dùng bước fit/calibration riêng, cùng kết luận P13 mặc định
