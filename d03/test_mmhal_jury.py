@@ -190,6 +190,44 @@ class TestMMHalJury(unittest.TestCase):
         client.chat("sys", {"q": "second"})
         self.assertEqual(seen_models, ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"])
 
+    def test_gemini_503_high_demand_auto_falls_back_to_equivalent_flash_lite(self):
+        import json
+        from d03 import mmhal_api as api_det
+
+        seen_models: list[str] = []
+
+        def fake_get(url, headers, timeout):
+            return 200, json.dumps({
+                "data": [
+                    {"id": "models/gemini-flash-latest"},
+                    {"id": "models/gemini-2.5-flash-lite"},
+                ]
+            })
+
+        def fake_post(url, headers, payload, timeout):
+            model = payload["model"]
+            seen_models.append(model)
+            if model == "gemini-flash-latest":
+                return 503, '{"error":{"code":503,"message":"This model is currently experiencing high demand."}}'
+            return 200, json.dumps({
+                "choices": [{"message": {"content": '{"main":"correct","reason":"ok","hallucinations":[]}'}}]
+            })
+
+        client = api_det.Models(
+            provider="gemini",
+            model="gemini-flash-latest",
+            api_key="test-key",
+            load_dino=False,
+            http_post=fake_post,
+            http_get=fake_get,
+        )
+        out = client.chat("sys", {"q": "hi"})
+        self.assertIn("hallucinations", out)
+        # Retried gemini-flash-latest once, then switched to equivalent-cost gemini-2.5-flash-lite
+        self.assertEqual(seen_models, ["gemini-flash-latest", "gemini-flash-latest", "gemini-2.5-flash-lite"])
+        self.assertEqual(client.model_name, "gemini-2.5-flash-lite")
+        self.assertEqual(client.fallback_from, "gemini-flash-latest")
+
     def test_verify_tiebreak_reuse_skips_stage1_models_and_runs_only_slot3(self):
         prior_row = {
             "sample_id": "mmhal-002",

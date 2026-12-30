@@ -262,7 +262,7 @@ def _post_chat_completion(
     state = model_state if model_state is not None else {}
     active_model = str(state.get("active_model") or model)
     status, raw = _send(active_model)
-    if api_det.is_model_unavailable(status, raw) and api_det.is_gemini_endpoint(provider, base_url):
+    if api_det.should_fallback_gemini_model(status, raw) and api_det.is_gemini_endpoint(provider, base_url):
         failed: set[str] = state.setdefault("failed_models", set())
         failed.add(active_model)
         candidates, discovered = api_det.resolve_gemini_fallback_models(
@@ -282,7 +282,7 @@ def _post_chat_completion(
                 active_model = cand
                 status, raw = c_status, c_raw
                 break
-            if api_det.is_model_unavailable(c_status, c_raw):
+            if api_det.should_fallback_gemini_model(c_status, c_raw):
                 failed.add(cand)
                 status, raw = c_status, c_raw
                 continue
@@ -291,7 +291,7 @@ def _post_chat_completion(
             break
         else:
             raise EvaluationError(
-                f"Model `{active_model}` bị đóng băng hoặc không khả dụng (HTTP {status}) và không tìm được "
+                f"Model `{active_model}` bị đóng băng hoặc quá tải (HTTP {status}) và không tìm được "
                 f"model Gemini Flash tương đương (đã thử: {', '.join(tried)}): {raw[:300]}"
             )
 

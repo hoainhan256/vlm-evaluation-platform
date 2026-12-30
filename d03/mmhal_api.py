@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -70,6 +71,12 @@ _EXCLUDED_FLASH_TOKENS = (
 _VERSION_RE = re.compile(r"gemini-(\d+)(?:\.(\d+))?", re.I)
 
 
+_MODEL_OVERLOADED_RE = re.compile(
+    r"(?:high\s+demand|overloaded|temporarily\s+unavailable|service\s+unavailable|UNAVAILABLE)",
+    re.I,
+)
+
+
 def is_gemini_endpoint(provider: str | None, base_url: str | None) -> bool:
     prov = (provider or "").strip().lower()
     url = (base_url or "").strip().lower()
@@ -82,6 +89,18 @@ def is_model_unavailable(status: int, raw: str = "") -> bool:
     if status == 400 and _MODEL_UNAVAILABLE_RE.search(raw or ""):
         return True
     return False
+
+
+def is_model_overloaded(status: int, raw: str = "") -> bool:
+    if status in (503, 504, 529):
+        return True
+    if status == 500 and _MODEL_OVERLOADED_RE.search(raw or ""):
+        return True
+    return False
+
+
+def should_fallback_gemini_model(status: int, raw: str = "") -> bool:
+    return is_model_unavailable(status, raw) or is_model_overloaded(status, raw)
 
 
 def rank_same_cost_gemini_models(discovered_ids: list[str], failed_models: set[str] | None = None) -> list[str]:
@@ -410,8 +429,12 @@ class Models:
 
         active_model = self.model_name
         status, raw = _send_once(active_model)
+        if is_model_overloaded(status, raw):
+            if self._http_post == self._default_http_post:
+                time.sleep(1.5)
+            status, raw = _send_once(active_model)
 
-        if is_model_unavailable(status, raw) and is_gemini_endpoint(self.provider, self.base_url):
+        if should_fallback_gemini_model(status, raw) and is_gemini_endpoint(self.provider, self.base_url):
             original_model = active_model
             self._failed_models.add(original_model)
             candidates, discovered = resolve_gemini_fallback_models(
@@ -433,7 +456,7 @@ class Models:
                     active_model = cand
                     status, raw = c_status, c_raw
                     break
-                if is_model_unavailable(c_status, c_raw):
+                if should_fallback_gemini_model(c_status, c_raw):
                     self._failed_models.add(cand)
                     status, raw = c_status, c_raw
                     continue
@@ -441,8 +464,9 @@ class Models:
                 status, raw = c_status, c_raw
                 break
             else:
+                reason_txt = "quá tải tạm thời" if is_model_overloaded(status, raw) else "bị đóng băng hoặc không khả dụng"
                 raise APIRequestError(
-                    f"Model `{original_model}` bị đóng băng hoặc không khả dụng (HTTP {status}) và không tìm được "
+                    f"Model `{original_model}` {reason_txt} (HTTP {status}) và không tìm được "
                     f"model Gemini Flash tương đương khả dụng (đã thử: {', '.join(tried)}): {raw[:200]}",
                     status=status,
                     body=raw[:400],

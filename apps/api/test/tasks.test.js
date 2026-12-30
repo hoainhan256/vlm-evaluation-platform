@@ -147,7 +147,7 @@ test('MMHal Tri-Jury v1 supports local Gemma-4 and API tie-breaker (Gemini) with
   }
 });
 
-test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, flags legacy 404 tie-breaks, and passes --prior-sidecar', async () => {
+test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, preserves all disagreements across batches, and passes --prior-sidecar', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mmhal-reuse-'));
   try {
     const run = {
@@ -156,7 +156,8 @@ test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, flags le
       dataset: { id: 'mmhal' },
       samples: [
         { ...sample('Agree?', null), sample_id: 'mmhal-000', findings: [], image_ref: 'img0', response: 'Yellow.' },
-        { ...sample('Disagree?', null), sample_id: 'mmhal-002', findings: [], image_ref: 'img2', response: 'Right stool.' },
+        { ...sample('Disagree 1?', null), sample_id: 'mmhal-002', findings: [], image_ref: 'img2', response: 'Right stool.' },
+        { ...sample('Disagree 2?', null), sample_id: 'mmhal-005', findings: [], image_ref: 'img5', response: 'Clear sky.' },
       ],
     };
     const bytes = Buffer.from(JSON.stringify(run));
@@ -196,9 +197,20 @@ test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, flags le
                 },
                 findings: [{ detector_id: 'mmhal-tri-jury-api-v1', claim: '[other] Right stool', verdict: 'uncertain', evidence: 'stale' }],
               },
+              {
+                sample_id: 'mmhal-005',
+                error: null,
+                audit: {
+                  outcome: 'limited',
+                  errors: ['gemma4: APIRequestError: API lỗi HTTP 404 (gemini-2.5-flash)'],
+                  jury: { route: 'tie_break_clean', final_flag: false, tiebreaker_invoked: true, votes: { v10: false, internvl: true, tiebreaker: false } },
+                },
+                findings: [{ detector_id: 'mmhal-tri-jury-api-v1', claim: '[scene] Clear sky', verdict: 'uncertain', evidence: 'stale' }],
+              },
             ],
           });
         }
+        const sid = calls.length === 2 ? 'mmhal-002' : 'mmhal-005';
         return JSON.stringify({
           detector_id: 'mmhal-tri-jury-api-v1',
           model_id: 'qwen3 + internvl + gemini:gemini-flash-latest',
@@ -206,53 +218,55 @@ test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, flags le
           missing_inference_sample_ids: [],
           rows: [
             {
-              sample_id: 'mmhal-002',
+              sample_id: sid,
               error: null,
               audit: {
                 outcome: 'regional',
                 errors: [],
                 jury: { route: 'tie_break_flag', final_flag: true, tiebreaker_invoked: true, votes: { v10: true, internvl: false, tiebreaker: true } },
               },
-              findings: [{ detector_id: 'mmhal-tri-jury-api-v1', claim: '[other] Right stool', verdict: 'contradicted', evidence: 'Left stool' }],
+              findings: [{ detector_id: 'mmhal-tri-jury-api-v1', claim: `[other] ${sid}`, verdict: 'contradicted', evidence: 'Fixed' }],
             },
           ],
         });
       },
     });
 
-    await detector.execute({ run, bytes, fingerprint: fp }, ['mmhal-000', 'mmhal-002'], {
+    await detector.execute({ run, bytes, fingerprint: fp }, ['mmhal-000', 'mmhal-002', 'mmhal-005'], {
       backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
       api_model: 'gemini-2.5-flash', api_vision_mode: 'api_vision', api_key: 'AIza-test',
     });
 
-    // Reading with the new model preset keeps Stage-1 agreed mmhal-000 valid, while surfacing mmhal-002 as error!
+    // Reading with new model keeps mmhal-000 clean AND preserves mmhal-002/mmhal-005 with explicit error (so remaining=2).
     const state = await detector.read(run, {
       backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
       api_model: 'gemini-flash-latest', api_vision_mode: 'api_vision',
     });
-    assert.equal(state.rows.length, 1);
-    assert.equal(state.rows[0].sample_id, 'mmhal-000');
-    assert.equal(state.rows[0].error, null);
+    assert.equal(state.rows.length, 3);
+    assert.equal(state.rows.find((r) => r.sample_id === 'mmhal-000').error, null);
+    assert.match(state.rows.find((r) => r.sample_id === 'mmhal-002').error, /HTTP 404/);
+    assert.match(state.rows.find((r) => r.sample_id === 'mmhal-005').error, /HTTP 404/);
 
-    // Reading with original model surfaces legacy swallowed 404 as explicit row.error!
-    const stateOld = await detector.read(run, {
-      backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      api_model: 'gemini-2.5-flash', api_vision_mode: 'api_vision',
-    });
-    assert.match(stateOld.rows.find((r) => r.sample_id === 'mmhal-002').error, /HTTP 404/);
-
-    // Re-running only mmhal-002 passes --prior-sidecar and keeps mmhal-000 intact under new config_key!
+    // Batch 1 re-runs mmhal-002 with --prior-sidecar and MUST NOT erase mmhal-005's Stage-1 votes!
     await detector.execute({ run, bytes, fingerprint: fp }, ['mmhal-002'], {
       backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
       api_model: 'gemini-flash-latest', api_vision_mode: 'api_vision', api_key: 'AIza-test',
     });
-    assert.ok(calls[1].includes('--prior-sidecar'), 'Expected --prior-sidecar when reusing Stage-1 disagreement');
+    assert.ok(calls[1].includes('--prior-sidecar'), 'Batch 1 must receive --prior-sidecar');
+
+    // Batch 2 re-runs mmhal-005 and MUST ALSO receive --prior-sidecar (no GPU reload)!
+    await detector.execute({ run, bytes, fingerprint: fp }, ['mmhal-005'], {
+      backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      api_model: 'gemini-flash-latest', api_vision_mode: 'api_vision', api_key: 'AIza-test',
+    });
+    assert.ok(calls[2].includes('--prior-sidecar'), 'Batch 2 must still receive --prior-sidecar');
+
     const after = await detector.read(run, {
       backend: 'tri-jury-api', api_provider: 'gemini', api_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
       api_model: 'gemini-flash-latest', api_vision_mode: 'api_vision',
     });
-    assert.equal(after.rows.length, 2);
-    assert.equal(after.rows.find((r) => r.sample_id === 'mmhal-002').audit.jury.route, 'tie_break_flag');
+    assert.equal(after.rows.length, 3);
+    assert.equal(after.rows.filter((r) => !r.error).length, 3);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

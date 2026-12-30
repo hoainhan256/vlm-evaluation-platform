@@ -120,12 +120,20 @@ export function createPilotDetector({ root, invoke }) {
         const sample = byId.get(row.sample_id);
         if (!sample) continue;
         const exactMatch = row.input_signature === sampleSignature(run, sample, context, sigKey);
-        const stage1ReuseMatch = !exactMatch
+        const stage1AgreedMatch = !exactMatch
           && Boolean(savedKey)
           && row.input_signature === sampleSignature(run, sample, context, savedKey)
           && isStage1AgreedRow(row);
-        if (!exactMatch && !stage1ReuseMatch) continue;
-        const effectiveError = detectRowError(row);
+        const stage1DisagreeMatch = !exactMatch
+          && !stage1AgreedMatch
+          && Boolean(savedKey)
+          && row.input_signature === sampleSignature(run, sample, context, savedKey)
+          && isReusableStage1Disagreement(row);
+        if (!exactMatch && !stage1AgreedMatch && !stage1DisagreeMatch) continue;
+        const effectiveError = detectRowError(row)
+          || (stage1DisagreeMatch
+            ? 'Model API đã đổi — cần chạy lại giám khảo phân xử Slot 3 (tái sử dụng vòng 1).'
+            : null);
         rows.push(effectiveError && !row.error ? { ...row, error: effectiveError } : row);
       }
       return { ...saved, rows };
@@ -263,7 +271,7 @@ export function createPilotDetector({ root, invoke }) {
       result.model_revision ??= previous?.model_revision ?? null;
       const rows = new Map((previous?.rows ?? []).map((row) => [
         row.sample_id,
-        isStage1AgreedRow(row) && byId.has(row.sample_id)
+        (isStage1AgreedRow(row) || isReusableStage1Disagreement(row)) && byId.has(row.sample_id)
           ? { ...row, input_signature: sampleSignature(run, byId.get(row.sample_id), context, cfgKey) }
           : row,
       ]));
