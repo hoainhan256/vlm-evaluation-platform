@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+import math
 from pathlib import Path
+import statistics
 from typing import Any
 
 from worker.datasets.base import DatasetAdapterError
@@ -17,12 +20,44 @@ from .schemas import (
     atomic_write_text,
     guard_distinct_paths,
     read_jsonl,
+    validate_pa2_record,
     write_jsonl,
 )
 from .splits import SplitAssignment, canonical_group_id, load_splits_json
 
+try:
+    from .ocr_check import classify_ocr_evidence_tier as _ocr_classify_tier
+except ImportError:  # pragma: no cover - fallback until Task 2 is merged
+    _ocr_classify_tier = None
+
 TAU_GRID: tuple[float, ...] = tuple(round(0.10 + 0.05 * i, 2) for i in range(17))
 PARETO_BUDGETS: tuple[float, ...] = (0.25, 0.40, 0.50, 0.60, 1.00)
+
+STAGE2_PRESETS: tuple[str, ...] = (
+    "P08_C0_O_pos",
+    "P10_C1_O_pos",
+    "P13_Esel_O_pos",
+    "P13_PA2_ocr_table",
+)
+BIAS_GRID: tuple[float, ...] = tuple(round(-2.5 + 0.25 * i, 2) for i in range(25))
+DELTA_GRID: tuple[float, ...] = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+U5_DEFAULT_GREEN_MIN: float = 1.5
+U5_DEFAULT_YELLOW_MIN: float = 0.5
+_U5_ZONE_ORDER: tuple[str, ...] = (
+    "GREEN_VERIFIED",
+    "GREEN_AUTO_ACCEPT",
+    "YELLOW_MITIGATE",
+    "RED_NEEDS_REVIEW",
+    "GUARD_UNTOUCHED",
+)
+_STRUCTURAL_OCR_CLAIM_TOKENS: tuple[str, ...] = (
+    "numeric range",
+    "table row pair",
+    " > ",
+    " < ",
+    " = ",
+    "equal",
+)
 
 _VALID_POLICIES = frozenset(
     {
@@ -754,14 +789,1185 @@ def render_selective_mitigation_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _fallback_classify_ocr_evidence_tier(
+    ocr_row: Mapping[str, Any] | None,
+    parsed_base: str | None,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    if not isinstance(ocr_row, Mapping) or parsed_base not in {"yes", "no"}:
+        return ("none", None, None)
+    sub = str(ocr_row.get("subcategory") or "").strip().lower()
+    if sub not in {"ocr", "table"}:
+        return ("none", None, None)
+    vis_raw = ocr_row.get("visual_input")
+    if isinstance(vis_raw, bool) or vis_raw not in {1, 2}:
+        return ("none", None, None)
+    if ocr_row.get("status") != "evaluated":
+        return ("none", None, None)
+    verdict = ocr_row.get("verdict")
+    if verdict not in {"supported", "contradicted"}:
+        return ("none", None, None)
+    ev_lines = ocr_row.get("evidence_lines")
+    if not isinstance(ev_lines, list) or not ev_lines:
+        return ("none", None, None)
+
+    inferred = parsed_base if verdict == "supported" else ("no" if parsed_base == "yes" else "yes")
+    finding = ocr_row.get("finding")
+    claim = str(finding.get("claim") or "") if isinstance(finding, Mapping) else ""
+    claim_lower = claim.lower()
+    is_struct = any(tok in claim_lower for tok in _STRUCTURAL_OCR_CLAIM_TOKENS)
+    if is_struct:
+        return (
+            "structural_positive",
+            inferred,
+            {
+                "ocr_verdict": verdict,
+                "rule": "structural_numeric_table",
+                "claim": claim[:180],
+                "evidence_lines": [str(x) for x in ev_lines[:4]],
+            },
+        )
+    if inferred == "yes":
+        return (
+            "entity_positive",
+            "yes",
+            {
+                "ocr_verdict": verdict,
+                "rule": "positive_presence",
+                "claim": claim[:180],
+                "evidence_lines": [str(x) for x in ev_lines[:4]],
+            },
+        )
+    return ("negative_absence", None, None)
+
+
+def _classify_ocr_tier(
+    ocr_row: Mapping[str, Any] | None,
+    parsed_base: str | None,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    if _ocr_classify_tier is not None:
+        return _ocr_classify_tier(ocr_row, parsed_base)
+    return _fallback_classify_ocr_evidence_tier(ocr_row, parsed_base)
+
+
+def _normalize_gt_label(value: Any, sid: str) -> str:
+    if hasattr(value, "reference"):
+        value = value.reference
+    elif isinstance(value, Mapping):
+        for key in ("gt_answer", "reference", "reference_answer", "ground_truth", "label"):
+            if key in value and value[key] is not None:
+                value = value[key]
+                break
+    raw = str(value).strip().lower()
+    if raw in {"1", "yes"}:
+        return "yes"
+    if raw in {"0", "no"}:
+        return "no"
+    raise ValueError(f"Invalid HallusionBench ground-truth label {value!r} for {sid}")
+
+
+def _extract_finite_margin(record: Mapping[str, Any] | None) -> float | None:
+    if not isinstance(record, Mapping):
+        return None
+    if record.get("status") != "completed":
+        return None
+    probs = record.get("yes_no_probs")
+    if not isinstance(probs, Mapping):
+        return None
+    margin = probs.get("margin")
+    if isinstance(margin, bool) or not isinstance(margin, (int, float)):
+        return None
+    val = float(margin)
+    return val if math.isfinite(val) else None
+
+
+def _is_source_label_conflict(record: Mapping[str, Any]) -> bool:
+    return str(record.get("data_quality_flag") or "").strip() == "source_label_conflict"
+
+
+def _validate_stage2_inputs(
+    baseline_records: Sequence[Mapping[str, Any]],
+    *,
+    vcd_records: Sequence[Mapping[str, Any]] | None = None,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    pa2_records: Sequence[Mapping[str, Any]] | None = None,
+    perturb_records: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[
+    dict[str, Mapping[str, Any]],
+    dict[str, Mapping[str, Any]],
+    dict[str, Mapping[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, Mapping[str, Any]],
+]:
+    base_by_id = _index_by_sample_id(baseline_records, "baseline_records")
+    if not baseline_records:
+        return base_by_id, {}, {}, {}, {}
+
+    first = baseline_records[0]
+    model_id = first.get("model_id")
+    model_revision = first.get("model_revision")
+    dataset_revision = first.get("dataset_revision")
+    base_run_id = first.get("run_id")
+
+    for sid, b_rec in base_by_id.items():
+        for h_key, expected in (
+            ("model_id", model_id),
+            ("model_revision", model_revision),
+            ("dataset_revision", dataset_revision),
+        ):
+            if b_rec.get(h_key) != expected:
+                raise ValueError(
+                    f"Inconsistent {h_key} in baseline_records at {sid}: {b_rec.get(h_key)!r} != {expected!r}"
+                )
+
+    vcd_by_id: dict[str, Mapping[str, Any]] = {}
+    if vcd_records:
+        vcd_by_id = _index_by_sample_id(vcd_records, "vcd_records")
+        unknown_vcd = sorted(set(vcd_by_id) - set(base_by_id))
+        if unknown_vcd:
+            raise ValueError(f"vcd_records contains unknown sample_id(s): {unknown_vcd[:5]}")
+        for sid, v_rec in vcd_by_id.items():
+            b_rec = base_by_id[sid]
+            for h_key, expected in (
+                ("model_id", model_id),
+                ("model_revision", model_revision),
+                ("dataset_revision", dataset_revision),
+            ):
+                if v_rec.get(h_key) != expected:
+                    raise ValueError(
+                        f"{h_key} mismatch between baseline ({expected!r}) and VCD ({v_rec.get(h_key)!r}) at {sid}"
+                    )
+            for field in ("visual_input", "category", "subcategory", "pair_key"):
+                if b_rec.get(field) != v_rec.get(field):
+                    raise ValueError(
+                        f"{field} mismatch between baseline ({b_rec.get(field)!r}) and VCD ({v_rec.get(field)!r}) at {sid}"
+                    )
+
+    ocr_by_id: dict[str, Mapping[str, Any]] = {}
+    if ocr_results:
+        ocr_by_id = _index_by_sample_id(ocr_results, "ocr_results")
+        for sid, o_rec in ocr_by_id.items():
+            o_run = o_rec.get("run_id")
+            if o_run is not None and base_run_id is not None and o_run != base_run_id:
+                raise ValueError(
+                    f"run_id mismatch between baseline ({base_run_id!r}) and OCR ({o_run!r}) at {sid!r}"
+                )
+
+    pa2_by_id: dict[str, dict[str, Any]] = {}
+    if pa2_records:
+        raw_pa2_by_id = _index_by_sample_id(pa2_records, "pa2_records")
+        unknown_pa2 = sorted(set(raw_pa2_by_id) - set(base_by_id))
+        if unknown_pa2:
+            raise ValueError(f"pa2_records contains unknown sample_id(s): {unknown_pa2[:5]}")
+        expected_mid = str(model_id) if isinstance(model_id, str) and model_id.strip() else None
+        for sid, p_rec in raw_pa2_by_id.items():
+            validated = validate_pa2_record(p_rec, expected_model_id=expected_mid)
+            b_rec = base_by_id[sid]
+            if int(validated["visual_input"]) != int(b_rec["visual_input"]):
+                raise ValueError(
+                    f"visual_input mismatch between baseline and PA-2 at {sid}"
+                )
+            if str(validated["subcategory"]).strip().lower() != str(b_rec.get("subcategory") or "").strip().lower():
+                raise ValueError(
+                    f"subcategory mismatch between baseline and PA-2 at {sid}"
+                )
+            pa2_by_id[sid] = validated
+
+    perturb_by_id: dict[str, Mapping[str, Any]] = {}
+    if perturb_records:
+        perturb_by_id = _index_by_sample_id(perturb_records, "perturb_records")
+        unknown_p = sorted(set(perturb_by_id) - set(base_by_id))
+        if unknown_p:
+            raise ValueError(f"perturb_records contains unknown sample_id(s): {unknown_p[:5]}")
+        for sid, p_rec in perturb_by_id.items():
+            p_run = p_rec.get("run_id")
+            if p_run is not None and base_run_id is not None and p_run != base_run_id:
+                raise ValueError(
+                    f"run_id mismatch between baseline ({base_run_id!r}) and perturb ({p_run!r}) at {sid!r}"
+                )
+
+    return base_by_id, vcd_by_id, ocr_by_id, pa2_by_id, perturb_by_id
+
+
+def risk_zone_from_score(
+    abs_score: float | None,
+    *,
+    is_guard: bool = False,
+    is_ocr_verified: bool = False,
+    green_min: float = U5_DEFAULT_GREEN_MIN,
+    yellow_min: float = U5_DEFAULT_YELLOW_MIN,
+) -> str:
+    if (
+        isinstance(green_min, bool)
+        or isinstance(yellow_min, bool)
+        or not isinstance(green_min, (int, float))
+        or not isinstance(yellow_min, (int, float))
+        or not math.isfinite(green_min)
+        or not math.isfinite(yellow_min)
+        or yellow_min < 0.0
+        or green_min < yellow_min
+    ):
+        raise ValueError(
+            f"Invalid U5 thresholds: green_min={green_min!r}, yellow_min={yellow_min!r} "
+            "(require finite green_min >= yellow_min >= 0.0)"
+        )
+    if is_guard:
+        return "GUARD_UNTOUCHED"
+    if is_ocr_verified:
+        return "GREEN_VERIFIED"
+    if abs_score is None or isinstance(abs_score, bool) or not math.isfinite(abs_score):
+        return "RED_NEEDS_REVIEW"
+    score = abs(float(abs_score))
+    if score >= float(green_min):
+        return "GREEN_AUTO_ACCEPT"
+    if score >= float(yellow_min):
+        return "YELLOW_MITIGATE"
+    return "RED_NEEDS_REVIEW"
+
+
+def _fit_best_bias(margin_gt_pairs: Sequence[tuple[float, str]]) -> float:
+    if not margin_gt_pairs:
+        return 0.0
+    best_b = 0.0
+    best_key: tuple[int, float, float] | None = None
+    for b in BIAS_GRID:
+        correct = sum(
+            1 for margin, gt in margin_gt_pairs if ("yes" if (margin - b) >= 0.0 else "no") == gt
+        )
+        key = (correct, -abs(b), -b)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_b = float(b)
+    return best_b
+
+
+def _route_stage2_with_maps(
+    baseline_records: Sequence[Mapping[str, Any]],
+    params: Mapping[str, Any],
+    *,
+    preset: str,
+    vcd_by_id: Mapping[str, Mapping[str, Any]],
+    ocr_by_id: Mapping[str, Mapping[str, Any]],
+    pa2_by_id: Mapping[str, Mapping[str, Any]],
+    green_min: float = U5_DEFAULT_GREEN_MIN,
+    yellow_min: float = U5_DEFAULT_YELLOW_MIN,
+) -> list[dict[str, Any]]:
+    if preset not in STAGE2_PRESETS:
+        raise ValueError(f"Unsupported Stage 2 preset {preset!r}; expected one of {list(STAGE2_PRESETS)}")
+    # Validate U5 thresholds upfront even on empty inputs.
+    risk_zone_from_score(0.0, green_min=green_min, yellow_min=yellow_min)
+
+    b0 = float(params.get("b0", 0.0))
+    b_base = float(params.get("b_base", 0.0))
+    b_vcd = float(params.get("b_vcd", 0.0))
+    delta = float(params.get("delta", 0.0))
+    b_pa2 = float(params.get("b_pa2", 0.0))
+
+    routed: list[dict[str, Any]] = []
+    for raw_base in baseline_records:
+        out_rec = _strip_forbidden_keys(raw_base)
+        sid = str(out_rec["sample_id"])
+        vis = int(out_rec["visual_input"])
+        sub = str(out_rec.get("subcategory") or "").strip().lower()
+        status = str(out_rec.get("status") or "")
+        orig_raw_response = out_rec.get("raw_response")
+        out_rec["baseline_raw_response"] = orig_raw_response
+        parsed_base = parse_yes_no(orig_raw_response) if status == "completed" else None
+
+        # Tier 0: GUARD (v=0, technical_error, format_violation)
+        if vis == 0:
+            out_rec["stage2_routing"] = {
+                "preset": preset,
+                "action_source": "guard_passthrough",
+                "verified_decision": parsed_base,
+                "baseline_pred": parsed_base,
+                "cal_score": None,
+                "risk_zone": "GUARD_UNTOUCHED",
+                "vcd_invoked": False,
+                "pa2_invoked": False,
+                "ocr_evidence_tier": "none",
+                "guard_reason": "v0_preserved",
+            }
+            out_rec["routing_decision"] = {
+                "policy": preset,
+                "selected_source": "baseline",
+                "vcd_invoked": False,
+                "pa2_invoked": False,
+                "reason_code": "guard_passthrough",
+                "ocr_warning": False,
+                "tau": None,
+            }
+            routed.append(out_rec)
+            continue
+
+        if status != "completed" or parsed_base is None:
+            guard_reason = "technical_error" if status != "completed" else "format_violation"
+            out_rec["stage2_routing"] = {
+                "preset": preset,
+                "action_source": "guard_passthrough",
+                "verified_decision": None,
+                "baseline_pred": None,
+                "cal_score": None,
+                "risk_zone": "RED_NEEDS_REVIEW",
+                "vcd_invoked": False,
+                "pa2_invoked": False,
+                "ocr_evidence_tier": "none",
+                "guard_reason": guard_reason,
+            }
+            out_rec["routing_decision"] = {
+                "policy": preset,
+                "selected_source": "baseline",
+                "vcd_invoked": False,
+                "pa2_invoked": False,
+                "reason_code": "guard_passthrough",
+                "ocr_warning": False,
+                "tau": None,
+            }
+            routed.append(out_rec)
+            continue
+
+        # Tier 1: OCR / PA-2 (strictly v in {1, 2} and sub in {"ocr", "table"}; NEVER "chart")
+        ocr_tier = "none"
+        ocr_inferred: str | None = None
+        if sub in {"ocr", "table"}:
+            ocr_tier, ocr_inferred, _ = _classify_ocr_tier(ocr_by_id.get(sid), parsed_base)
+
+        action_source: str | None = None
+        verified_decision: str | None = None
+        cal_score: float | None = None
+        risk_zone: str | None = None
+        vcd_invoked = False
+        pa2_invoked = False
+
+        if sub in {"ocr", "table"}:
+            if preset == "P13_PA2_ocr_table":
+                if ocr_tier == "structural_positive" and ocr_inferred in {"yes", "no"}:
+                    action_source = "ocr_u4_structural"
+                    verified_decision = ocr_inferred
+                    cal_score = None
+                    risk_zone = risk_zone_from_score(
+                        None, is_ocr_verified=True, green_min=green_min, yellow_min=yellow_min
+                    )
+                else:
+                    m_pa2 = _extract_finite_margin(pa2_by_id.get(sid))
+                    if m_pa2 is not None:
+                        sc = m_pa2 - b_pa2
+                        action_source = "pa2_ocr_grounded_prompt"
+                        verified_decision = "yes" if sc >= 0.0 else "no"
+                        cal_score = round(sc, 6)
+                        pa2_invoked = True
+                        risk_zone = risk_zone_from_score(
+                            abs(sc), green_min=green_min, yellow_min=yellow_min
+                        )
+                    elif ocr_tier == "entity_positive" and ocr_inferred in {"yes", "no"}:
+                        # Builder Call #5: graceful fallback to O_pos when PA-2 record is missing/failed.
+                        action_source = "ocr_u4_positive_evidence"
+                        verified_decision = ocr_inferred
+                        cal_score = None
+                        risk_zone = risk_zone_from_score(
+                            None, is_ocr_verified=True, green_min=green_min, yellow_min=yellow_min
+                        )
+            else:
+                if ocr_tier in {"structural_positive", "entity_positive"} and ocr_inferred in {"yes", "no"}:
+                    action_source = "ocr_u4_positive_evidence"
+                    verified_decision = ocr_inferred
+                    cal_score = None
+                    risk_zone = risk_zone_from_score(
+                        None, is_ocr_verified=True, green_min=green_min, yellow_min=yellow_min
+                    )
+
+        # Tier 2: Missing/non-finite baseline margin fallback
+        if action_source is None:
+            m_base = _extract_finite_margin(out_rec)
+            if m_base is None:
+                out_rec["stage2_routing"] = {
+                    "preset": preset,
+                    "action_source": "degraded_passthrough",
+                    "verified_decision": parsed_base,
+                    "baseline_pred": parsed_base,
+                    "cal_score": None,
+                    "risk_zone": "RED_NEEDS_REVIEW",
+                    "vcd_invoked": False,
+                    "pa2_invoked": False,
+                    "ocr_evidence_tier": ocr_tier,
+                    "guard_reason": "missing_or_nonfinite_margin",
+                }
+                out_rec["routing_decision"] = {
+                    "policy": preset,
+                    "selected_source": "baseline",
+                    "vcd_invoked": False,
+                    "pa2_invoked": False,
+                    "reason_code": "degraded_passthrough",
+                    "ocr_warning": ocr_tier in {"structural_positive", "entity_positive"},
+                    "tau": None,
+                }
+                routed.append(out_rec)
+                continue
+
+            # Tier 3: Zero-label calibration (P08_C0_O_pos)
+            if preset == "P08_C0_O_pos":
+                sc = m_base - b0
+                action_source = "c0_zero_label_calib"
+                verified_decision = "yes" if sc >= 0.0 else "no"
+                cal_score = round(sc, 6)
+                risk_zone = risk_zone_from_score(
+                    abs(sc), green_min=green_min, yellow_min=yellow_min
+                )
+            else:
+                # Tier 4: Dev-calibrated C1 + Selective VCD Esel
+                m_cal = m_base - b_base
+                m_vcd = _extract_finite_margin(vcd_by_id.get(sid))
+                if (
+                    preset in {"P13_Esel_O_pos", "P13_PA2_ocr_table"}
+                    and delta > 0.0
+                    and abs(m_cal) <= delta
+                    and m_vcd is not None
+                ):
+                    sc = 0.5 * m_cal + 0.5 * (m_vcd - b_vcd)
+                    action_source = "esel_selective_vcd"
+                    verified_decision = "yes" if sc >= 0.0 else "no"
+                    cal_score = round(sc, 6)
+                    vcd_invoked = True
+                    risk_zone = risk_zone_from_score(
+                        abs(sc), green_min=green_min, yellow_min=yellow_min
+                    )
+                else:
+                    action_source = "c1_dev_calibrated"
+                    verified_decision = "yes" if m_cal >= 0.0 else "no"
+                    cal_score = round(m_cal, 6)
+                    vcd_invoked = False
+                    risk_zone = risk_zone_from_score(
+                        abs(m_cal), green_min=green_min, yellow_min=yellow_min
+                    )
+
+        assert action_source is not None and verified_decision in {"yes", "no"} and risk_zone is not None
+        out_rec["raw_response"] = "Yes" if verified_decision == "yes" else "No"
+        if (
+            action_source
+            in {
+                "ocr_u4_structural",
+                "ocr_u4_positive_evidence",
+                "esel_selective_vcd",
+                "pa2_ocr_grounded_prompt",
+            }
+            or verified_decision != parsed_base
+        ):
+            out_rec["yes_no_probs"] = None
+
+        if action_source in {"ocr_u4_structural", "ocr_u4_positive_evidence"}:
+            legacy_source = "ocr_override"
+        elif action_source == "esel_selective_vcd":
+            legacy_source = "vcd"
+        elif action_source == "pa2_ocr_grounded_prompt":
+            legacy_source = "pa2_ocr_grounded"
+        else:
+            legacy_source = "baseline"
+
+        out_rec["stage2_routing"] = {
+            "preset": preset,
+            "action_source": action_source,
+            "verified_decision": verified_decision,
+            "baseline_pred": parsed_base,
+            "cal_score": cal_score,
+            "risk_zone": risk_zone,
+            "vcd_invoked": vcd_invoked,
+            "pa2_invoked": pa2_invoked,
+            "ocr_evidence_tier": ocr_tier,
+            "guard_reason": None,
+        }
+        out_rec["routing_decision"] = {
+            "policy": preset,
+            "selected_source": legacy_source,
+            "vcd_invoked": vcd_invoked,
+            "pa2_invoked": pa2_invoked,
+            "reason_code": action_source,
+            "ocr_warning": ocr_tier in {"structural_positive", "entity_positive"},
+            "tau": None,
+        }
+        routed.append(out_rec)
+
+    return routed
+
+
+def fit_stage2_params_on_dev(
+    baseline_records: Sequence[Mapping[str, Any]],
+    dataset_samples: Mapping[str, Any] | Sequence[Any],
+    splits: SplitAssignment,
+    *,
+    vcd_records: Sequence[Mapping[str, Any]] | None = None,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    pa2_records: Sequence[Mapping[str, Any]] | None = None,
+    perturb_records: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if not baseline_records:
+        raise ValueError("Cannot fit Stage 2 parameters on empty baseline_records")
+    _, vcd_by_id, ocr_by_id, pa2_by_id, perturb_by_id = _validate_stage2_inputs(
+        baseline_records,
+        vcd_records=vcd_records,
+        ocr_results=ocr_results,
+        pa2_records=pa2_records,
+        perturb_records=perturb_records,
+    )
+    gt_raw = _build_ground_truth_map(dataset_samples)
+    dev_base = [r for r in baseline_records if _split_for_record(r, splits) == "dev"]
+    if not dev_base:
+        raise ValueError("Cannot fit Stage 2 parameters on empty dev split")
+
+    dev_gt_norm: dict[str, str] = {}
+    for rec in dev_base:
+        sid = str(rec["sample_id"])
+        if sid not in gt_raw:
+            raise ValueError(f"Missing ground-truth answer for dev sample {sid!r}")
+        dev_gt_norm[sid] = _normalize_gt_label(gt_raw[sid], sid)
+
+    # 1) b0 (zero-label): max(0.0, median(gray.margin)) on dev visual completed rows (excl. conflict)
+    gray_margins: list[float] = []
+    base_pairs: list[tuple[float, str]] = []
+    vcd_pairs: list[tuple[float, str]] = []
+    pa2_pairs: list[tuple[float, str]] = []
+
+    for rec in dev_base:
+        sid = str(rec["sample_id"])
+        vis = int(rec["visual_input"])
+        if vis == 0 or _is_source_label_conflict(rec):
+            continue
+        gt = dev_gt_norm[sid]
+
+        p_rec = perturb_by_id.get(sid)
+        if isinstance(p_rec, Mapping) and p_rec.get("status") == "completed":
+            gray = p_rec.get("gray")
+            if isinstance(gray, Mapping):
+                gm = gray.get("margin")
+                if not isinstance(gm, bool) and isinstance(gm, (int, float)) and math.isfinite(gm):
+                    gray_margins.append(float(gm))
+
+        m_base = _extract_finite_margin(rec)
+        if m_base is not None:
+            base_pairs.append((m_base, gt))
+
+        m_vcd = _extract_finite_margin(vcd_by_id.get(sid))
+        if m_vcd is not None:
+            vcd_pairs.append((m_vcd, gt))
+
+        sub = str(rec.get("subcategory") or "").strip().lower()
+        if sub in {"ocr", "table"}:
+            m_pa2 = _extract_finite_margin(pa2_by_id.get(sid))
+            if m_pa2 is not None:
+                pa2_pairs.append((m_pa2, gt))
+
+    b0 = round(max(0.0, float(statistics.median(gray_margins))), 6) if gray_margins else 0.0
+    b_base = _fit_best_bias(base_pairs)
+    vcd_dev_available = len(vcd_pairs) > 0
+    b_vcd = _fit_best_bias(vcd_pairs) if vcd_dev_available else 0.0
+    pa2_dev_available = len(pa2_pairs) > 0
+    b_pa2 = _fit_best_bias(pa2_pairs) if pa2_dev_available else 0.0
+
+    # 4) delta: full P13_Esel_O_pos evaluation on dev maximizing clean_qAcc, tie-break smallest delta, highest clean_aAcc
+    best_delta = 0.0
+    if vcd_dev_available:
+        best_key: tuple[float, float, float] | None = None
+        for d in DELTA_GRID:
+            cand_params = {"b0": b0, "b_base": b_base, "b_vcd": b_vcd, "delta": d, "b_pa2": b_pa2}
+            routed_dev = _route_stage2_with_maps(
+                dev_base,
+                cand_params,
+                preset="P13_Esel_O_pos",
+                vcd_by_id=vcd_by_id,
+                ocr_by_id=ocr_by_id,
+                pa2_by_id={},
+            )
+            _, summary = classify_contract_a(
+                routed_dev, dev_gt_norm, split_assignment=splits, strict_contract_a=False
+            )
+            clean_q = float(summary["clean_metrics"]["qAcc"])
+            clean_a = float(summary["clean_metrics"]["aAcc"])
+            key = (clean_q, -float(d), clean_a)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_delta = float(d)
+
+    return {
+        "b0": b0,
+        "b_base": b_base,
+        "b_vcd": b_vcd,
+        "delta": best_delta,
+        "b_pa2": b_pa2,
+        "vcd_dev_available": vcd_dev_available,
+        "pa2_dev_available": pa2_dev_available,
+        "dev_counts": {
+            "total_dev": len(dev_base),
+            "visual_base_fitted": len(base_pairs),
+            "visual_vcd_fitted": len(vcd_pairs),
+            "visual_pa2_fitted": len(pa2_pairs),
+            "visual_gray_fitted": len(gray_margins),
+        },
+    }
+
+
+def route_stage2_records(
+    baseline_records: Sequence[Mapping[str, Any]],
+    params: Mapping[str, Any],
+    *,
+    preset: str = "P13_Esel_O_pos",
+    vcd_records: Sequence[Mapping[str, Any]] | None = None,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    pa2_records: Sequence[Mapping[str, Any]] | None = None,
+    green_min: float = U5_DEFAULT_GREEN_MIN,
+    yellow_min: float = U5_DEFAULT_YELLOW_MIN,
+) -> list[dict[str, Any]]:
+    _, vcd_by_id, ocr_by_id, pa2_by_id, _ = _validate_stage2_inputs(
+        baseline_records,
+        vcd_records=vcd_records,
+        ocr_results=ocr_results,
+        pa2_records=pa2_records,
+    )
+    return _route_stage2_with_maps(
+        baseline_records,
+        params,
+        preset=preset,
+        vcd_by_id=vcd_by_id,
+        ocr_by_id=ocr_by_id,
+        pa2_by_id=pa2_by_id,
+        green_min=green_min,
+        yellow_min=yellow_min,
+    )
+
+
+def export_selective_vcd_candidate_ids(
+    baseline_records: Sequence[Mapping[str, Any]],
+    params: Mapping[str, Any],
+    *,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    splits: SplitAssignment | None = None,
+    target_split: str | None = "test",
+) -> list[str]:
+    delta = float(params.get("delta", 0.0))
+    if delta <= 0.0:
+        return []
+    b_base = float(params.get("b_base", 0.0))
+    ocr_by_id = _index_by_sample_id(ocr_results, "ocr_results") if ocr_results else {}
+
+    candidates: list[str] = []
+    for rec in baseline_records:
+        sid = str(rec["sample_id"])
+        if splits is not None and target_split is not None:
+            if _split_for_record(rec, splits) != target_split:
+                continue
+        if int(rec["visual_input"]) == 0:
+            continue
+        if rec.get("status") != "completed":
+            continue
+        parsed_base = parse_yes_no(rec.get("raw_response"))
+        if parsed_base is None:
+            continue
+        sub = str(rec.get("subcategory") or "").strip().lower()
+        if sub in {"ocr", "table"}:
+            tier, inferred, _ = _classify_ocr_tier(ocr_by_id.get(sid), parsed_base)
+            if tier in {"structural_positive", "entity_positive"} and inferred in {"yes", "no"}:
+                continue
+        m_base = _extract_finite_margin(rec)
+        if m_base is None:
+            continue
+        if abs(m_base - b_base) <= delta:
+            candidates.append(sid)
+    return candidates
+
+
+def _mcnemar_exact_two_sided(fixed: int, broken: int) -> float:
+    n = fixed + broken
+    if n <= 0:
+        return 1.0
+    k = min(fixed, broken)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) * (0.5 ** n)
+    return min(1.0, round(2.0 * tail, 12))
+
+
+def _compute_bal_acc_and_mcc(causes: Sequence[Mapping[str, Any]]) -> tuple[float, float]:
+    tp = tn = fp = fn = 0
+    for c in causes:
+        if c["is_technical_error"] or c["is_format_violation"]:
+            continue
+        gt = c["gt_answer"]
+        pred = c["parsed_pred"]
+        if gt not in {"yes", "no"} or pred not in {"yes", "no"}:
+            continue
+        if gt == "yes" and pred == "yes":
+            tp += 1
+        elif gt == "no" and pred == "no":
+            tn += 1
+        elif gt == "no" and pred == "yes":
+            fp += 1
+        elif gt == "yes" and pred == "no":
+            fn += 1
+    tpr = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    tnr = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+    bal_acc = 0.5 * (tpr + tnr)
+    denom = math.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
+    mcc = ((tp * tn) - (fp * fn)) / denom if denom > 0.0 else 0.0
+    return round(bal_acc, 6), round(mcc, 6)
+
+
+def _evaluate_stage2_slice(
+    routed_records: Sequence[Mapping[str, Any]],
+    base_causes_slice: Sequence[Mapping[str, Any]],
+    gt_map: Mapping[str, Any],
+    splits: SplitAssignment,
+    *,
+    vcd_by_id: Mapping[str, Mapping[str, Any]],
+    pa2_by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    if not routed_records:
+        return {
+            "total_records": 0,
+            "visual_count": 0,
+            "qAcc": 0.0,
+            "fAcc": 0.0,
+            "aAcc": 0.0,
+            "clean_qAcc": 0.0,
+            "clean_fAcc": 0.0,
+            "clean_aAcc": 0.0,
+            "bal_acc": 0.0,
+            "mcc": 0.0,
+            "fixed": 0,
+            "broken": 0,
+            "net": 0,
+            "mcnemar_p": 1.0,
+            "vcd_invoked_count": 0,
+            "pa2_invoked_count": 0,
+            "extra_gpu_ms": 0.0,
+            "v0_violations": 0,
+            "chart_ocr_or_pa2_violations": 0,
+            "action_counts": {},
+            "risk_zones_visual": {},
+        }
+
+    cand_causes, cand_summary = classify_contract_a(
+        routed_records, gt_map, split_assignment=splits, strict_contract_a=False
+    )
+    trans = _compute_transitions(base_causes_slice, cand_causes)
+    bal_acc, mcc = _compute_bal_acc_and_mcc(cand_causes)
+    causes_by_id = {c["sample_id"]: c for c in cand_causes}
+
+    visual_rows = [r for r in routed_records if int(r["visual_input"]) > 0]
+    vcd_invoked = 0
+    pa2_invoked = 0
+    extra_gpu_ms = 0.0
+    v0_violations = 0
+    chart_violations = 0
+    action_counts: Counter[str] = Counter()
+    zone_stats: dict[str, dict[str, int]] = {
+        z: {"count": 0, "scored": 0, "correct": 0}
+        for z in ("GREEN_VERIFIED", "GREEN_AUTO_ACCEPT", "YELLOW_MITIGATE", "RED_NEEDS_REVIEW")
+    }
+
+    for rec in routed_records:
+        sid = str(rec["sample_id"])
+        vis = int(rec["visual_input"])
+        sub = str(rec.get("subcategory") or "").strip().lower()
+        s2 = rec.get("stage2_routing")
+        if isinstance(s2, Mapping):
+            act = str(s2.get("action_source", "baseline"))
+            action_counts[act] += 1
+            if bool(s2.get("vcd_invoked")):
+                vcd_invoked += 1
+                v_rec = vcd_by_id.get(sid)
+                if isinstance(v_rec, Mapping) and isinstance(v_rec.get("elapsed_ms"), (int, float)):
+                    extra_gpu_ms += float(v_rec["elapsed_ms"])
+            if bool(s2.get("pa2_invoked")):
+                pa2_invoked += 1
+                p_rec = pa2_by_id.get(sid)
+                if isinstance(p_rec, Mapping) and isinstance(p_rec.get("elapsed_ms"), (int, float)):
+                    extra_gpu_ms += float(p_rec["elapsed_ms"])
+            if vis == 0 and (
+                act != "guard_passthrough"
+                or bool(s2.get("vcd_invoked"))
+                or bool(s2.get("pa2_invoked"))
+                or s2.get("risk_zone") != "GUARD_UNTOUCHED"
+            ):
+                v0_violations += 1
+            if sub == "chart" and (
+                act in {"ocr_u4_structural", "ocr_u4_positive_evidence", "pa2_ocr_grounded_prompt"}
+                or bool(s2.get("pa2_invoked"))
+            ):
+                chart_violations += 1
+            if vis > 0:
+                zone = str(s2.get("risk_zone", "RED_NEEDS_REVIEW"))
+                if zone in zone_stats:
+                    zone_stats[zone]["count"] += 1
+                    c_row = causes_by_id.get(sid)
+                    if (
+                        c_row is not None
+                        and not _is_source_label_conflict(rec)
+                        and c_row["is_correct"] is not None
+                    ):
+                        zone_stats[zone]["scored"] += 1
+                        if c_row["is_correct"]:
+                            zone_stats[zone]["correct"] += 1
+
+    risk_zones_visual: dict[str, dict[str, Any]] = {}
+    for z, st in zone_stats.items():
+        risk_zones_visual[z] = {
+            "count": st["count"],
+            "scored": st["scored"],
+            "correct": st["correct"],
+            "accuracy": round(st["correct"] / st["scored"], 6) if st["scored"] > 0 else None,
+        }
+
+    fixed = trans["fixed"]
+    broken = trans["broken"]
+    return {
+        "total_records": len(routed_records),
+        "visual_count": len(visual_rows),
+        "qAcc": round(float(cand_summary["metrics"]["qAcc"]), 6),
+        "fAcc": round(float(cand_summary["metrics"]["fAcc"]), 6),
+        "aAcc": round(float(cand_summary["metrics"]["aAcc"]), 6),
+        "clean_qAcc": round(float(cand_summary["clean_metrics"]["qAcc"]), 6),
+        "clean_fAcc": round(float(cand_summary["clean_metrics"]["fAcc"]), 6),
+        "clean_aAcc": round(float(cand_summary["clean_metrics"]["aAcc"]), 6),
+        "bal_acc": bal_acc,
+        "mcc": mcc,
+        "fixed": fixed,
+        "broken": broken,
+        "net": fixed - broken,
+        "mcnemar_p": _mcnemar_exact_two_sided(fixed, broken),
+        "vcd_invoked_count": vcd_invoked,
+        "pa2_invoked_count": pa2_invoked,
+        "extra_gpu_ms": round(extra_gpu_ms, 3),
+        "v0_violations": v0_violations,
+        "chart_ocr_or_pa2_violations": chart_violations,
+        "action_counts": dict(sorted(action_counts.items())),
+        "risk_zones_visual": risk_zones_visual,
+    }
+
+
+def _make_baseline_stage2_records(
+    baseline_records: Sequence[Mapping[str, Any]],
+    *,
+    green_min: float,
+    yellow_min: float,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for raw in baseline_records:
+        rec = _strip_forbidden_keys(raw)
+        rec["baseline_raw_response"] = rec.get("raw_response")
+        vis = int(rec["visual_input"])
+        status = str(rec.get("status") or "")
+        parsed = parse_yes_no(rec.get("raw_response")) if status == "completed" else None
+        m = _extract_finite_margin(rec)
+        if vis == 0:
+            zone = "GUARD_UNTOUCHED"
+        elif status != "completed" or parsed is None or m is None:
+            zone = "RED_NEEDS_REVIEW"
+        else:
+            zone = risk_zone_from_score(abs(m), green_min=green_min, yellow_min=yellow_min)
+        rec["stage2_routing"] = {
+            "preset": "baseline",
+            "action_source": "guard_passthrough" if vis == 0 else "baseline",
+            "verified_decision": parsed,
+            "baseline_pred": parsed,
+            "cal_score": round(m, 6) if m is not None else None,
+            "risk_zone": zone,
+            "vcd_invoked": False,
+            "pa2_invoked": False,
+            "ocr_evidence_tier": "none",
+            "guard_reason": "v0_preserved" if vis == 0 else None,
+        }
+        rows.append(rec)
+    return rows
+
+
+def _build_dev_oof_routed_by_preset(
+    dev_base: Sequence[Mapping[str, Any]],
+    gt_map: Mapping[str, Any],
+    *,
+    vcd_by_id: Mapping[str, Mapping[str, Any]],
+    ocr_by_id: Mapping[str, Mapping[str, Any]],
+    pa2_by_id: Mapping[str, Mapping[str, Any]],
+    perturb_by_id: Mapping[str, Mapping[str, Any]],
+    oof_folds: int,
+    green_min: float,
+    yellow_min: float,
+) -> dict[str, list[dict[str, Any]]]:
+    dev_groups = sorted({canonical_group_id(r) for r in dev_base})
+    k = max(2, min(int(oof_folds), len(dev_groups))) if len(dev_groups) >= 2 else 1
+    out_by_preset: dict[str, dict[str, dict[str, Any]]] = {p: {} for p in STAGE2_PRESETS}
+
+    if k == 1:
+        # Degenerate tiny fixture (<2 dev groups): route with zero params to avoid leakage.
+        zero_params = {"b0": 0.0, "b_base": 0.0, "b_vcd": 0.0, "delta": 0.0, "b_pa2": 0.0}
+        for preset in STAGE2_PRESETS:
+            routed = _route_stage2_with_maps(
+                dev_base, zero_params, preset=preset,
+                vcd_by_id=vcd_by_id, ocr_by_id=ocr_by_id, pa2_by_id=pa2_by_id,
+                green_min=green_min, yellow_min=yellow_min,
+            )
+            for row in routed:
+                out_by_preset[preset][str(row["sample_id"])] = row
+    else:
+        for fold_idx in range(k):
+            val_groups = {g for i, g in enumerate(dev_groups) if i % k == fold_idx}
+            train_groups = set(dev_groups) - val_groups
+            train_rows = [r for r in dev_base if canonical_group_id(r) in train_groups]
+            val_rows = [r for r in dev_base if canonical_group_id(r) in val_groups]
+            fold_split = SplitAssignment(
+                schema_version="1.0",
+                seed=42,
+                dev_ratio=0.0,
+                dev_group_ids=tuple(sorted(train_groups)),
+                test_group_ids=tuple(sorted(val_groups)),
+                group_to_split={
+                    **{g: "dev" for g in train_groups},
+                    **{g: "test" for g in val_groups},
+                },
+                sample_to_split={
+                    **{str(r["sample_id"]): "dev" for r in train_rows},
+                    **{str(r["sample_id"]): "test" for r in val_rows},
+                },
+                strata_summary={},
+            )
+            train_ids = {str(r["sample_id"]) for r in train_rows}
+            fold_params = fit_stage2_params_on_dev(
+                train_rows,
+                gt_map,
+                fold_split,
+                vcd_records=[vcd_by_id[s] for s in train_ids if s in vcd_by_id] or None,
+                ocr_results=[ocr_by_id[s] for s in train_ids if s in ocr_by_id] or None,
+                pa2_records=[pa2_by_id[s] for s in train_ids if s in pa2_by_id] or None,
+                perturb_records=[perturb_by_id[s] for s in train_ids if s in perturb_by_id] or None,
+            )
+            for preset in STAGE2_PRESETS:
+                routed_val = _route_stage2_with_maps(
+                    val_rows,
+                    fold_params,
+                    preset=preset,
+                    vcd_by_id=vcd_by_id,
+                    ocr_by_id=ocr_by_id,
+                    pa2_by_id=pa2_by_id,
+                    green_min=green_min,
+                    yellow_min=yellow_min,
+                )
+                for row in routed_val:
+                    out_by_preset[preset][str(row["sample_id"])] = row
+
+    return {
+        preset: [out_by_preset[preset][str(r["sample_id"])] for r in dev_base]
+        for preset in STAGE2_PRESETS
+    }
+
+
+def build_stage2_mitigation_report(
+    baseline_records: Sequence[Mapping[str, Any]],
+    dataset_samples: Mapping[str, Any] | Sequence[Any],
+    splits: SplitAssignment,
+    *,
+    vcd_records: Sequence[Mapping[str, Any]] | None = None,
+    ocr_results: Sequence[Mapping[str, Any]] | None = None,
+    pa2_records: Sequence[Mapping[str, Any]] | None = None,
+    perturb_records: Sequence[Mapping[str, Any]] | None = None,
+    include_dev_oof: bool = True,
+    oof_folds: int = 5,
+    green_min: float = U5_DEFAULT_GREEN_MIN,
+    yellow_min: float = U5_DEFAULT_YELLOW_MIN,
+) -> dict[str, Any]:
+    if not baseline_records:
+        raise ValueError("Cannot build Stage 2 mitigation report from empty baseline_records")
+    _, vcd_by_id, ocr_by_id, pa2_by_id, perturb_by_id = _validate_stage2_inputs(
+        baseline_records,
+        vcd_records=vcd_records,
+        ocr_results=ocr_results,
+        pa2_records=pa2_records,
+        perturb_records=perturb_records,
+    )
+    gt_map = _build_ground_truth_map(dataset_samples)
+    dev_params = fit_stage2_params_on_dev(
+        baseline_records,
+        gt_map,
+        splits,
+        vcd_records=vcd_records,
+        ocr_results=ocr_results,
+        pa2_records=pa2_records,
+        perturb_records=perturb_records,
+    )
+
+    dev_base = [r for r in baseline_records if _split_for_record(r, splits) == "dev"]
+    test_base = [r for r in baseline_records if _split_for_record(r, splits) == "test"]
+    base_causes_dev, _ = classify_contract_a(
+        dev_base, gt_map, split_assignment=splits, strict_contract_a=False
+    )
+    base_causes_test, _ = classify_contract_a(
+        test_base, gt_map, split_assignment=splits, strict_contract_a=False
+    )
+    base_causes_overall, _ = classify_contract_a(
+        baseline_records, gt_map, split_assignment=splits, strict_contract_a=False
+    )
+
+    oof_dev_by_preset: dict[str, list[dict[str, Any]]] | None = None
+    if include_dev_oof and dev_base:
+        oof_dev_by_preset = _build_dev_oof_routed_by_preset(
+            dev_base,
+            gt_map,
+            vcd_by_id=vcd_by_id,
+            ocr_by_id=ocr_by_id,
+            pa2_by_id=pa2_by_id,
+            perturb_by_id=perturb_by_id,
+            oof_folds=oof_folds,
+            green_min=green_min,
+            yellow_min=yellow_min,
+        )
+
+    presets_out: dict[str, dict[str, Any]] = {}
+    base_s2_all = _make_baseline_stage2_records(
+        baseline_records, green_min=green_min, yellow_min=yellow_min
+    )
+    base_s2_dev = [r for r in base_s2_all if _split_for_record(r, splits) == "dev"]
+    base_s2_test = [r for r in base_s2_all if _split_for_record(r, splits) == "test"]
+    presets_out["baseline"] = {
+        "dev": _evaluate_stage2_slice(
+            base_s2_dev, base_causes_dev, gt_map, splits, vcd_by_id=vcd_by_id, pa2_by_id=pa2_by_id
+        ),
+        "test": _evaluate_stage2_slice(
+            base_s2_test, base_causes_test, gt_map, splits, vcd_by_id=vcd_by_id, pa2_by_id=pa2_by_id
+        ),
+    }
+    if include_dev_oof:
+        presets_out["baseline"]["full_honest"] = _evaluate_stage2_slice(
+            base_s2_all, base_causes_overall, gt_map, splits, vcd_by_id=vcd_by_id, pa2_by_id=pa2_by_id
+        )
+
+    for preset in STAGE2_PRESETS:
+        routed_all = _route_stage2_with_maps(
+            baseline_records,
+            dev_params,
+            preset=preset,
+            vcd_by_id=vcd_by_id,
+            ocr_by_id=ocr_by_id,
+            pa2_by_id=pa2_by_id,
+            green_min=green_min,
+            yellow_min=yellow_min,
+        )
+        routed_dev = [r for r in routed_all if _split_for_record(r, splits) == "dev"]
+        routed_test = [r for r in routed_all if _split_for_record(r, splits) == "test"]
+        entry: dict[str, Any] = {
+            "dev": _evaluate_stage2_slice(
+                routed_dev, base_causes_dev, gt_map, splits, vcd_by_id=vcd_by_id, pa2_by_id=pa2_by_id
+            ),
+            "test": _evaluate_stage2_slice(
+                routed_test, base_causes_test, gt_map, splits, vcd_by_id=vcd_by_id, pa2_by_id=pa2_by_id
+            ),
+        }
+        if include_dev_oof and oof_dev_by_preset is not None:
+            oof_map = {str(r["sample_id"]): r for r in oof_dev_by_preset[preset]}
+            test_map = {str(r["sample_id"]): r for r in routed_test}
+            full_honest_rows = [
+                oof_map[str(r["sample_id"])] if str(r["sample_id"]) in oof_map else test_map[str(r["sample_id"])]
+                for r in baseline_records
+            ]
+            entry["full_honest"] = _evaluate_stage2_slice(
+                full_honest_rows,
+                base_causes_overall,
+                gt_map,
+                splits,
+                vcd_by_id=vcd_by_id,
+                pa2_by_id=pa2_by_id,
+            )
+        presets_out[preset] = entry
+
+    first = baseline_records[0]
+    return {
+        "schema_version": "2.0",
+        "stage": "stage2_option_a",
+        "default_preset": "P13_Esel_O_pos",
+        "opt_in_preset": "P13_PA2_ocr_table",
+        "model": {
+            "id": str(first.get("model_id", "")),
+            "revision": str(first.get("model_revision", "")),
+        },
+        "baseline_run_id": str(first.get("run_id", "")),
+        "u5_thresholds": {
+            "green_min": float(green_min),
+            "yellow_min": float(yellow_min),
+        },
+        "dev_params": dev_params,
+        "oof_folds": int(oof_folds) if include_dev_oof else 0,
+        "presets": presets_out,
+    }
+
+
+def render_stage2_mitigation_markdown(report: Mapping[str, Any]) -> str:
+    model = report["model"]
+    dp = report["dev_params"]
+    u5 = report["u5_thresholds"]
+
+    def pct(val: float | None) -> str:
+        return "N/A" if val is None else f"{val * 100:.2f}%"
+
+    lines = [
+        f"# Stage 2 Mitigation Report (Option A + U5 Risk Gate) — {model['id']}",
+        "",
+        f"- **Model revision:** `{model['revision']}`",
+        f"- **Default preset:** `{report['default_preset']}` | **Opt-in preset:** `{report['opt_in_preset']}`",
+        f"- **Dev-fitted params (0% Test leakage):** `b0={dp['b0']:.2f}`, `b_base={dp['b_base']:+.2f}`, "
+        f"`b_vcd={dp['b_vcd']:+.2f}`, `delta={dp['delta']:.2f}`, `b_pa2={dp['b_pa2']:+.2f}`",
+        f"- **U5 thresholds:** `green_min={u5['green_min']:.2f}`, `yellow_min={u5['yellow_min']:.2f}`",
+        "",
+        "## 1. Frozen Test Split Comparison",
+        "",
+        "| Preset | Test qAcc | Test fAcc | Test aAcc | BalAcc | MCC | Fixed | Broken | Net | McNemar p | VCD Calls | PA-2 Calls | Extra GPU (min) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name in ("baseline",) + STAGE2_PRESETS:
+        t = report["presets"][name]["test"]
+        lines.append(
+            f"| `{name}` | {pct(t['qAcc'])} | {pct(t['fAcc'])} | {pct(t['aAcc'])} | "
+            f"{pct(t['bal_acc'])} | {t['mcc']:.4f} | {t['fixed']} | {t['broken']} | "
+            f"{t['net']:+d} | {t['mcnemar_p']:.4g} | {t['vcd_invoked_count']} | "
+            f"{t['pa2_invoked_count']} | {t['extra_gpu_ms'] / 60000.0:.2f} |"
+        )
+
+    if "full_honest" in report["presets"]["P13_Esel_O_pos"]:
+        lines.extend([
+            "",
+            f"## 2. Full Honest Comparison ({report.get('oof_folds', 5)}-Fold Group Dev OOF + Frozen Test)",
+            "",
+            "| Preset | Full qAcc | Full fAcc | Full aAcc | BalAcc | MCC | Fixed | Broken | Net | McNemar p |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for name in ("baseline",) + STAGE2_PRESETS:
+            f = report["presets"][name]["full_honest"]
+            lines.append(
+                f"| `{name}` | {pct(f['qAcc'])} | {pct(f['fAcc'])} | {pct(f['aAcc'])} | "
+                f"{pct(f['bal_acc'])} | {f['mcc']:.4f} | {f['fixed']} | {f['broken']} | "
+                f"{f['net']:+d} | {f['mcnemar_p']:.4g} |"
+            )
+
+    lines.extend([
+        "",
+        "## 3. U5 Risk-Zone Accuracy (Frozen Test Visual)",
+        "",
+        "| Preset | GREEN_VERIFIED | GREEN_AUTO_ACCEPT | YELLOW_MITIGATE | RED_NEEDS_REVIEW |",
+        "|---|---|---|---|---|",
+    ])
+    for name in ("P13_Esel_O_pos", "P13_PA2_ocr_table"):
+        rz = report["presets"][name]["test"]["risk_zones_visual"]
+        cells = []
+        for z in ("GREEN_VERIFIED", "GREEN_AUTO_ACCEPT", "YELLOW_MITIGATE", "RED_NEEDS_REVIEW"):
+            item = rz.get(z, {})
+            cells.append(f"{pct(item.get('accuracy'))} ({item.get('correct', 0)}/{item.get('scored', 0)})")
+        lines.append(f"| `{name}` | " + " | ".join(cells) + " |")
+
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Dev-calibrated Selective VCD and OCR-Override mitigation router for HallusionBench."
+        description="Dev-calibrated Selective VCD, OCR-Override, and Stage 2 Option A mitigation router for HallusionBench."
     )
+    parser.add_argument("--stage2", action="store_true", help="Run Stage 2 Option A mitigation engine instead of Stage 1")
     parser.add_argument("--baseline", type=Path, required=True, help="Baseline Contract A JSONL")
-    parser.add_argument("--vcd", type=Path, required=True, help="VCD Contract D JSONL")
-    parser.add_argument("--detector", type=Path, required=True, help="Detector Contract E JSONL")
-    parser.add_argument("--ocr", type=Path, required=True, help="OCR v2 results JSONL")
+    parser.add_argument("--vcd", type=Path, default=None, help="VCD Contract D JSONL (required in Stage 1; optional/partial in Stage 2)")
+    parser.add_argument("--detector", type=Path, default=None, help="Detector Contract E JSONL (required in Stage 1; unused in Stage 2)")
+    parser.add_argument("--ocr", type=Path, default=None, help="OCR v2 results JSONL (required in Stage 1; optional in Stage 2)")
+    parser.add_argument("--pa2", type=Path, default=None, help="Optional PA-2 OCR-grounded JSONL (Stage 2)")
+    parser.add_argument("--perturb", type=Path, default=None, help="Optional Contract B perturbation JSONL for P08 b0 (Stage 2)")
     parser.add_argument("--dataset", type=Path, required=True, help="HallusionBench.json")
     parser.add_argument("--splits", type=Path, required=True, help="Frozen Dev/Test splits_v1.json")
     parser.add_argument("--output-json", type=Path, required=True, help="Output JSON report path")
@@ -771,13 +1977,82 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--routed-policy",
         choices=("prob_gated_vcd", "hybrid_ocr_override_table_only", "hybrid_ocr_override_ocr_and_table", "hybrid_ocr_warning_only"),
         default="hybrid_ocr_override_ocr_and_table",
-        help="Policy to materialize when --routed-out is provided",
+        help="Stage 1 policy to materialize when --routed-out is provided",
     )
+    parser.add_argument(
+        "--preset",
+        choices=STAGE2_PRESETS,
+        default="P13_Esel_O_pos",
+        help="Stage 2 Option A preset to materialize when --stage2 and --routed-out are provided",
+    )
+    parser.add_argument(
+        "--export-selective-vcd-ids",
+        type=Path,
+        default=None,
+        help="Optional JSON path to export Stage 2 Selective VCD candidate sample_ids for Test split",
+    )
+    parser.add_argument("--u5-green-min", type=float, default=U5_DEFAULT_GREEN_MIN, help="U5 GREEN_AUTO_ACCEPT |cal_score| threshold")
+    parser.add_argument("--u5-yellow-min", type=float, default=U5_DEFAULT_YELLOW_MIN, help="U5 YELLOW_MITIGATE |cal_score| threshold")
+    parser.add_argument("--no-oof", action="store_true", help="Skip 5-fold group Dev OOF computation in Stage 2 report")
     parser.add_argument("--detector-mode", choices=("single_sample", "paired_audit"), default="single_sample")
     parser.add_argument("--max-vcd-call-rate", type=float, default=0.60)
     args = parser.parse_args(argv)
 
     try:
+        if args.stage2:
+            guard_distinct_paths(
+                [args.baseline, args.vcd, args.ocr, args.pa2, args.perturb, args.dataset, args.splits],
+                [args.output_json, args.output_md, args.routed_out, args.export_selective_vcd_ids],
+            )
+            base = read_jsonl(args.baseline)
+            vcd = read_jsonl(args.vcd) if args.vcd is not None else None
+            ocr = read_jsonl(args.ocr) if args.ocr is not None else None
+            pa2 = read_jsonl(args.pa2) if args.pa2 is not None else None
+            perturb = read_jsonl(args.perturb) if args.perturb is not None else None
+            eval_map = HallusionBenchDatasetAdapter().load_evaluation_map(args.dataset)
+            splits = load_splits_json(args.splits)
+
+            report = build_stage2_mitigation_report(
+                base,
+                eval_map,
+                splits,
+                vcd_records=vcd,
+                ocr_results=ocr,
+                pa2_records=pa2,
+                perturb_records=perturb,
+                include_dev_oof=not args.no_oof,
+                green_min=args.u5_green_min,
+                yellow_min=args.u5_yellow_min,
+            )
+            atomic_write_json(args.output_json, report)
+            if args.output_md is not None:
+                atomic_write_text(args.output_md, render_stage2_mitigation_markdown(report))
+            if args.routed_out is not None:
+                routed = route_stage2_records(
+                    base,
+                    report["dev_params"],
+                    preset=args.preset,
+                    vcd_records=vcd,
+                    ocr_results=ocr,
+                    pa2_records=pa2,
+                    green_min=args.u5_green_min,
+                    yellow_min=args.u5_yellow_min,
+                )
+                write_jsonl(args.routed_out, routed)
+            if args.export_selective_vcd_ids is not None:
+                cand_ids = export_selective_vcd_candidate_ids(
+                    base,
+                    report["dev_params"],
+                    ocr_results=ocr,
+                    splits=splits,
+                    target_split="test",
+                )
+                atomic_write_json(args.export_selective_vcd_ids, cand_ids)
+            return
+
+        if args.vcd is None or args.detector is None or args.ocr is None:
+            parser.error("Stage 1 mode requires --vcd, --detector, and --ocr (or pass --stage2)")
+
         guard_distinct_paths(
             [args.baseline, args.vcd, args.detector, args.ocr, args.dataset, args.splits],
             [args.output_json, args.output_md, args.routed_out],

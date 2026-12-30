@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import tempfile
+from typing import Any
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1808,6 +1810,442 @@ class TestValidatePa2Record(unittest.TestCase):
             validate_pa2_record(bad_probs)
         with self.assertRaises(HallusionSchemaError):
             validate_pa2_record(dict(legacy, method="pa3_observe_then_answer"))
+
+
+class _StrictNoGtMapping(Mapping):
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self._data = dict(data)
+
+    def __getitem__(self, key: str) -> Any:
+        from worker.hallusion.schemas import FORBIDDEN_INFERENCE_KEYS
+
+        if isinstance(key, str) and key.strip().lower() in FORBIDDEN_INFERENCE_KEYS:
+            raise AssertionError(f"Forbidden GT key accessed during routing: {key!r}")
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+
+class TestStage2OptionARouter(unittest.TestCase):
+    def _stage2_fixture_inputs(self):
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_b,
+            build_fixture_contract_d,
+            build_fixture_dataset_rows,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.splits import build_group_splits
+
+        dataset_rows = build_fixture_dataset_rows()
+        base = build_fixture_contract_a()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        vcd = build_fixture_contract_d()
+        perturb = build_fixture_contract_b()
+        gt_map = build_fixture_ground_truth_map()
+
+        ocr_rows = []
+        pa2_rows = []
+        for rec in base:
+            sid = rec["sample_id"]
+            sub = rec["subcategory"]
+            vis = rec["visual_input"]
+            if vis > 0 and sub == "table" and rec["status"] == "completed":
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": sid,
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "evaluated",
+                    "verdict": "contradicted" if vis == 2 else "supported",
+                    "evidence_lines": ["Row A: 10", "Row B: 20"],
+                    "finding": {
+                        "detector_id": "hb-ocr-v2",
+                        "claim": "OCR verifies table row pair comparison for Row A vs Row B",
+                        "verdict": "contradicted" if vis == 2 else "supported",
+                        "evidence": "Row A: 10; Row B: 20",
+                    },
+                })
+            elif vis > 0 and sub == "ocr" and rec["status"] == "completed":
+                # vis==1 -> entity_positive (inferred="yes"), vis==2 -> negative_absence (inferred="no")
+                is_entity_pos = vis == 1
+                parsed = "yes" if str(rec["raw_response"]).strip().lower().startswith("yes") else "no"
+                if is_entity_pos:
+                    verdict = "supported" if parsed == "yes" else "contradicted"
+                else:
+                    verdict = "supported" if parsed == "no" else "contradicted"
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": sid,
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "evaluated",
+                    "verdict": verdict,
+                    "evidence_lines": ["Forrest Gump", "From the studio of The Shawshank Redemption"],
+                    "finding": {
+                        "detector_id": "hb-ocr-v2",
+                        "claim": "OCR checked presence of target phrase in image",
+                        "verdict": verdict,
+                        "evidence": "Forrest Gump",
+                    },
+                })
+            elif vis > 0 and sub == "chart":
+                # Adversarial chart OCR row must be ignored by Stage 2 router.
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": sid,
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "evaluated",
+                    "verdict": "contradicted",
+                    "evidence_lines": ["Chart 100"],
+                    "finding": {
+                        "detector_id": "hb-ocr-v2",
+                        "claim": "OCR verifies numeric range 100",
+                        "verdict": "contradicted",
+                        "evidence": "Chart 100",
+                    },
+                })
+            else:
+                ocr_rows.append({
+                    "run_id": rec["run_id"],
+                    "sample_id": sid,
+                    "subcategory": sub,
+                    "visual_input": vis,
+                    "status": "skipped",
+                    "verdict": "uncertain",
+                    "evidence_lines": [],
+                    "finding": None,
+                })
+
+            if vis > 0 and sub in {"ocr", "table"} and rec["status"] == "completed":
+                pa2_rec = deepcopy(rec)
+                pa2_rec["mode"] = "pa2_ocr_grounded"
+                pa2_rec["ocr_lines_count"] = 2
+                pa2_rec["ocr_tags"] = ["LARGE_TITLE", "SMALL_FINEPRINT"]
+                # Make PA-2 strongly vote No on ocr vis==1 (Shawshank trap) to verify divergence from O_pos.
+                if sub == "ocr" and vis == 1:
+                    pa2_rec["raw_response"] = "No"
+                    pa2_rec["yes_no_probs"] = {
+                        "p_yes": 0.05,
+                        "p_no": 0.95,
+                        "p_yes_raw": 0.05,
+                        "p_no_raw": 0.95,
+                        "logit_yes": -1.5,
+                        "logit_no": 1.5,
+                        "margin": -3.0,
+                    }
+                pa2_rows.append(pa2_rec)
+        return base, vcd, ocr_rows, pa2_rows, perturb, dataset_rows, gt_map, splits
+
+    def test_stage2_priority_invariants_and_shawshank_divergence(self) -> None:
+        from worker.evaluators.hallusionbench import parse_yes_no
+        from worker.hallusion.mitigation_router import (
+            STAGE2_PRESETS,
+            route_stage2_records,
+        )
+
+        base, vcd, ocr_rows, pa2_rows, _, _, _, _ = self._stage2_fixture_inputs()
+        # Add an explicit format_violation on a non-ocr/table visual sample to verify guard_passthrough -> RED_NEEDS_REVIEW.
+        fmt_target = next(
+            r for r in base
+            if r["visual_input"] > 0 and r["subcategory"] not in {"ocr", "table"} and r["status"] == "completed"
+        )
+        fmt_target["raw_response"] = "Maybe yes or no"
+        params = {"b0": 0.25, "b_base": 0.0, "b_vcd": 0.0, "delta": 2.0, "b_pa2": 0.0}
+
+        by_id_base = {r["sample_id"]: r for r in base}
+        for preset in STAGE2_PRESETS:
+            routed = route_stage2_records(
+                base, params, preset=preset, vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows
+            )
+            self.assertEqual(len(routed), len(base))
+            for rec in routed:
+                s2 = rec["stage2_routing"]
+                orig = by_id_base[rec["sample_id"]]
+                self.assertEqual(rec["baseline_raw_response"], orig["raw_response"])
+                self.assertIn(
+                    rec["routing_decision"]["selected_source"],
+                    {"baseline", "vcd", "ocr_override", "pa2_ocr_grounded"},
+                )
+                if orig["visual_input"] == 0:
+                    self.assertEqual(s2["action_source"], "guard_passthrough")
+                    self.assertEqual(s2["risk_zone"], "GUARD_UNTOUCHED")
+                    self.assertFalse(s2["vcd_invoked"])
+                    self.assertFalse(s2["pa2_invoked"])
+                    self.assertEqual(rec["raw_response"], orig["raw_response"])
+                elif orig["status"] != "completed" or parse_yes_no(orig["raw_response"]) is None:
+                    self.assertEqual(s2["action_source"], "guard_passthrough")
+                    self.assertEqual(s2["risk_zone"], "RED_NEEDS_REVIEW")
+                    self.assertFalse(s2["vcd_invoked"])
+                    self.assertFalse(s2["pa2_invoked"])
+                elif orig["subcategory"] == "chart":
+                    self.assertNotIn(
+                        s2["action_source"],
+                        {"ocr_u4_structural", "ocr_u4_positive_evidence", "pa2_ocr_grounded_prompt"},
+                    )
+                    self.assertFalse(s2["pa2_invoked"])
+
+        # Shawshank trap verification: entity_positive OCR sample diverges between P13 and P13+PA2.
+        r_p13 = {
+            r["sample_id"]: r
+            for r in route_stage2_records(
+                base, params, preset="P13_Esel_O_pos", vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows
+            )
+        }
+        r_pa2 = {
+            r["sample_id"]: r
+            for r in route_stage2_records(
+                base, params, preset="P13_PA2_ocr_table", vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows
+            )
+        }
+        entity_pos_sid = next(
+            r["sample_id"] for r in base if r["subcategory"] == "ocr" and r["visual_input"] == 1 and r["status"] == "completed"
+        )
+        self.assertEqual(r_p13[entity_pos_sid]["stage2_routing"]["action_source"], "ocr_u4_positive_evidence")
+        self.assertEqual(r_p13[entity_pos_sid]["stage2_routing"]["verified_decision"], "yes")
+        self.assertEqual(r_p13[entity_pos_sid]["stage2_routing"]["risk_zone"], "GREEN_VERIFIED")
+        self.assertEqual(r_p13[entity_pos_sid]["raw_response"], "Yes")
+        self.assertIsNone(r_p13[entity_pos_sid]["yes_no_probs"])
+
+        self.assertEqual(r_pa2[entity_pos_sid]["stage2_routing"]["action_source"], "pa2_ocr_grounded_prompt")
+        self.assertEqual(r_pa2[entity_pos_sid]["stage2_routing"]["verified_decision"], "no")
+        self.assertTrue(r_pa2[entity_pos_sid]["stage2_routing"]["pa2_invoked"])
+        self.assertEqual(r_pa2[entity_pos_sid]["routing_decision"]["selected_source"], "pa2_ocr_grounded")
+        self.assertEqual(r_pa2[entity_pos_sid]["raw_response"], "No")
+        self.assertIsNone(r_pa2[entity_pos_sid]["yes_no_probs"])
+
+        # Structural table sample stays GREEN_VERIFIED in both P13 and P13+PA2.
+        struct_sid = next(
+            r["sample_id"] for r in base if r["subcategory"] == "table" and r["visual_input"] == 2 and r["status"] == "completed"
+        )
+        self.assertEqual(r_p13[struct_sid]["stage2_routing"]["risk_zone"], "GREEN_VERIFIED")
+        self.assertEqual(r_pa2[struct_sid]["stage2_routing"]["action_source"], "ocr_u4_structural")
+        self.assertEqual(r_pa2[struct_sid]["stage2_routing"]["risk_zone"], "GREEN_VERIFIED")
+
+        # negative_absence OCR sample is NOT overridden by O_pos in P13.
+        neg_abs_sid = next(
+            r["sample_id"] for r in base if r["subcategory"] == "ocr" and r["visual_input"] == 2 and r["status"] == "completed"
+        )
+        self.assertEqual(r_p13[neg_abs_sid]["stage2_routing"]["ocr_evidence_tier"], "negative_absence")
+        self.assertNotIn(
+            r_p13[neg_abs_sid]["stage2_routing"]["action_source"],
+            {"ocr_u4_structural", "ocr_u4_positive_evidence"},
+        )
+
+    def test_stage2_zero_test_leakage_strict_no_gt_and_kuroshio_exclusion(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import (
+            fit_stage2_params_on_dev,
+            route_stage2_records,
+        )
+
+        base, vcd, ocr_rows, pa2_rows, perturb, _, gt_map, splits = self._stage2_fixture_inputs()
+        params_clean = fit_stage2_params_on_dev(
+            base, gt_map, splits,
+            vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows, perturb_records=perturb,
+        )
+        mutated_gt = dict(gt_map)
+        for rec in base:
+            if splits.split_for_sample(rec["sample_id"]) == "test":
+                mutated_gt[rec["sample_id"]] = "no" if str(gt_map[rec["sample_id"]]).lower() in {"1", "yes"} else "yes"
+        params_mutated = fit_stage2_params_on_dev(
+            base, mutated_gt, splits,
+            vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows, perturb_records=perturb,
+        )
+        self.assertEqual(params_clean, params_mutated)
+
+        # Marking a dev sample as source_label_conflict excludes it from dev fitting.
+        dev_visual_sid = next(
+            r["sample_id"] for r in base
+            if splits.split_for_sample(r["sample_id"]) == "dev" and r["visual_input"] > 0 and r["status"] == "completed"
+        )
+        flagged_base = deepcopy(base)
+        for r in flagged_base:
+            if r["sample_id"] == dev_visual_sid:
+                r["data_quality_flag"] = "source_label_conflict"
+        params_flagged = fit_stage2_params_on_dev(
+            flagged_base, gt_map, splits,
+            vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows, perturb_records=perturb,
+        )
+        self.assertEqual(
+            params_flagged["dev_counts"]["visual_base_fitted"],
+            params_clean["dev_counts"]["visual_base_fitted"] - 1,
+        )
+
+        # Strict no-GT wrapper must never trigger forbidden GT key access during routing.
+        strict_base = [_StrictNoGtMapping(r) for r in base]
+        strict_vcd = [_StrictNoGtMapping(r) for r in vcd]
+        strict_ocr = [_StrictNoGtMapping(r) for r in ocr_rows]
+        strict_pa2 = [_StrictNoGtMapping(r) for r in pa2_rows]
+        routed = route_stage2_records(
+            strict_base, params_clean, preset="P13_PA2_ocr_table",
+            vcd_records=strict_vcd, ocr_results=strict_ocr, pa2_records=strict_pa2,
+        )
+        self.assertEqual(len(routed), len(base))
+
+    def test_stage2_graceful_degradation_partial_missing_and_nan(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.mitigation_router import (
+            fit_stage2_params_on_dev,
+            route_stage2_records,
+        )
+
+        base, _, ocr_rows, pa2_rows, _, _, gt_map, splits = self._stage2_fixture_inputs()
+
+        # 1) Missing VCD & perturb -> b0=0.0, b_vcd=0.0, delta=0.0; P13 degrades cleanly to P10.
+        params_no_vcd = fit_stage2_params_on_dev(
+            base, gt_map, splits, vcd_records=None, ocr_results=ocr_rows, pa2_records=None, perturb_records=None
+        )
+        self.assertEqual(params_no_vcd["b0"], 0.0)
+        self.assertEqual(params_no_vcd["b_vcd"], 0.0)
+        self.assertEqual(params_no_vcd["delta"], 0.0)
+        routed_p13 = route_stage2_records(base, params_no_vcd, preset="P13_Esel_O_pos", vcd_records=None, ocr_results=ocr_rows)
+        self.assertTrue(all(not r["stage2_routing"]["vcd_invoked"] for r in routed_p13))
+
+        # 2) Missing/failed PA-2 on entity_positive sample under P13_PA2_ocr_table falls back to O_pos.
+        entity_pos_sid = next(
+            r["sample_id"] for r in base if r["subcategory"] == "ocr" and r["visual_input"] == 1 and r["status"] == "completed"
+        )
+        partial_pa2 = [deepcopy(r) for r in pa2_rows if r["sample_id"] != entity_pos_sid]
+        routed_fb = route_stage2_records(
+            base, {"b0": 0.0, "b_base": 0.0, "b_vcd": 0.0, "delta": 1.0, "b_pa2": 0.0},
+            preset="P13_PA2_ocr_table", vcd_records=None, ocr_results=ocr_rows, pa2_records=partial_pa2,
+        )
+        fb_row = next(r for r in routed_fb if r["sample_id"] == entity_pos_sid)
+        self.assertEqual(fb_row["stage2_routing"]["action_source"], "ocr_u4_positive_evidence")
+        self.assertEqual(fb_row["stage2_routing"]["risk_zone"], "GREEN_VERIFIED")
+        self.assertFalse(fb_row["stage2_routing"]["pa2_invoked"])
+
+        # 3) Non-finite baseline margin -> degraded_passthrough + RED_NEEDS_REVIEW.
+        from worker.evaluators.hallusionbench import parse_yes_no
+        nan_base = deepcopy(base)
+        nan_sid = next(
+            r["sample_id"] for r in nan_base
+            if r["visual_input"] > 0 and r["subcategory"] == "chart"
+            and r["status"] == "completed" and parse_yes_no(r["raw_response"]) is not None
+        )
+        for r in nan_base:
+            if r["sample_id"] == nan_sid:
+                r["yes_no_probs"]["margin"] = float("nan")
+        routed_nan = route_stage2_records(nan_base, params_no_vcd, preset="P10_C1_O_pos", ocr_results=ocr_rows)
+        nan_row = next(r for r in routed_nan if r["sample_id"] == nan_sid)
+        self.assertEqual(nan_row["stage2_routing"]["action_source"], "degraded_passthrough")
+        self.assertEqual(nan_row["stage2_routing"]["risk_zone"], "RED_NEEDS_REVIEW")
+
+    def test_u5_custom_thresholds_and_selective_vcd_id_export(self) -> None:
+        from worker.hallusion.mitigation_router import (
+            export_selective_vcd_candidate_ids,
+            risk_zone_from_score,
+        )
+
+        self.assertEqual(risk_zone_from_score(None, is_guard=True), "GUARD_UNTOUCHED")
+        self.assertEqual(risk_zone_from_score(0.1, is_ocr_verified=True), "GREEN_VERIFIED")
+        self.assertEqual(risk_zone_from_score(1.5), "GREEN_AUTO_ACCEPT")
+        self.assertEqual(risk_zone_from_score(0.8), "YELLOW_MITIGATE")
+        self.assertEqual(risk_zone_from_score(0.49), "RED_NEEDS_REVIEW")
+        self.assertEqual(risk_zone_from_score(float("nan")), "RED_NEEDS_REVIEW")
+        # Custom thresholds
+        self.assertEqual(risk_zone_from_score(1.8, green_min=2.0, yellow_min=0.75), "YELLOW_MITIGATE")
+        self.assertEqual(risk_zone_from_score(0.7, green_min=2.0, yellow_min=0.75), "RED_NEEDS_REVIEW")
+
+        base, _, ocr_rows, _, _, _, _, splits = self._stage2_fixture_inputs()
+        # delta == 0.0 -> 0 candidates
+        self.assertEqual(
+            export_selective_vcd_candidate_ids(
+                base, {"b_base": 0.0, "delta": 0.0}, ocr_results=ocr_rows, splits=splits, target_split="test"
+            ),
+            [],
+        )
+        # With large delta, candidates exclude v=0, dev rows, failed rows, and O_pos-resolved rows.
+        cands = export_selective_vcd_candidate_ids(
+            base, {"b_base": 0.0, "delta": 3.0}, ocr_results=ocr_rows, splits=splits, target_split="test"
+        )
+        by_id_base = {r["sample_id"]: r for r in base}
+        for sid in cands:
+            self.assertEqual(splits.split_for_sample(sid), "test")
+            self.assertGreater(by_id_base[sid]["visual_input"], 0)
+            self.assertEqual(by_id_base[sid]["status"], "completed")
+            # Structural table / entity_positive ocr rows should not be in VCD candidates.
+            self.assertNotEqual(by_id_base[sid]["subcategory"], "table")
+
+    def test_stage2_report_oof_markdown_and_cli(self) -> None:
+        from worker.hallusion.mitigation_router import (
+            STAGE2_PRESETS,
+            build_stage2_mitigation_report,
+            main,
+            render_stage2_mitigation_markdown,
+        )
+        from worker.hallusion.schemas import read_jsonl, write_jsonl
+        from worker.hallusion.splits import save_splits_json
+
+        base, vcd, ocr_rows, pa2_rows, perturb, dataset_rows, gt_map, splits = self._stage2_fixture_inputs()
+        report = build_stage2_mitigation_report(
+            base, gt_map, splits,
+            vcd_records=vcd, ocr_results=ocr_rows, pa2_records=pa2_rows, perturb_records=perturb,
+            include_dev_oof=True, oof_folds=3,
+        )
+        self.assertEqual(report["stage"], "stage2_option_a")
+        self.assertEqual(report["default_preset"], "P13_Esel_O_pos")
+        self.assertIn("baseline", report["presets"])
+        for preset in STAGE2_PRESETS:
+            self.assertIn(preset, report["presets"])
+            t = report["presets"][preset]["test"]
+            self.assertIn("qAcc", t)
+            self.assertIn("bal_acc", t)
+            self.assertIn("mcc", t)
+            self.assertIn("mcnemar_p", t)
+            self.assertIn("risk_zones_visual", t)
+            self.assertEqual(t["v0_violations"], 0)
+            self.assertEqual(t["chart_ocr_or_pa2_violations"], 0)
+            self.assertIn("full_honest", report["presets"][preset])
+
+        md = render_stage2_mitigation_markdown(report)
+        self.assertIn("Stage 2", md)
+        self.assertIn("P13_Esel_O_pos", md)
+        self.assertIn("P13_PA2_ocr_table", md)
+
+        # CLI --stage2 works WITHOUT --detector and supports --export-selective-vcd-ids
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_base = write_jsonl(tmp_dir / "base.jsonl", base)
+            p_vcd = write_jsonl(tmp_dir / "vcd.jsonl", vcd)
+            p_ocr = write_jsonl(tmp_dir / "ocr.jsonl", ocr_rows)
+            p_pa2 = write_jsonl(tmp_dir / "pa2.jsonl", pa2_rows)
+            p_ds = tmp_dir / "HallusionBench.json"
+            p_ds.write_text(json.dumps(dataset_rows), encoding="utf-8")
+            p_splits = save_splits_json(splits, tmp_dir / "splits_v1.json")
+            out_json = tmp_dir / "stage2_report.json"
+            out_md = tmp_dir / "stage2_report.md"
+            out_routed = tmp_dir / "routed_stage2.jsonl"
+            out_ids = tmp_dir / "sel_vcd_ids.json"
+
+            main([
+                "--stage2",
+                "--baseline", str(p_base),
+                "--vcd", str(p_vcd),
+                "--ocr", str(p_ocr),
+                "--pa2", str(p_pa2),
+                "--dataset", str(p_ds),
+                "--splits", str(p_splits),
+                "--output-json", str(out_json),
+                "--output-md", str(out_md),
+                "--preset", "P13_PA2_ocr_table",
+                "--routed-out", str(out_routed),
+                "--export-selective-vcd-ids", str(out_ids),
+            ])
+            loaded_report = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(loaded_report["stage"], "stage2_option_a")
+            self.assertTrue(out_md.is_file())
+            routed_rows = read_jsonl(out_routed)
+            self.assertEqual(len(routed_rows), len(base))
+            exported_ids = json.loads(out_ids.read_text(encoding="utf-8"))
+            self.assertIsInstance(exported_ids, list)
 
 
 if __name__ == "__main__":
