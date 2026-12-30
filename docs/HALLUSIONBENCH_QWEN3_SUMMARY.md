@@ -311,12 +311,37 @@ VCD cải thiện nhẹ trên test (`qAcc` +1.89 pp) và trên các subcategory 
 khó: nhóm `hard` tăng `qAcc` +1.02 pp / `fAcc` +2.12 pp / `aAcc` +0.74 pp; nhóm `easy` không
 đổi ở cả ba metric.
 
-## 6B. Stage 1 — Selective VCD + OCR U4 (P13) và xác minh lại trên GPU
+## 6B. Selective Mitigation: Stage 1 đã khóa trên repo vs thí nghiệm khảo sát Stage 2 trên GPU
 
-Stage 1 chọn tuyến **`P13_Esel_O_pos`** (Selective VCD + OCR U4) thay cho P10; **P14 bị loại**
-vì chi phí GPU ~2.87× và lợi ích không có ý nghĩa thống kê (`p = 0.2067` trong báo cáo chi phí
-3 mô hình). Đây là kết luận từ báo cáo Stage 1/Stage 2 của nhóm, không phải kết luận riêng
-của lần chạy Qwen3 dưới đây.
+### 6B.1. Stage 1 — Selective Mitigation Router (đã khóa trên repo)
+
+Stage 1 đã chốt trên repo là `worker/hallusion/mitigation_router.py` (Selective VCD + OCR-Override
+U4), đo trên Qwen3-VL-4B Frozen Test (`docs/HALLUSIONBENCH_FINAL_REPORT.md` mục 4.2):
+
+| Chế độ Detector | `τ` (`dev`) | Baseline Test `qAcc` | Always-VCD Test `qAcc` | Hybrid OCR+VCD Test `qAcc` (tiết kiệm VCD) | Fixed/Broken (Always vs Hybrid) |
+|---|---:|---:|---:|---:|---|
+| `single_sample` | `0.55` | 35.33% | 37.22% | **35.96%** (`97.2%`) | `23/19` vs `17/10` |
+| `paired_audit` | `0.35` | 35.33% | 37.22% | **37.85%** (`70.5%`) | `23/19` vs `27/16` |
+
+- **TR-S1.2 (kiểm thử tay 20/20 ca Qwen3-VL-4B):** **hoàn tất** — người thực hiện tự mở ảnh và
+  tự chốt nhãn (không do AI sinh nhãn). Tổng hợp tự động (ngoài Git):
+  `artifacts/hallusion/review/summary_truong/manual_mitigation_summary.{json,md}`.
+  - Phân bố nhãn: `real_fix = 11`, `prevented_regression = 3`, `still_hallucinated = 4`,
+    `new_regression = 1`, `unclear = 1`.
+  - Positive effect = `14` (`real_fix + prevented_regression`), negative = `1`
+    (`new_regression`), net = **`+13`**; tiêu chí dương > âm **đạt**.
+  - An toàn: `0` ca `v=0` (0 vi phạm), `4` ca `chart` (0 can thiệp OCR); không trùng lặp
+    reviewer/sample; 20/20 dòng đủ `human_verdict_after`, `evidence_note`, `fallback_suggestion`.
+  - 2 ví dụ Trước/Sau đưa vào báo cáo: dòng 1 (`hb-VS-ocr-0-1-0-v1`, `real_fix` — OCR-Override
+    sửa đúng Baseline sai) và dòng 13 (`hb-VD-illusion-30-1-0-v2`, `new_regression` — VCD lật đáp
+    án đúng thành sai); xem `artifacts/hallusion/review/tr_s1_2_examples.md` (ngoài Git).
+
+### 6B.2. Thí nghiệm khảo sát Stage 2 trên GPU (Kaggle 29/12/2026 — trước khi build Stage 2 Option A)
+
+Các tuyến **`P10 / P13_Esel_O_pos / P13+PA2 / P13+PA3`** dưới đây là thử nghiệm khảo sát Stage 2
+trên Kaggle (lúc đó chưa build vào repo chính), dùng để chốt thiết kế Stage 2; **không phải
+Stage 1 đã khóa ở mục 6B.1**. **P14 bị loại** vì chi phí GPU ~2.87× và lợi ích không có ý nghĩa
+thống kê (`p = 0.2067` trong báo cáo chi phí 3 mô hình).
 
 Lần chạy Kaggle T4 x2 ngày 29/12/2026 (`hallusionbench-stage2-qwen3`) xác minh độc lập trên
 Qwen3-VL-4B:
@@ -338,16 +363,13 @@ Qwen3-VL-4B:
   (tiết kiệm ~83% GPU VCD so với always-VCD). Trên Qwen3, PA-2 giữ nguyên `qAcc` nhưng tăng
   BalAcc/MCC và net fixed (+13) với ~+10.1 phút GPU; PA-3 tốn ~45–49 phút GPU và làm giảm
   `qAcc` so với P13 nên không được khuyến nghị cho Qwen3.
-- **TR-S1.2 (kiểm thử tay 20 ca):** **đang chờ người thực hiện tự điền** — đã nhận bản mẫu
-  chính thức từ Trung (`manual_mitigation_check_truong.csv`: 20 dòng, 16 ảnh tham chiếu đủ,
-  `human_verdict_after` để trống 20/20) và sao chép nguyên trạng vào
-  `artifacts/hallusion/review/manual_mitigation_check_truong.csv` (ngoài Git). Người thực hiện
-  phải tự mở ảnh và tự chốt nhãn (không tự sinh nhãn người); các số liệu trên là kết quả GPU
-  tự động, chưa phải kết quả rà tay.
-- **Cập nhật Stage 2 Option A (commit `523b05a`):** báo cáo tổng hợp v2 của nhóm ghi nhận router
-  Option A hiện hành đạt `38.80%` cho cả `P13_Esel_O_pos` và `P13_PA2_ocr_table` trên Qwen3
-  (BalAcc tăng lên `70.48%`); chênh lệch so với `38.17%` ở bảng trên là do track Kaggle độc lập
-  dùng bước fit/calibration riêng, cùng kết luận P13 mặc định và PA2 opt-in.
+- **Cập nhật Stage 2 Option A (commits `d28d378`–`523b05a`):** spec/plan Stage 2 và code Option A
+  đã có trên repo (`mitigation_router.py --stage2`, `P13` mặc định, `P13_PA2_ocr_table` opt-in,
+  U5 risk gate); phần PA-2 runtime/runner (Task 4) đang được triển khai theo plan. Báo cáo tổng
+  hợp v2 của nhóm ghi nhận router Option A hiện hành đạt `38.80%` cho cả `P13_Esel_O_pos` và
+  `P13_PA2_ocr_table` trên Qwen3 (BalAcc tăng lên `70.48%`); chênh lệch so với `38.17%` ở bảng
+  trên là do track Kaggle độc lập dùng bước fit/calibration riêng, cùng kết luận P13 mặc định
+  và PA2 opt-in.
 
 ## 7. Kiểm tra tính toàn vẹn & Run Bundle
 
