@@ -338,9 +338,12 @@ Qwen3-VL-4B:
   (tiết kiệm ~83% GPU VCD so với always-VCD). Trên Qwen3, PA-2 giữ nguyên `qAcc` nhưng tăng
   BalAcc/MCC và net fixed (+13) với ~+10.1 phút GPU; PA-3 tốn ~45–49 phút GPU và làm giảm
   `qAcc` so với P13 nên không được khuyến nghị cho Qwen3.
-- **TR-S1.2 (kiểm thử tay 20 ca):** **chưa hoàn tất** — đang chờ gói bàn giao P13/`review`
-  từ Trung và người thực hiện phải tự mở ảnh, tự điền `human_verdict_after` (không tự sinh
-  nhãn người). Các số liệu trên là kết quả GPU tự động, chưa phải kết quả rà tay.
+- **TR-S1.2 (kiểm thử tay 20 ca):** **đang chờ người thực hiện tự điền** — đã nhận bản mẫu
+  chính thức từ Trung (`manual_mitigation_check_truong.csv`: 20 dòng, 16 ảnh tham chiếu đủ,
+  `human_verdict_after` để trống 20/20) và sao chép nguyên trạng vào
+  `artifacts/hallusion/review/manual_mitigation_check_truong.csv` (ngoài Git). Người thực hiện
+  phải tự mở ảnh và tự chốt nhãn (không tự sinh nhãn người); các số liệu trên là kết quả GPU
+  tự động, chưa phải kết quả rà tay.
 
 ## 7. Kiểm tra tính toàn vẹn & Run Bundle
 
