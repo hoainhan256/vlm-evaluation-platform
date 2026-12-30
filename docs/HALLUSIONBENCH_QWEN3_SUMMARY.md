@@ -344,6 +344,10 @@ Qwen3-VL-4B:
   `artifacts/hallusion/review/manual_mitigation_check_truong.csv` (ngoài Git). Người thực hiện
   phải tự mở ảnh và tự chốt nhãn (không tự sinh nhãn người); các số liệu trên là kết quả GPU
   tự động, chưa phải kết quả rà tay.
+- **Cập nhật Stage 2 Option A (commit `523b05a`):** báo cáo tổng hợp v2 của nhóm ghi nhận router
+  Option A hiện hành đạt `38.80%` cho cả `P13_Esel_O_pos` và `P13_PA2_ocr_table` trên Qwen3
+  (BalAcc tăng lên `70.48%`); chênh lệch so với `38.17%` ở bảng trên là do track Kaggle độc lập
+  dùng bước fit/calibration riêng, cùng kết luận P13 mặc định và PA2 opt-in.
 
 ## 7. Kiểm tra tính toàn vẹn & Run Bundle
 
