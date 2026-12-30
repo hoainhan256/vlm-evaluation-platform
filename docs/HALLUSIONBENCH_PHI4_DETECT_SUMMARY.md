@@ -414,3 +414,34 @@ trên `routed_stage2_P13_PA2_ocr_table.jsonl` (1.129 bản ghi, `--dataset` + `-
   chạy xanh toàn bộ (gồm `TestClassifyOcrEvidenceTier` khóa chéo `detect_ocr()` →
   `classify_ocr_evidence_tier()` và `TestStage2ReviewPackU5`), `summarize-u5-risk-zones`
   tái lập đúng số vùng U5 và 0 vi phạm.
+
+## 11. Bảng dẫn chứng Phi-4 (báo cáo nhóm và ClickUp)
+
+Bảng gộp dưới đây đã đối chiếu trực tiếp với các artifact ngoài Git
+`stage2_mitigation_report.json`, `u5_audit/u5_risk_zone_summary.json` và
+`manual_mitigation_summary.json`; dùng để Trường/Trung đưa vào báo cáo nhóm và nộp
+ClickUp.
+
+| Hạng mục | Kết quả Phi-4 | Nguồn |
+|---|---|---|
+| Baseline (Frozen Test 795) | `qAcc` **21.45%** (Full Honest 1.129: **24.78%**) | `stage2_mitigation_report.json` |
+| Stage 1 Hybrid (`paired_audit`, `tau = 0.65`) | `qAcc` **25.24%** Test; tiết kiệm `90.5%` lượt VCD; `0` vi phạm `v=0`/`chart` | `selective_mitigation_3models.md` |
+| Stage 2 `P13_Esel_O_pos` (mặc định) | **29.97%** Test (`+8.52 pp`; `+109 / -62 / +47`; McNemar `p = 4.036e-4`; `0` VCD; `0.00` phút GPU) | `stage2_mitigation_report.json` |
+| Stage 2 `P13_PA2_ocr_table` (opt-in) | **30.91%** Test (`+9.46 pp`; `+114 / -61 / +53`; `p = 7.533e-5`; `123` PA-2; **`+6.85` phút GPU**); thêm `+0.94 pp` so với `P13` | `stage2_mitigation_report.json` |
+| Full Honest `P13_PA2_ocr_table` | **32.52%** (`+155 / -92 / +63`; `p = 7.346e-5`) | `stage2_mitigation_report.json` |
+| U5 Risk Gate (Test visual, `P13_PA2_ocr_table`) | `GREEN_VERIFIED` **100.00%** (`36/36`); `GREEN_AUTO_ACCEPT` **70.56%** (`266/377`); `YELLOW_MITIGATE` `50.32%` (`79/157`); `RED_NEEDS_REVIEW` `55.67%` (`54/97`) | `stage2_mitigation_report.json` |
+| Kiểm toán U5 độc lập (1.129 bản ghi) | Vùng: `36 / 558 / 216 / 141 / 178`; `v=0` `178/178` giữ `GUARD_UNTOUCHED` (`0` vi phạm); `chart` `206` dòng, `0` vi phạm OCR/PA-2; `safety.passed = true` | `u5_audit/u5_risk_zone_summary.json` |
+| Kiểm thử tay VU-S1.2 | 20 ca: Positive **13**, Negative **2**, Net **+11**; tổng 64 ca 3 người: Positive **40**, Negative **6**, Net **+34**, `passed = true` | `manual_mitigation_summary.json` |
+| Ca bẫy Shawshank `hb-VD-ocr-2-1-0-v2` | `classify_ocr_evidence_tier` trả `entity_positive`; `P13_PA2_ocr_table` giữ `verified_decision = no` khớp Baseline, không bị `O_pos` ghi đè | `stage2_mitigation_report` + `TestClassifyOcrEvidenceTier` |
+
+- Tổng chi phí GPU PA-2 của cả 3 mô hình là **`+15.15` phút** (SmolVLM2 `+2.49`, Qwen3
+  `+5.81`, Phi-4 `+6.85`), giữ theo số chốt của nhóm trong
+  `docs/HALLUSIONBENCH_FINAL_REPORT.md`.
+- Bảng U5 của SmolVLM2 và Qwen3 lấy trong `stage2_mitigation_report.md` tương ứng; nhóm
+  đã chốt không cần sinh thêm thư mục `u5_audit/` độc lập cho hai mô hình này.
+- Ghi chú trung thực: `YELLOW_MITIGATE` của Phi-4 thấp hơn `RED_NEEDS_REVIEW` nhẹ
+  (`50.32%` vs `55.67%` Test), nên chỉ báo cáo `GREEN_VERIFIED` là vùng an toàn 100%;
+  `YELLOW`/`RED` chuyển người rà soát.
+- Kiểm chứng ngày 30/12/2026: `python -m unittest worker.tests.test_hallusion_detect` →
+  **121 test OK** (gồm `TestClassifyOcrEvidenceTier`, `TestStage2ReviewPackU5` và khóa
+  chéo `detect_ocr()` → `classify_ocr_evidence_tier()`).
