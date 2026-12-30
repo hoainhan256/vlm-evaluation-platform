@@ -586,12 +586,33 @@ body { margin: 0; }
 .app-shell .detect-running-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
 }
+.app-shell .detect-running-elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 2px 9px;
+  border: 1px solid rgba(8, 123, 145, .28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .75);
+  color: #195367;
+  font-size: .77rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .detect-running-note {
+  margin: 4px 0 0;
+  color: #366473;
+  font-size: .8rem;
+}
 .app-shell .detect-progress-bar {
-  height: 9px;
-  margin-top: 8px;
+  position: relative;
+  height: 10px;
+  margin-top: 9px;
   overflow: hidden;
   border-radius: 999px;
   background: rgba(8, 123, 145, .15);
@@ -603,15 +624,31 @@ body { margin: 0; }
   background: linear-gradient(90deg, #315cff, #7655f7 60%, #23c9e8);
   transition: width 260ms ease-out;
 }
+.app-shell .detect-progress-bar.is-indeterminate > span,
+.app-shell .active-task-meter.is-indeterminate > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  animation: activity-indeterminate 1.45s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.app-shell .detect-progress-bar.is-active > span,
+.app-shell .active-task-meter.is-active > span {
+  background-size: 200% 100%;
+  animation: activity-sheen 2.1s linear infinite;
+}
 
-/* Global active-task rail and sidebar live running indicator. */
+/* Global active-task sticky rail, loading spinner, and sidebar live card. */
 .app-shell .app-active-rail {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   width: calc(100% - 252px);
   margin: 0 0 0 252px;
-  padding: 20px clamp(24px, 3.2vw, 50px) 0;
+  padding: 12px clamp(24px, 3.2vw, 50px) 10px;
+  background: linear-gradient(180deg, #f5f7fc 0%, #f5f7fc 84%, rgba(245, 247, 252, 0) 100%);
 }
 .app-shell.has-active-tasks > main {
-  padding-top: 18px;
+  padding-top: 12px;
 }
 .app-shell .active-tasks-bar {
   display: grid;
@@ -619,17 +656,26 @@ body { margin: 0; }
 }
 .app-shell .active-task-card {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(170px, .75fr) auto;
+  grid-template-columns: minmax(0, 1.55fr) minmax(160px, .65fr) auto;
   align-items: center;
-  gap: 14px 18px;
-  padding: 14px 18px;
-  border: 1px solid rgba(125, 224, 248, .55);
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(115, 224, 250, .58);
   border-radius: 15px;
   background:
-    radial-gradient(ellipse at 95% 0%, rgba(35, 201, 232, .22), transparent 45%),
+    radial-gradient(ellipse at 95% 0%, rgba(35, 201, 232, .26), transparent 45%),
     linear-gradient(115deg, #131c44 0%, #2d266e 58%, #124869 100%);
-  color: #f3f7ff;
-  box-shadow: 0 14px 32px rgba(24, 31, 86, .2);
+  color: #f3f7ff !important;
+  text-decoration: none;
+  box-shadow: 0 14px 32px rgba(24, 31, 86, .22);
+  cursor: pointer;
+  transition: transform var(--results-motion), border-color var(--results-motion), box-shadow var(--results-motion);
+}
+.app-shell .active-task-card:hover {
+  transform: translateY(-1px);
+  border-color: #8deeff;
+  color: #fff !important;
+  box-shadow: 0 18px 36px rgba(24, 31, 86, .28), 0 0 0 2px rgba(35, 201, 232, .22);
 }
 .app-shell .active-task-main { min-width: 0; }
 .app-shell .active-task-head {
@@ -649,7 +695,7 @@ body { margin: 0; }
   align-items: center;
   gap: 6px;
   padding: 3px 9px;
-  border: 1px solid rgba(132, 237, 255, .42);
+  border: 1px solid rgba(132, 237, 255, .44);
   border-radius: 999px;
   background: rgba(35, 201, 232, .18);
   color: #a6f2ff;
@@ -657,12 +703,38 @@ body { margin: 0; }
   font-weight: 700;
   white-space: nowrap;
 }
+.app-shell .active-task-elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .09);
+  color: #e4edff;
+  font-size: .73rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.app-shell .active-task-elapsed .ui-icon { width: 13px; height: 13px; color: #8deeff; }
 .app-shell .active-task-sub {
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   color: #cfd9f8;
-  font-size: .81rem;
+  font-size: .8rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+.app-shell .active-task-phase {
+  margin: 3px 0 0;
+  color: #9af0ff;
+  font-size: .77rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.app-shell .active-task-batch-hint {
+  color: #c5d4f6;
+  font-weight: 400;
 }
 .app-shell .active-task-progress {
   display: grid;
@@ -680,30 +752,61 @@ body { margin: 0; }
 }
 .app-shell .active-task-counts strong { color: #fff; font-size: .9rem; }
 .app-shell .active-task-meter {
+  position: relative;
   height: 9px;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(255, 255, 255, .16);
+  background: rgba(255, 255, 255, .17);
 }
 .app-shell .active-task-meter > span {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #23c9e8, #9b87ff);
+  background: linear-gradient(90deg, #23c9e8, #9b87ff, #23c9e8);
   transition: width 260ms ease-out;
 }
-.app-shell .active-task-btn {
+.app-shell .active-task-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 40px;
+  padding: 8px 15px;
+  border: 1px solid #75e5fa;
+  border-radius: var(--results-radius-control);
+  background: linear-gradient(110deg, #23c9e8 0%, #5a67ff 56%, #8d5cf7 100%);
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: .82rem;
+  font-weight: 700;
   white-space: nowrap;
+  box-shadow: 0 8px 18px rgba(35, 201, 232, .22);
 }
-.app-shell .active-task-card button.secondary {
+.app-shell .active-task-cta.is-viewing {
   border-color: rgba(188, 206, 255, .45);
-  background: rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .13);
   color: #eef5ff;
+  box-shadow: none;
 }
-.app-shell .active-task-card button.secondary:hover {
-  background: rgba(255, 255, 255, .2);
-  border-color: #8deeff;
+.app-shell .activity-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border: 2px solid rgba(154, 240, 255, .3);
+  border-top-color: #7deaff;
+  border-radius: 50%;
+  animation: status-spin 780ms linear infinite;
+}
+.app-shell .activity-spinner.is-sm {
+  width: 12px;
+  height: 12px;
+  border-width: 1.8px;
+}
+.app-shell .activity-spinner.is-teal {
+  width: 16px;
+  height: 16px;
+  border-color: rgba(8, 123, 145, .24);
+  border-top-color: #087b91;
 }
 .app-shell .active-pulse-dot {
   width: 8px;
@@ -718,15 +821,16 @@ body { margin: 0; }
   background: #087b91;
   box-shadow: 0 0 0 3px rgba(8, 123, 145, .2);
 }
-.app-shell .nav-live-dot {
-  width: 8px;
-  height: 8px;
+.app-shell .nav-live-spinner {
+  width: 14px;
+  height: 14px;
   margin-left: auto;
   flex: none;
+  border: 2px solid rgba(125, 234, 255, .28);
+  border-top-color: #35e5ff;
   border-radius: 50%;
-  background: #35e5ff;
-  box-shadow: 0 0 10px rgba(53, 229, 255, .9);
-  animation: pulse 1.3s ease-in-out infinite;
+  box-shadow: 0 0 8px rgba(53, 229, 255, .45);
+  animation: status-spin 820ms linear infinite;
 }
 .app-shell .sidebar-active-card {
   display: grid;
@@ -734,16 +838,20 @@ body { margin: 0; }
   width: 100%;
   margin-top: auto;
   padding: 12px 13px;
-  border: 1px solid rgba(115, 222, 248, .42);
+  border: 1px solid rgba(115, 222, 248, .48);
   border-radius: 13px;
-  background: linear-gradient(145deg, rgba(35, 201, 232, .18), rgba(118, 85, 247, .26));
-  color: #f3f7ff;
+  background: linear-gradient(145deg, rgba(35, 201, 232, .2), rgba(118, 85, 247, .28));
+  color: #f3f7ff !important;
+  text-decoration: none;
   text-align: left;
   cursor: pointer;
+  transition: transform var(--results-motion), border-color var(--results-motion), background var(--results-motion);
 }
 .app-shell .sidebar-active-card:hover {
+  transform: translateY(-1px);
   border-color: #8deeff;
-  background: linear-gradient(145deg, rgba(35, 201, 232, .26), rgba(118, 85, 247, .36));
+  color: #fff !important;
+  background: linear-gradient(145deg, rgba(35, 201, 232, .28), rgba(118, 85, 247, .38));
 }
 .app-shell .sidebar-active-top {
   display: flex;
@@ -762,6 +870,12 @@ body { margin: 0; }
   color: #cbd8fa;
   font-size: .74rem;
   font-variant-numeric: tabular-nums;
+}
+.app-shell .sidebar-active-cta {
+  margin-top: 3px;
+  color: #8deeff;
+  font-size: .72rem;
+  font-weight: 700;
 }
 .app-shell .mmhal-judging {
   margin: 18px 0;
@@ -1526,7 +1640,7 @@ body { margin: 0; }
   .app-shell .main-tabs a span { white-space: nowrap; }
   .app-shell .main-tabs a::before { width: 16px; font-size: .85rem; }
   .app-shell > main { width: 100%; margin: 0; padding: 28px 24px 48px; }
-  .app-shell .app-active-rail { width: 100%; margin: 0; padding: 14px 24px 0; }
+  .app-shell .app-active-rail { position: static; width: 100%; margin: 0; padding: 14px 24px 0; background: none; backdrop-filter: none; }
   .app-shell .sidebar-active-card { display: none; }
   .app-shell .active-task-card { grid-template-columns: minmax(0, 1fr); }
   .detect-page .detect-filters { grid-template-columns: minmax(0, 1fr); }
@@ -1586,3 +1700,11 @@ body { margin: 0; }
 @keyframes route-enter { from { opacity: .75; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes surface-enter { from { opacity: .85; } to { opacity: 1; } }
 @keyframes status-spin { to { transform: rotate(360deg); } }
+@keyframes activity-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(290%); }
+}
+@keyframes activity-sheen {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}

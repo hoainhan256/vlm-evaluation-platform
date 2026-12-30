@@ -4,6 +4,7 @@ import { usePolling } from '../benchmark/usePolling';
 import { UiIcon } from './UiIcon.jsx';
 import { HelpTooltip } from './HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
+import { formatElapsed, notifyActivityChanged } from '../lib/activity.js';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -28,6 +29,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
   const [apiVisionMode, setApiVisionMode] = useState(GEMINI_DEFAULTS.vision_mode);
   const [apiKey, setApiKey] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const seenResult = useRef('');
   const syncedJobId = useRef('');
   const mmhal = isMMHal(run);
@@ -62,6 +64,13 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
   const apiReady = backend !== 'tri-jury-api' || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
+
+  useEffect(() => {
+    if (!busy) return undefined;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   useEffect(() => {
     if (pendingJob === job?.job_id) setPendingJob(null);
@@ -111,6 +120,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       } : selection;
       const next = await requestDetection(run.run_id, payload);
       setPendingJob(next.job_id);
+      notifyActivityChanged();
       refresh();
     } catch (err) {
       setError(err.message);
@@ -240,24 +250,47 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       {backend === 'tri-jury-api' && !apiReady && <p className="notice detect-status">Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
       {remainingCount > 0 && !validCount && <p className="field-error detect-status">Nhập số nguyên từ 1 đến {remainingCount}.</p>}
       {busy && (
-        <div className="notice detect-status detect-running" role="status">
+        <div className="notice detect-status detect-running" role="status" aria-live="polite">
           <div className="detect-running-head">
-            <span className="active-pulse-dot is-teal" aria-hidden="true" />
+            <span className="activity-spinner is-teal" aria-hidden="true" />
             <strong>
               {waiting && job.depends_on && job.status === 'queued'
                 ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…'
-                : 'Đang kiểm tra ảo giác…'}
+                : (job?.result?.attempted_count ?? 0) === 0
+                  ? 'Đang nạp mô hình và xử lý lô đầu tiên…'
+                  : 'Đang kiểm tra ảo giác…'}
             </strong>
+            {job?.started_at && (
+              <span className="detect-running-elapsed">
+                <UiIcon name="clock" size={16} />
+                {formatElapsed(job.started_at, nowMs)}
+              </span>
+            )}
           </div>
           {waiting && (() => {
             const total = job.sample_ids.length || 0;
             const done = job.result?.attempted_count ?? 0;
             const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            const indeterminate = total === 0 || done === 0;
             return (
               <>
-                <p>Đã xử lý <strong>{done}/{total}</strong> mẫu ({pct}%) trong lượt Detect này{job.detect_config?.backend === 'tri-jury-api' ? ` · API (${job.detect_config.api_model || apiModel})` : ''}.</p>
-                <div className="detect-progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
-                  <span style={{ width: `${Math.max(pct, done === 0 ? 4 : pct)}%` }} />
+                <p>
+                  Đã xử lý <strong>{done}/{total}</strong> mẫu ({indeterminate ? 'đang xử lý lô 1' : `${pct}%`})
+                  {job.detect_config?.backend === 'tri-jury-api' ? ` · API (${job.detect_config.api_model || apiModel})` : ' · Cục bộ (Gemma-4-12B)'}.
+                </p>
+                {indeterminate && mmhal && (
+                  <p className="detect-running-note">
+                    Tiến độ được lưu và cộng dồn sau mỗi lô 8 mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
+                  </p>
+                )}
+                <div
+                  className={`detect-progress-bar${indeterminate ? ' is-indeterminate' : ' is-active'}`}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={total}
+                  aria-valuenow={indeterminate ? undefined : done}
+                >
+                  <span style={indeterminate ? undefined : { width: `${Math.max(pct, 3)}%` }} />
                 </div>
               </>
             );

@@ -7,6 +7,7 @@ import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validat
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
+import { notifyActivityChanged } from '../lib/activity.js';
 
 const LARGE_RUN = 100;
 const FIRST_TRIAL_MAX = 8;
@@ -285,6 +286,7 @@ export function CreateBenchmarkView({ backend, onCreated }) {
     setSubmitError('');
     try {
       const job = await backend.createJob(buildJobPayload({ model, dataset, selection: check.selection, positions: check.positions }));
+      notifyActivityChanged();
       onCreated(job);
     } catch (error) {
       setSubmitError(error.message);

@@ -8,6 +8,7 @@ import {
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
+import { notifyActivityChanged } from '../lib/activity.js';
 import { usePolling } from './usePolling.js';
 
 const RUBRIC = [
@@ -117,6 +118,7 @@ export function MMHalJudging({ backend, run, onSaved }) {
         };
       const started = await backend.startMMHalAutoJudging(run.run_id, payload);
       setPendingJobId(started.job_id);
+      notifyActivityChanged();
       statusPoll.refresh();
     } catch (err) {
       setAutoError(err.message);

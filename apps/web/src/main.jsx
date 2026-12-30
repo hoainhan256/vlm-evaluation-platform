@@ -9,7 +9,14 @@ import { createBackend } from './benchmark/client.js';
 import { DetectorEvaluation } from './components/DetectorEvaluation.jsx';
 import { ActiveTasksBar } from './components/ActiveTasksBar.jsx';
 import { UiIcon } from './components/UiIcon.jsx';
+import {
+  ACTIVITY_REFRESH_EVENT,
+  formatElapsed,
+  getActivityProgress,
+  getActivityTargetHref,
+} from './lib/activity.js';
 
+const BASE_TITLE = 'VLM Evaluation Lab';
 const backend = createBackend();
 const VIEWS = [
   { id: 'results', label: 'Kết quả', icon: 'chart' },
@@ -32,7 +39,11 @@ function useHashRoute() {
     return () => window.removeEventListener('hashchange', update);
   }, []);
   const go = useCallback((view, param = '') => {
-    window.location.hash = param ? `/${view}/${encodeURIComponent(param)}` : `/${view}`;
+    const nextHash = param ? `#/${view}/${encodeURIComponent(param)}` : `#/${view}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash.slice(1);
+    }
+    setRoute({ view, param });
   }, []);
   return [route, go];
 }
@@ -52,21 +63,50 @@ function useActiveTasks() {
         // Keep last state silently during brief dev restarts.
       }
     }
+    const onRefresh = () => { poll(); };
     poll();
     const timer = window.setInterval(poll, 3000);
+    window.addEventListener(ACTIVITY_REFRESH_EVENT, onRefresh);
     return () => {
       active = false;
       window.clearInterval(timer);
+      window.removeEventListener(ACTIVITY_REFRESH_EVENT, onRefresh);
     };
   }, []);
   return tasks;
 }
 
+function useNowTick(enabled) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return undefined;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [enabled]);
+  return nowMs;
+}
+
 function App() {
   const [route, go] = useHashRoute();
   const activeTasks = useActiveTasks();
+  const nowMs = useNowTick(activeTasks.length > 0);
   const [currentRunId, setCurrentRunId] = useState('');
   const [detectFocus, setDetectFocus] = useState(null);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [route.view]);
+
+  useEffect(() => {
+    if (!activeTasks.length) {
+      document.title = BASE_TITLE;
+      return;
+    }
+    const primary = activeTasks[0];
+    const { completed, total } = getActivityProgress(primary);
+    document.title = `(${activeTasks.length} đang chạy · ${completed}/${total}) ${BASE_TITLE}`;
+  }, [activeTasks]);
 
   const resumeTask = useCallback((task, { scrollOnly = false } = {}) => {
     if (!task) return;
@@ -76,28 +116,29 @@ function App() {
         url.searchParams.set('run', task.run_id);
         url.searchParams.delete('case');
         url.searchParams.delete('filter');
-        url.hash = '#/detect';
         window.history.replaceState(null, '', url);
         setDetectFocus({ runId: task.run_id, backend: task.backend ?? null, token: Date.now() });
-        if (route.view !== 'detect') go('detect');
+        go('detect');
       }
-      window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
         document.getElementById('detect-controls-heading')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
+      }, 100);
       return;
     }
     const targetJobId = task.monitor_job_id || task.job_id || '';
     if (!scrollOnly) go('monitor', targetJobId);
-    window.requestAnimationFrame(() => {
+    window.setTimeout(() => {
       const targetEl = task.kind === 'judge'
         ? document.getElementById('mmhal-judging-heading')
         : document.querySelector('.job-detail');
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  }, [go, route.view]);
+    }, 100);
+  }, [go]);
 
   const activeByRoute = new Set(activeTasks.map((task) => task.route));
   const primaryTask = activeTasks[0] ?? null;
+  const primaryElapsed = primaryTask ? formatElapsed(primaryTask.started_at, nowMs) : '';
+  const primaryHref = primaryTask ? getActivityTargetHref(primaryTask) : '#';
 
   return (
     <div className={`app-shell app-shell-${route.view}${activeTasks.length ? ' has-active-tasks' : ''}`}>
@@ -109,25 +150,32 @@ function App() {
               <a key={item.id} href={`#/${item.id}`} aria-current={route.view === item.id ? 'page' : undefined}>
                 <UiIcon name={item.icon} size={18} />
                 <span>{item.label}</span>
-                {activeByRoute.has(item.id) && <span className="nav-live-dot" title="Đang có tác vụ chạy" aria-label="Đang chạy" />}
+                {activeByRoute.has(item.id) && (
+                  <span className="nav-live-spinner" title="Đang có lượt chạy hoạt động" aria-label="Đang chạy" />
+                )}
               </a>
             ))}
           </nav>
           {primaryTask && (
-            <button
-              type="button"
+            <a
+              href={primaryHref}
               className="sidebar-active-card"
-              onClick={() => resumeTask(primaryTask)}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                resumeTask(primaryTask);
+              }}
             >
               <span className="sidebar-active-top">
-                <span className="active-pulse-dot" aria-hidden="true" />
-                <span>Hệ thống đang chạy ({activeTasks.length})</span>
+                <span className="activity-spinner is-sm" aria-hidden="true" />
+                <span>Đang chạy ({activeTasks.length})</span>
               </span>
               <strong className="sidebar-active-title">{primaryTask.title}</strong>
               <span className="sidebar-active-meta">
-                {primaryTask.completed}/{primaryTask.total} mẫu · Bấm để quay về
+                {primaryTask.completed}/{primaryTask.total} mẫu{primaryElapsed ? ` · ${primaryElapsed}` : ''}
               </span>
-            </button>
+              <span className="sidebar-active-cta">Mở trang lượt đang chạy →</span>
+            </a>
           )}
         </div>
       </header>
@@ -135,6 +183,7 @@ function App() {
         <div className="app-active-rail">
           <ActiveTasksBar
             tasks={activeTasks}
+            nowMs={nowMs}
             currentView={route.view}
             currentParam={route.param}
             currentRunId={currentRunId}
