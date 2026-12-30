@@ -363,23 +363,75 @@ Qwen3-VL-4B:
   (tiết kiệm ~83% GPU VCD so với always-VCD). Trên Qwen3, PA-2 giữ nguyên `qAcc` nhưng tăng
   BalAcc/MCC và net fixed (+13) với ~+10.1 phút GPU; PA-3 tốn ~45–49 phút GPU và làm giảm
   `qAcc` so với P13 nên không được khuyến nghị cho Qwen3.
-- **Cập nhật Stage 2 Option A (commits `d28d378`–`523b05a`):** spec/plan Stage 2 và code Option A
-  đã có trên repo (`mitigation_router.py --stage2`, `P13` mặc định, `P13_PA2_ocr_table` opt-in,
-  U5 risk gate). Task 4 (PA-2 runtime/runner) đã hoàn tất phần code và test CPU trên fixture giả
-  lập: `build_pa2_ocr_grounded_prompt` lọc `conf >= 0.55`, gắn `LARGE_TITLE` (`h_rel >= 0.08`) /
-  `BODY` (`0.03 <= h_rel < 0.08`) / `SMALL_FINEPRINT` (`h_rel < 0.03`), sắp xếp theo
-  `(area_rel, h_rel, conf)`, tối đa 20 dòng, fallback `- (no confident text detected)`;
-  `runner.py --mode pa2` chỉ chạy `v in {1, 2}` và `subcategory in {"ocr", "table"}`, cache OCR
-  nguyên tỷ lệ riêng `pa2_ocr_cache/<sha256>.json` (`width`, `height`, `lines`, kiểm chứng ảnh
-  nhỏ `200×150` không bị phóng `2×`), hỗ trợ `--sample-ids-file` (JSON/text, giao `--split` trước
-  `--offset/--limit`, resume) và `audit` partial VCD (`--allow-partial-vcd`). Kiểm chứng:
-  `worker/tests` `307` tests OK (riêng `TestPa2PromptAndSelectiveRunner` `6/6` OK), `d05/tests`
-  `14` OK, `d03.test_mmhal_jury` `9` OK, `npm test` `33/33`, `npm run build` OK, fixture demo OK;
-  chưa chạy model/OCR thật cho PA-2 vì chờ artifact Stage 2 của nhóm. Báo cáo tổng
-  hợp v2 của nhóm ghi nhận router Option A hiện hành đạt `38.80%` cho cả `P13_Esel_O_pos` và
-  `P13_PA2_ocr_table` trên Qwen3 (BalAcc tăng lên `70.48%`); chênh lệch so với `38.17%` ở bảng
-  trên là do track Kaggle độc lập dùng bước fit/calibration riêng, cùng kết luận P13 mặc định
-  và PA2 opt-in.
+- **Cập nhật Stage 2 Option A (commits `d28d378`–`523b05a`, `3a2dcac`, `a457224`):** spec/plan
+  Stage 2 và code Option A đã có trên repo (`mitigation_router.py --stage2`, `P13` mặc định,
+  `P13_PA2_ocr_table` opt-in, U5 risk gate). Task 4 (PA-2 runtime/runner) đã hoàn tất phần code
+  và test CPU trên fixture giả lập: `build_pa2_ocr_grounded_prompt` lọc `conf >= 0.55`, gắn
+  `LARGE_TITLE` (`h_rel >= 0.08`) / `BODY` (`0.03 <= h_rel < 0.08`) / `SMALL_FINEPRINT`
+  (`h_rel < 0.03`), sắp xếp theo `(area_rel, h_rel, conf)`, tối đa 20 dòng, fallback
+  `- (no confident text detected)`; `runner.py --mode pa2` chỉ chạy `v in {1, 2}` và
+  `subcategory in {"ocr", "table"}`, cache OCR nguyên tỷ lệ riêng
+  `pa2_ocr_cache/<sha256>.json` (`width`, `height`, `lines`, kiểm chứng ảnh nhỏ `200×150` không
+  bị phóng `2×`), hỗ trợ `--sample-ids-file` (JSON/text, giao `--split` trước `--offset/--limit`,
+  resume) và `audit` partial VCD (`--allow-partial-vcd`). Artifact Stage 2 thật của nhóm đã được
+  đối chiếu: `pa2_records.jsonl` Qwen3 (`380` dòng legacy hợp lệ `380/380` theo
+  `validate_pa2_record`, `0 chart`, `0 v=0`, `0` prompt rỗng) và `selective_vcd_test_ids.json`
+  (`106` `sample_id` test, `0` `v=0`). Kiểm chứng sau đồng bộ: `worker/tests` `318` tests OK,
+  `d05/tests` `14` OK, `d03.test_mmhal_jury` `9` OK, `npm test` `33/33`, `npm run build` OK,
+  fixture demo OK.
+
+### 6B.3. Stage 2 Option A chính thức trên repo (3 mô hình — Frozen Test)
+
+Số liệu chuẩn lấy từ `artifacts/hallusion/<model>/stage2_mitigation_report.{json,md}` (sinh bởi
+`mitigation_router.py --stage2`; không ghi đè bởi folder Kaggle khảo sát cũ). Quy ước: fit 100%
+trên Dev (334 mẫu), chấm một lần trên Frozen Test (795 mẫu); `P13_Esel_O_pos` là preset mặc định,
+`P13_PA2_ocr_table` là opt-in.
+
+| Model | Test Baseline `qAcc` | P13 `qAcc` | P13+PA2 `qAcc` | Full Honest P13+PA2 `qAcc` | U5 monotonic | `v=0` / `chart` vi phạm |
+|---|---:|---:|---:|---:|---|---:|
+| `smolvlm2-2.2b-instruct` | 23.34% | 27.13% | 29.34% | 31.19% | yes | 0 / 0 |
+| `qwen3-vl-4b-instruct` | 35.33% | 38.80% | 38.80% | 41.15% | yes | 0 / 0 |
+| `phi4-multimodal-instruct` | 21.45% | 29.97% | 30.91% | 32.52% | no | 0 / 0 |
+
+#### Qwen3-VL-4B — 4 preset Stage 2 Option A (Frozen Test, 795 mẫu)
+
+Dev-fitted params: `b0 = 0.00`, `b_base = +0.25`, `b_vcd = +0.50`, `delta = 1.50`, `b_pa2 = 0.00`;
+U5 thresholds `green_min = 1.50`, `yellow_min = 0.50`.
+
+| Preset | Test `qAcc` | `fAcc` | `aAcc` | BalAcc | MCC | Fixed/Broken (Net) | McNemar `p` | VCD calls | PA-2 calls | GPU thêm (phút) |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| `baseline` | 35.33% | 47.15% | 69.43% | 68.29% | 0.3697 | 0/0 (+0) | 1 | 0 | 0 | 0.00 |
+| `P08_C0_O_pos` | 36.91% | 48.78% | 70.44% | 69.28% | 0.3902 | 10/2 (+8) | 0.03857 | 0 | 0 | 0.00 |
+| `P10_C1_O_pos` | 36.91% | 48.78% | 70.57% | 69.24% | 0.3914 | 13/4 (+9) | 0.04904 | 0 | 0 | 0.00 |
+| `P13_Esel_O_pos` (default) | 38.80% | 49.59% | 71.45% | 70.16% | 0.4098 | 25/9 (+16) | 0.009041 | 106 | 0 | 2.95 |
+| `P13_PA2_ocr_table` (opt-in) | 38.80% | 49.59% | 71.82% | 70.48% | 0.4173 | 26/7 (+19) | 0.001319 | 100 | 131 | 5.81 |
+
+Full Honest (5-fold group Dev OOF + Frozen Test): Baseline `38.94%` → P13 `40.93%` → P13+PA2
+`41.15%`; P13+PA2 đạt BalAcc `70.84%`, MCC `0.4259`, fixed/broken `26/9` (`p = 0.005988`).
+
+#### Qwen3-VL-4B — U5 Risk Zones (Frozen Test Visual)
+
+| Preset | `GREEN_VERIFIED` | `GREEN_AUTO_ACCEPT` | `YELLOW_MITIGATE` | `RED_NEEDS_REVIEW` |
+|---|---:|---:|---:|---:|
+| `P13_Esel_O_pos` | 100.00% (46/46) | 71.53% (392/548) | 68.09% (32/47) | 55.88% (19/34) |
+| `P13_PA2_ocr_table` | 100.00% (36/36) | 72.28% (399/552) | 69.09% (38/55) | 59.38% (19/32) |
+
+Trên cả 3 mô hình, `178/178` mẫu `v=0` giữ nguyên Baseline (`vcd_invoked = pa2_invoked = false`,
+`risk_zone = GUARD_UNTOUCHED`) và `0` mẫu `chart` bị OCR/PA-2 can thiệp. Riêng Phi-4, U5 không
+đơn điệu (`GREEN 70.56% > YELLOW 50.32% < RED 55.67%`) nên được ghi nhận là hạn chế của mô hình
+trong báo cáo tổng hợp, không ảnh hưởng các bước kiểm tra an toàn.
+
+#### Kiểm thử tay 64 ca Stage 2 (theo mẫu chung của nhóm)
+
+- **Phủ:** 64 dòng khác nhau (`trung` 24, `truong` 20, `vu` 20), 0 trùng lặp reviewer/sample.
+- **Kết quả:** `real_fix = 32`, `prevented_regression = 8` → positive `40`; `new_regression = 6` →
+  negative `6`; `still_hallucinated = 11`, `unclear = 7`; **net positive = +34**.
+- **An toàn & chấp nhận:** `2` ca `v=0` giữ Baseline (0 vi phạm), `20` ca `chart` không bị OCR can
+  thiệp (0 vi phạm); tiêu chí positive > negative, safety, overlap đều **PASS**. Tổng hợp ngoài
+  Git: `artifacts/hallusion/review/mitigation_summary_64/manual_mitigation_summary.{json,md}`.
+
+Ghi chú: kết quả kiểm thử tay 64 ca này là của Stage 2 Option A toàn nhóm; TR-S1.2 (20 ca Qwen3
+ở mục 6B.1) là kiểm thử Stage 1 riêng của Trường, không cộng dồn vào 64 ca.
 
 ## 7. Kiểm tra tính toàn vẹn & Run Bundle
 
@@ -398,9 +450,9 @@ Qwen3-VL-4B:
   - `run_bundle_paired_audit.json`: `samples = 1129`, `outputs = 1129`, `findings = 2181`.
 - **Kiểm thử:** `worker/tests/test_hallusion_runtime.py` có 48 test (gồm các test audit,
   Qwen3 text-only fallback, score_yesno 1-step với byte-level BPE, VCD KV-cache 2 nhánh);
-  toàn bộ `worker/tests` có 248 test pass; `python -m worker contracts/examples/premise-demo.json`
-  chạy thành công. Các số liệu trong tài liệu này đến từ lần chạy model thật trên Kaggle T4,
-  không phải từ fixture.
+  toàn bộ `worker/tests` có 318 test pass (sau khi đồng bộ Task 2/5 của Vũ và Task 4 của Trường);
+  `python -m worker contracts/examples/premise-demo.json` chạy thành công. Các số liệu trong tài
+  liệu này đến từ lần chạy model thật trên Kaggle T4, không phải từ fixture.
 - **Rà tay 70 ca:** giữ nguyên 70 `sample_id` và thứ tự của pack chung, thay `response`/metadata
   sang Qwen3-VL-4B-Instruct (`run_id` `hb-qwen3-vl-4b-instruct`, `model_id`
   `Qwen/Qwen3-VL-4B-Instruct`, `annotation_id = ann::hb-qwen3-vl-4b-instruct::<sample_id>`).
