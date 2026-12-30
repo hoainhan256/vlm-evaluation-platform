@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -12,16 +13,19 @@ from typing import Any, Mapping, Sequence
 from worker.datasets import get_dataset_adapter
 from worker.model_adapters import ModelAdapterError, ModelInputError
 
-from .model_runtime import HallusionModelRuntime
+from .model_runtime import HallusionModelRuntime, _bbox_xyxy, build_pa2_ocr_grounded_prompt
+from .ocr_check import RapidOcrBackend
 from .perturb import SWAP_SEED, build_swap_map, make_gray_image
 from .schemas import (
     HallusionSchemaError,
+    atomic_write_json,
     get_model_spec,
     guard_distinct_paths,
     read_jsonl,
     validate_contract_a_record,
     validate_contract_b_record,
     validate_contract_d_record,
+    validate_pa2_record,
     write_jsonl,
 )
 from .splits import load_splits_json
@@ -31,14 +35,120 @@ _MODE_VALIDATORS = {
     "baseline": validate_contract_a_record,
     "perturb": validate_contract_b_record,
     "vcd": validate_contract_d_record,
+    "pa2_ocr_grounded": validate_pa2_record,
 }
 _DEFAULT_EXPECTED_TOTAL = {"baseline": 1129, "vcd": 1129, "perturb": 951}
+_PA2_SUBCATEGORIES = frozenset({"ocr", "table"})
+_RUN_MODES = ("baseline", "perturb", "vcd", "pa2")
 
 
 def _visual_input(sample: Any) -> int:
     metadata = getattr(sample, "metadata", {}) or {}
     value = metadata.get("visual_input", 0)
     return int(value) if not isinstance(value, bool) else 0
+
+
+def _subcategory(sample: Any) -> str:
+    metadata = getattr(sample, "metadata", {}) or {}
+    return str(metadata.get("subcategory", "") or "").strip().lower()
+
+
+def _record_mode(mode: str) -> str:
+    if mode == "pa2":
+        return "pa2_ocr_grounded"
+    if mode == "pa2_ocr_grounded":
+        return "pa2_ocr_grounded"
+    return mode
+
+
+def _is_pa2_eligible(sample: Any) -> bool:
+    return _visual_input(sample) in {1, 2} and _subcategory(sample) in _PA2_SUBCATEGORIES
+
+
+def _load_sample_ids_file(path: Path) -> set[str]:
+    """Load sample IDs from a JSON string array or newline-delimited text file."""
+    source = Path(path)
+    try:
+        raw = source.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise ValueError(f"Cannot read sample IDs file {source}: {exc}") from exc
+    stripped = raw.strip()
+    if not stripped:
+        return set()
+    if stripped.startswith("["):
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON sample IDs file {source}: {exc}") from exc
+        if not isinstance(payload, list):
+            raise ValueError(f"Sample IDs JSON file must contain an array: {source}")
+        ids: set[str] = set()
+        for item in payload:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(f"Sample IDs JSON array must contain non-empty strings: {source}")
+            ids.add(item.strip())
+        return ids
+    ids = {line.strip() for line in raw.splitlines() if line.strip()}
+    return ids
+
+
+def _extract_pa2_ocr_lines(
+    image_path: Path,
+    backend: Any,
+    cache_dir: Path,
+) -> tuple[list[dict[str, Any]], tuple[int, int]]:
+    """Extract/cache full-image unscaled OCR lines keyed by image sha256."""
+    image_path = Path(image_path)
+    digest = _sha256_file(image_path)
+    cache_root = Path(cache_dir)
+    cache_path = cache_root / f"{digest}.json"
+    if cache_path.is_file():
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid PA-2 OCR cache file {cache_path}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"Invalid PA-2 OCR cache payload: {cache_path}")
+        width = int(payload["width"])
+        height = int(payload["height"])
+        raw_lines = payload.get("lines")
+        if not isinstance(raw_lines, list):
+            raise ValueError(f"Invalid PA-2 OCR cache lines: {cache_path}")
+        return [dict(line) for line in raw_lines], (width, height)
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for PA-2 OCR cache dimensions") from exc
+    with Image.open(image_path) as image:
+        width, height = int(image.width), int(image.height)
+    extracted = backend.extract(image_path)
+    lines: list[dict[str, Any]] = []
+    for item in extracted or ():
+        if isinstance(item, Mapping):
+            text = item.get("text", "")
+            conf = item.get("conf", item.get("confidence"))
+            bbox = item.get("bbox", item.get("box"))
+        else:
+            text = getattr(item, "text", "")
+            conf = getattr(item, "confidence", getattr(item, "conf", None))
+            bbox = getattr(item, "bbox", getattr(item, "box", None))
+        text_str = str(text if text is not None else "").strip()
+        if not text_str:
+            continue
+        conf_value = float(conf)
+        if not math.isfinite(conf_value):
+            raise ValueError(f"OCR backend returned non-finite confidence: {conf!r}")
+        x1, y1, x2, y2 = _bbox_xyxy(bbox)
+        lines.append(
+            {
+                "text": text_str,
+                "conf": round(conf_value, 4),
+                "bbox": [x1, y1, x2, y2],
+            }
+        )
+    payload = {"width": width, "height": height, "lines": lines}
+    atomic_write_json(cache_path, payload)
+    return [dict(line) for line in lines], (width, height)
 
 
 def _sha256_file(path: Path) -> str:
@@ -283,6 +393,39 @@ def _vcd_record(
         return _mark_failed(record, _error_text(exc), _elapsed_since(started))
 
 
+def _pa2_record(
+    sample: Any,
+    runtime: Any,
+    run_id: str,
+    dataset_revision: str,
+    *,
+    ocr_backend: Any,
+    ocr_cache_dir: Path,
+) -> dict[str, Any]:
+    prompt_text = runtime.build_prompt(sample.question)
+    record = _new_base_record(sample, runtime, run_id, dataset_revision, prompt_text, "pa2_ocr_grounded")
+    record["ocr_lines_count"] = 0
+    record["ocr_tags"] = []
+    started = perf_counter()
+    problem = _image_problem(sample)
+    if problem is not None:
+        return _mark_failed(record, problem, _elapsed_since(started))
+    image_path = Path(sample.image_path)
+    try:
+        record["image_sha256"] = _sha256_file(image_path)
+        ocr_lines, image_size = _extract_pa2_ocr_lines(image_path, ocr_backend, ocr_cache_dir)
+        prompt_text, ocr_tags, ocr_count = build_pa2_ocr_grounded_prompt(
+            sample.question, ocr_lines, image_size
+        )
+        record["prompt"] = prompt_text
+        record["ocr_tags"] = list(ocr_tags)
+        record["ocr_lines_count"] = int(ocr_count)
+        result = runtime.generate_yesno(prompt_text, image_path)
+        return _complete_record(record, result, started)
+    except Exception as exc:
+        return _mark_failed(record, _error_text(exc), _elapsed_since(started))
+
+
 def _load_existing_records(path: Path, validator: Any) -> dict[str, dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
     if not path.exists():
@@ -376,9 +519,15 @@ def run_inference(
     seed: int = 42,
     split: str | None = None,
     splits_path: Path | str | None = None,
+    sample_ids_file: Path | str | None = None,
+    ocr_cache_dir: Path | str | None = None,
+    ocr_backend: Any = None,
 ) -> dict[str, Any]:
-    if mode not in _MODE_VALIDATORS:
+    if mode == "pa2_ocr_grounded":
+        mode = "pa2"
+    if mode not in _RUN_MODES:
         raise ValueError(f"Unsupported mode: {mode!r}")
+    record_mode = _record_mode(mode)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a non-negative integer")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
@@ -392,8 +541,9 @@ def run_inference(
     dataset_path = Path(dataset_path)
     output_path = Path(output_path)
     baseline_input = Path(baseline_path) if baseline_path is not None else None
+    sample_ids_input = Path(sample_ids_file) if sample_ids_file is not None else None
     image_root = Path(image_dir) if image_dir is not None else None
-    guard_distinct_paths([dataset_path, baseline_input], [output_path])
+    guard_distinct_paths([dataset_path, baseline_input, sample_ids_input], [output_path])
     if output_path.exists() and output_path.is_dir():
         raise ValueError(f"Output path is a directory: {output_path}")
     adapter = get_dataset_adapter("hallusionbench")
@@ -413,28 +563,26 @@ def run_inference(
         split_samples = [
             sample for sample in loaded.samples if assignment.split_for_sample(sample.sample_id) == split
         ]
-    elif mode == "perturb":
-        loaded = adapter.load_dataset(dataset_path, image_dir=image_root)
-        dataset_revision = loaded.info.revision
-        split_samples = loaded.samples
     else:
-        loaded = adapter.load_dataset(dataset_path, image_dir=image_root, offset=offset, limit=limit)
+        loaded = adapter.load_dataset(dataset_path, image_dir=image_root)
         dataset_revision = loaded.info.revision
         split_samples = loaded.samples
     if mode == "perturb":
         visual_samples = [sample for sample in split_samples if _visual_input(sample) in {1, 2}]
         source_by_id = {sample.sample_id: sample for sample in visual_samples}
         swap_map = build_swap_map(visual_samples, seed=SWAP_SEED)
-        end = None if limit is None else offset + limit
-        samples = visual_samples[offset:end]
+        target_samples = visual_samples
     else:
         source_by_id = {}
         swap_map = {}
-        if split is not None:
-            end = None if limit is None else offset + limit
-            samples = split_samples[offset:end]
-        else:
-            samples = split_samples
+        target_samples = list(split_samples)
+    if mode == "pa2":
+        target_samples = [sample for sample in target_samples if _is_pa2_eligible(sample)]
+    if sample_ids_input is not None:
+        wanted_ids = _load_sample_ids_file(sample_ids_input)
+        target_samples = [sample for sample in target_samples if sample.sample_id in wanted_ids]
+    end = None if limit is None else offset + limit
+    samples = target_samples[offset:end]
     baseline_by_id: dict[str, dict[str, Any]] = {}
     if mode == "vcd":
         if baseline_input is None:
@@ -451,7 +599,16 @@ def run_inference(
             raise ValueError(
                 f"Baseline records are missing text-only sample(s): {missing_baseline[:5]}"
             )
-    validator = _MODE_VALIDATORS[mode]
+    pa2_cache_dir: Path | None = None
+    if mode == "pa2":
+        pa2_cache_dir = (
+            Path(ocr_cache_dir)
+            if ocr_cache_dir is not None
+            else output_path.parent / "pa2_ocr_cache"
+        )
+        if ocr_backend is None:
+            ocr_backend = RapidOcrBackend()
+    validator = _MODE_VALIDATORS[record_mode]
     completed_ids: set[str] = set()
     if resume and output_path.exists():
         existing = _load_existing_records(output_path, validator)
@@ -464,7 +621,7 @@ def run_inference(
                     + ", ".join(out_of_split[:5])
                 )
         _validate_resume_records(
-            mode,
+            record_mode,
             list(existing.values()),
             runtime,
             run_id,
@@ -483,6 +640,7 @@ def run_inference(
         "run_id": run_id,
         "mode": mode,
         "total": len(samples),
+        "expected_total": len(samples),
         "completed": 0,
         "failed": 0,
         "skipped": 0,
@@ -499,7 +657,7 @@ def run_inference(
                 candidate = _baseline_record(sample, runtime, run_id, dataset_revision)
             elif mode == "perturb":
                 candidate = _perturb_record(sample, runtime, swap_map, source_by_id, run_id)
-            else:
+            elif mode == "vcd":
                 candidate = _vcd_record(
                     sample,
                     runtime,
@@ -510,6 +668,15 @@ def run_inference(
                     beta=beta,
                     noise_step=noise_step,
                     seed=seed,
+                )
+            else:
+                candidate = _pa2_record(
+                    sample,
+                    runtime,
+                    run_id,
+                    dataset_revision,
+                    ocr_backend=ocr_backend,
+                    ocr_cache_dir=pa2_cache_dir,
                 )
             record = validator(candidate)
             handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
@@ -523,6 +690,8 @@ def run_inference(
 
 
 def _detect_mode(raw: Mapping[str, Any]) -> str:
+    if raw.get("mode") == "pa2_ocr_grounded" or raw.get("method") == "pa2_ocr_grounded_prompt":
+        return "pa2_ocr_grounded"
     if "vcd_config" in raw:
         return "vcd"
     if "gray" in raw and "swap" in raw and "question" not in raw:
@@ -602,7 +771,7 @@ def merge_jsonl(
     records = [records_by_id[sample_id] for sample_id in order]
     _validate_merge_consistency(mode, records)
     if expected_total is None:
-        expected_total = _DEFAULT_EXPECTED_TOTAL[mode]
+        expected_total = _DEFAULT_EXPECTED_TOTAL.get(mode, len(records))
     missing_sample_ids: list[str] = []
     if dataset_path is not None:
         loaded = get_dataset_adapter("hallusionbench").load_dataset(Path(dataset_path))
@@ -656,7 +825,7 @@ _V0_COPY_FIELDS = (
 def _read_unique_mode_records(
     path: Path,
     mode: str,
-    expected_total: int,
+    expected_total: int | None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     records = read_jsonl(path, validator=_MODE_VALIDATORS[mode])
     by_id: dict[str, dict[str, Any]] = {}
@@ -665,7 +834,7 @@ def _read_unique_mode_records(
         if sample_id in by_id:
             raise ValueError(f"Duplicate sample_id in {mode} records: {sample_id}")
         by_id[sample_id] = record
-    if len(records) != expected_total:
+    if expected_total is not None and len(records) != expected_total:
         raise ValueError(
             f"{mode} record count {len(records)} does not match expected {expected_total}: {path}"
         )
@@ -690,11 +859,19 @@ def audit_outputs(
     *,
     expected_baseline: int = _DEFAULT_EXPECTED_TOTAL["baseline"],
     expected_perturb: int = _DEFAULT_EXPECTED_TOTAL["perturb"],
-    expected_vcd: int = _DEFAULT_EXPECTED_TOTAL["vcd"],
+    expected_vcd: int | None = None,
+    allow_partial_vcd: bool = False,
 ) -> dict[str, Any]:
     """Verify baseline/perturb/VCD parity, coverage, and VCD invariants."""
     baseline, baseline_by_id = _read_unique_mode_records(Path(baseline_path), "baseline", expected_baseline)
     perturb, perturb_by_id = _read_unique_mode_records(Path(perturb_path), "perturb", expected_perturb)
+    vcd_raw, _ = _read_unique_mode_records(Path(vcd_path), "vcd", None)
+    if expected_vcd is None:
+        expected_vcd = len(vcd_raw) if allow_partial_vcd else _DEFAULT_EXPECTED_TOTAL["vcd"]
+    if len(vcd_raw) != expected_vcd:
+        raise ValueError(
+            f"vcd record count {len(vcd_raw)} does not match expected {expected_vcd}: {Path(vcd_path)}"
+        )
     vcd, vcd_by_id = _read_unique_mode_records(Path(vcd_path), "vcd", expected_vcd)
 
     run_id = _consistent_field("baseline", baseline, "run_id")
@@ -720,7 +897,11 @@ def audit_outputs(
 
     baseline_ids = set(baseline_by_id)
     vcd_ids = set(vcd_by_id)
-    if vcd_ids != baseline_ids:
+    if allow_partial_vcd:
+        extra = sorted(vcd_ids - baseline_ids)[:5]
+        if extra:
+            raise ValueError(f"vcd sample_id set differs from baseline: missing=[] extra={extra}")
+    elif vcd_ids != baseline_ids:
         missing = sorted(baseline_ids - vcd_ids)[:5]
         extra = sorted(vcd_ids - baseline_ids)[:5]
         raise ValueError(f"vcd sample_id set differs from baseline: missing={missing} extra={extra}")
@@ -756,8 +937,8 @@ def audit_outputs(
 
     v0_ids = {
         sample_id
-        for sample_id, record in baseline_by_id.items()
-        if record["visual_input"] == 0
+        for sample_id in vcd_ids
+        if baseline_by_id[sample_id]["visual_input"] == 0
     }
     mismatches: list[str] = []
     for sample_id in sorted(vcd_ids):
@@ -790,6 +971,12 @@ def audit_outputs(
     return {
         "status": "passed",
         "counts": {"baseline": len(baseline), "perturb": len(perturb), "vcd": len(vcd)},
+        "expected_totals": {
+            "baseline": expected_baseline,
+            "perturb": expected_perturb,
+            "vcd": expected_vcd,
+        },
+        "partial_vcd": bool(allow_partial_vcd),
         "duplicates": {"baseline": 0, "perturb": 0, "vcd": 0},
         "run_id": run_id,
         "model_id": model_id,
@@ -895,7 +1082,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     run_parser = subparsers.add_parser("run")
     run_parser.add_argument("--model", required=True)
-    run_parser.add_argument("--mode", choices=("baseline", "perturb", "vcd"), default="baseline")
+    run_parser.add_argument("--mode", choices=_RUN_MODES, default="baseline")
     run_parser.add_argument("--env", choices=("local", "kaggle"), default="local")
     run_parser.add_argument("--dataset", type=Path, required=True)
     run_parser.add_argument("--image-dir", type=Path, default=None)
@@ -911,6 +1098,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--seed", type=int, default=42)
     run_parser.add_argument("--split", choices=("dev", "test"), default=None)
     run_parser.add_argument("--splits", type=Path, default=None)
+    run_parser.add_argument("--sample-ids-file", type=Path, default=None)
+    run_parser.add_argument("--ocr-cache-dir", type=Path, default=None)
     run_parser.add_argument("--device", default=None)
     run_parser.add_argument("--cache-dir", type=Path, default=None)
     run_parser.add_argument("--allow-download", action="store_true")
@@ -932,7 +1121,13 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument("--vcd", required=True, type=Path)
     audit_parser.add_argument("--expected-baseline", type=int, default=_DEFAULT_EXPECTED_TOTAL["baseline"])
     audit_parser.add_argument("--expected-perturb", type=int, default=_DEFAULT_EXPECTED_TOTAL["perturb"])
-    audit_parser.add_argument("--expected-vcd", type=int, default=_DEFAULT_EXPECTED_TOTAL["vcd"])
+    audit_parser.add_argument("--expected-vcd", type=int, default=None)
+    audit_parser.add_argument(
+        "--allow-partial-vcd",
+        "--partial-vcd",
+        dest="allow_partial_vcd",
+        action="store_true",
+    )
     return parser
 
 
@@ -965,6 +1160,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     seed=args.seed,
                     split=args.split,
                     splits_path=args.splits,
+                    sample_ids_file=args.sample_ids_file,
+                    ocr_cache_dir=args.ocr_cache_dir,
                 )
             finally:
                 runtime.close()
@@ -998,6 +1195,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 expected_baseline=args.expected_baseline,
                 expected_perturb=args.expected_perturb,
                 expected_vcd=args.expected_vcd,
+                allow_partial_vcd=args.allow_partial_vcd,
             )
             print(f"audit: {json.dumps(summary, ensure_ascii=False)}")
             return 0

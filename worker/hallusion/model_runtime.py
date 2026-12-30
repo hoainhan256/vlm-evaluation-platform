@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import inspect
+import math
 import os
 from pathlib import Path
 from time import perf_counter
@@ -38,6 +40,145 @@ _VCD_IMAGE_KEYS = (
     "audio_attention_mask",
 )
 _VCD_IMAGE_INPUT_CANDIDATES = ("input_image_embeds", "pixel_values", "image_pixel_values")
+
+_PA2_PROMPT_HEADER = (
+    "Detected text in the image (sorted by visual size/prominence; "
+    "LARGE_TITLE is main text, SMALL_FINEPRINT is tiny credit/background text):"
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _bbox_xyxy(bbox: Any) -> tuple[float, float, float, float]:
+    """Convert pixel bbox (flat xyxy or 4 corner points) to axis-aligned xyxy."""
+    if isinstance(bbox, (str, bytes)) or bbox is None:
+        raise ValueError(f"Invalid OCR bbox: {bbox!r}")
+    try:
+        items = list(bbox)
+    except TypeError as exc:
+        raise ValueError(f"Invalid OCR bbox: {bbox!r}") from exc
+    if len(items) == 4 and all(_is_number(value) for value in items):
+        x1, y1, x2, y2 = (float(value) for value in items)
+    else:
+        xs: list[float] = []
+        ys: list[float] = []
+        for point in items:
+            if not isinstance(point, (Sequence, tuple, list)) or isinstance(point, (str, bytes)):
+                raise ValueError(f"Invalid OCR bbox point: {point!r}")
+            coords = list(point)
+            if len(coords) < 2 or not _is_number(coords[0]) or not _is_number(coords[1]):
+                raise ValueError(f"Invalid OCR bbox point: {point!r}")
+            xs.append(float(coords[0]))
+            ys.append(float(coords[1]))
+        if not xs:
+            raise ValueError("Invalid OCR bbox: empty coordinate list")
+        x1, x2 = min(xs), max(xs)
+        y1, y2 = min(ys), max(ys)
+    if x2 < x1:
+        x1, x2 = x2, x1
+    if y2 < y1:
+        y1, y2 = y2, y1
+    return x1, y1, x2, y2
+
+
+def _line_fields(line: Any) -> tuple[str, float, Any]:
+    if isinstance(line, Mapping):
+        text = line.get("text")
+        conf = line.get("conf", line.get("confidence"))
+        bbox = line.get("bbox", line.get("box"))
+        return str(text if text is not None else ""), conf, bbox  # type: ignore[return-value]
+    text = getattr(line, "text", "")
+    conf = getattr(line, "confidence", getattr(line, "conf", None))
+    bbox = getattr(line, "bbox", getattr(line, "box", None))
+    return str(text if text is not None else ""), conf, bbox  # type: ignore[return-value]
+
+
+def build_pa2_ocr_grounded_prompt(
+    question: str,
+    ocr_lines: Sequence[Mapping[str, Any] | Any],
+    image_size: tuple[int, int],
+    *,
+    max_lines: int = 20,
+    min_confidence: float = 0.55,
+) -> tuple[str, list[str], int]:
+    """Build the PA-2 OCR-grounded Yes/No prompt from unscaled OCR pixel lines.
+
+    Returns ``(prompt_text, ocr_tags, kept_lines_count)``. The prompt never reads
+    ground truth; lines are ranked by relative area, relative height, confidence.
+    """
+    if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1:
+        raise ValueError("max_lines must be a positive integer")
+    if len(image_size) != 2:
+        raise ValueError("image_size must be a (width, height) pair")
+    width, height = image_size
+    if (
+        isinstance(width, bool)
+        or isinstance(height, bool)
+        or not _is_number(width)
+        or not _is_number(height)
+        or float(width) <= 0.0
+        or float(height) <= 0.0
+    ):
+        raise ValueError("image_size width and height must be positive numbers")
+    width_f = float(width)
+    height_f = float(height)
+    threshold = float(min_confidence)
+    if not math.isfinite(threshold):
+        raise ValueError("min_confidence must be finite")
+
+    ranked: list[tuple[float, float, float, str, list[float], str, float]] = []
+    for raw_line in ocr_lines or ():
+        text_raw, conf_raw, bbox_raw = _line_fields(raw_line)
+        text = str(text_raw).strip()
+        if not text:
+            continue
+        if conf_raw is None or not _is_number(conf_raw):
+            try:
+                conf = float(conf_raw)  # type: ignore[arg-type]
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid OCR confidence: {conf_raw!r}") from exc
+        else:
+            conf = float(conf_raw)
+        if not math.isfinite(conf):
+            raise ValueError(f"Invalid OCR confidence: {conf_raw!r}")
+        if conf < threshold:
+            continue
+        x1, y1, x2, y2 = _bbox_xyxy(bbox_raw)
+        nx1 = x1 / width_f
+        ny1 = y1 / height_f
+        nx2 = x2 / width_f
+        ny2 = y2 / height_f
+        h_rel = ny2 - ny1
+        area_rel = (nx2 - nx1) * h_rel
+        if h_rel >= 0.08:
+            tag = "LARGE_TITLE"
+        elif h_rel >= 0.03:
+            tag = "BODY"
+        else:
+            tag = "SMALL_FINEPRINT"
+        ranked.append((area_rel, h_rel, conf, tag, [nx1, ny1, nx2, ny2], text, conf))
+
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    selected = ranked[:max_lines]
+    tags: list[str] = []
+    bullets: list[str] = []
+    for area_rel, h_rel, conf, tag, bbox_norm, text, _ in selected:
+        rounded_bbox = [round(value, 3) for value in bbox_norm]
+        bullets.append(
+            f'- [{tag}] "{text}" (bbox={rounded_bbox}, conf={conf:.2f})'
+        )
+        tags.append(tag)
+    block = "\n".join(bullets) if bullets else "- (no confident text detected)"
+    prompt_text = (
+        f"{_PA2_PROMPT_HEADER}\n"
+        f"{block}\n\n"
+        "Use BOTH the image visual layout and the detected text above to answer accurately.\n"
+        f"Question: {str(question).strip()}\n"
+        "Answer with Yes or No only."
+    )
+    return prompt_text, tags, len(selected)
 
 
 def _move_inputs(inputs: Any, device: Any, dtype: Any = None) -> dict[str, Any]:

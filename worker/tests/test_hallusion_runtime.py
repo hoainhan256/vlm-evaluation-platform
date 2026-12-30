@@ -16,7 +16,12 @@ except ImportError:
     Image = None
 
 from worker.hallusion.fixtures import build_fixture_contract_d
-from worker.hallusion.model_runtime import HallusionModelRuntime, _AutoHFAdapter
+from worker.hallusion.ocr_check import OcrLine
+from worker.hallusion.model_runtime import (
+    HallusionModelRuntime,
+    _AutoHFAdapter,
+    build_pa2_ocr_grounded_prompt,
+)
 from worker.hallusion.perturb import GRAY_PIXEL_VALUE, SWAP_SEED, build_swap_map, make_gray_image
 from worker.hallusion.probs import (
     NO_TOKEN_VARIANTS,
@@ -25,6 +30,8 @@ from worker.hallusion.probs import (
     find_single_token_ids,
 )
 from worker.hallusion.runner import (
+    _extract_pa2_ocr_lines,
+    _load_sample_ids_file,
     audit_outputs,
     main as runner_main,
     merge_jsonl,
@@ -38,6 +45,7 @@ from worker.hallusion.schemas import (
     validate_contract_a_record,
     validate_contract_b_record,
     validate_contract_d_record,
+    validate_pa2_record,
     write_jsonl,
 )
 from worker.hallusion.vcd import (
@@ -2494,6 +2502,457 @@ class Qwen3VcdRegressionTests(unittest.TestCase):
                 model.forward_calls[3]["past_key_values"],
                 model.forward_calls[1]["returned_past"],
             )
+
+
+PA2_FIXTURE_ROWS = [
+    {
+        "category": "VS",
+        "subcategory": "chart",
+        "visual_input": "0",
+        "set_id": "0",
+        "figure_id": "0",
+        "question_id": "0",
+        "question": "Is the text-only control answer yes?",
+        "gt_answer": "1",
+        "gt_answer_details": "Control.",
+        "filename": None,
+    },
+    {
+        "category": "VS",
+        "subcategory": "chart",
+        "visual_input": "1",
+        "set_id": "0",
+        "figure_id": "0",
+        "question_id": "1",
+        "question": "Does the chart show four?",
+        "gt_answer": "1",
+        "gt_answer_details": "Chart shows four.",
+        "filename": "VS/chart/0_0.png",
+    },
+    {
+        "category": "VS",
+        "subcategory": "table",
+        "visual_input": "1",
+        "set_id": "1",
+        "figure_id": "1",
+        "question_id": "0",
+        "question": "Does the table list China first?",
+        "gt_answer": "1",
+        "gt_answer_details": "China first.",
+        "filename": "VS/table/1_0.png",
+    },
+    {
+        "category": "VD",
+        "subcategory": "ocr",
+        "visual_input": "2",
+        "set_id": "2",
+        "figure_id": "2",
+        "question_id": "0",
+        "question": "Does the poster mention tiny credit?",
+        "gt_answer": "0",
+        "gt_answer_details": "Tiny credit is present.",
+        "filename": "VD/ocr/2_0.png",
+    },
+    {
+        "category": "VD",
+        "subcategory": "illusion",
+        "visual_input": "1",
+        "set_id": "3",
+        "figure_id": "3",
+        "question_id": "0",
+        "question": "Is the illusion line straight?",
+        "gt_answer": "1",
+        "gt_answer_details": "Line is straight.",
+        "filename": "VD/illusion/3_0.png",
+    },
+]
+
+
+def write_pa2_fixture_dataset(root):
+    src = root / "HallusionBench.json"
+    src.write_text(json.dumps(PA2_FIXTURE_ROWS, ensure_ascii=False), encoding="utf-8-sig")
+    img_dir = root / "images"
+    for row in PA2_FIXTURE_ROWS:
+        rel = row.get("filename")
+        if not rel:
+            continue
+        target = img_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        size = (200, 150) if "/ocr/" in rel else (100, 100)
+        Image.new("RGB", size, (20, 30, 40)).save(target)
+    return src, img_dir
+
+
+class FakeOcrBackend:
+    name = "fake-ocr"
+    version = "0.1"
+
+    def __init__(self):
+        self.calls = []
+
+    def extract(self, image_path):
+        path = Path(image_path)
+        self.calls.append(path)
+        parts = {part.lower() for part in path.parts}
+        if "ocr" in parts:
+            return [
+                OcrLine("TINY CREDIT", 0.90, [(10, 130), (70, 130), (70, 140), (10, 140)]),
+                OcrLine("Body text", 0.80, [(10, 20), (80, 20), (80, 30), (10, 30)]),
+                OcrLine("low confidence", 0.20, [(0, 0), (100, 0), (100, 30), (0, 30)]),
+            ]
+        return [OcrLine("Table heading", 0.70, [(0, 0), (50, 0), (50, 20), (0, 20)])]
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class TestPa2PromptAndSelectiveRunner(unittest.TestCase):
+    def test_pa2_prompt_tags_filters_sorts_formats_and_caps(self):
+        lines = [
+            {"text": "HEADER", "conf": 0.95, "bbox": [0, 0, 500, 60]},
+            {"text": "BODY", "conf": 0.80, "bbox": [100, 100, 500, 125]},
+            {"text": "BODY2", "conf": 0.61, "bbox": [100, 200, 300, 225]},
+            {"text": "TINY", "conf": 0.90, "bbox": [0, 450, 100, 455]},
+            {"text": "LOW", "conf": 0.54, "bbox": [0, 0, 1000, 500]},
+        ]
+        prompt, tags, count = build_pa2_ocr_grounded_prompt(
+            "Is the header there?", lines, (1000, 500)
+        )
+        self.assertEqual(count, 4)
+        self.assertEqual(tags, ["LARGE_TITLE", "BODY", "BODY", "SMALL_FINEPRINT"])
+        self.assertIn("Detected text in the image", prompt)
+        self.assertIn(
+            '- [LARGE_TITLE] "HEADER" (bbox=[0.0, 0.0, 0.5, 0.12], conf=0.95)', prompt
+        )
+        self.assertIn(
+            '- [SMALL_FINEPRINT] "TINY" (bbox=[0.0, 0.9, 0.1, 0.91], conf=0.90)', prompt
+        )
+        self.assertNotIn("LOW", prompt)
+        self.assertLess(prompt.index("HEADER"), prompt.index("BODY"))
+        self.assertLess(prompt.index("BODY2"), prompt.index("TINY"))
+        self.assertIn("Question: Is the header there?", prompt)
+        self.assertTrue(prompt.endswith("Answer with Yes or No only."))
+        self.assertNotIn("gt_answer", prompt.lower())
+
+        ocr_line_prompt, ocr_line_tags, ocr_line_count = build_pa2_ocr_grounded_prompt(
+            "Q?",
+            [OcrLine("X", 0.9, [(0, 0), (100, 0), (100, 50), (0, 50)])],
+            (100, 100),
+        )
+        self.assertEqual(ocr_line_count, 1)
+        self.assertEqual(ocr_line_tags, ["LARGE_TITLE"])
+        self.assertIn('bbox=[0.0, 0.0, 1.0, 0.5]', ocr_line_prompt)
+
+        many_lines = [
+            {"text": f"line-{idx}", "conf": 0.8, "bbox": [0, idx * 10, 100 + idx, idx * 10 + 5]}
+            for idx in range(25)
+        ]
+        capped_prompt, capped_tags, capped_count = build_pa2_ocr_grounded_prompt(
+            "Q?", many_lines, (500, 500), max_lines=20
+        )
+        self.assertEqual(capped_count, 20)
+        self.assertEqual(len(capped_tags), 20)
+        self.assertEqual(capped_prompt.count("- ["), 20)
+
+        empty_prompt, empty_tags, empty_count = build_pa2_ocr_grounded_prompt(
+            "Q?", [], (100, 100)
+        )
+        self.assertEqual(empty_count, 0)
+        self.assertEqual(empty_tags, [])
+        self.assertIn("- (no confident text detected)", empty_prompt)
+        self.assertTrue(empty_prompt.endswith("Answer with Yes or No only."))
+
+        below_prompt, below_tags, below_count = build_pa2_ocr_grounded_prompt(
+            "Q?",
+            [{"text": "LOW", "conf": 0.10, "bbox": [0, 0, 50, 50]}],
+            (100, 100),
+        )
+        self.assertEqual(below_count, 0)
+        self.assertEqual(below_tags, [])
+        self.assertIn("- (no confident text detected)", below_prompt)
+
+    def test_extract_pa2_ocr_lines_caches_unscaled_pixels_and_reuses_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, img_dir = write_pa2_fixture_dataset(root)
+            image_path = img_dir / "VD/ocr/2_0.png"
+            cache_dir = root / "pa2_ocr_cache"
+            backend = FakeOcrBackend()
+            lines, size = _extract_pa2_ocr_lines(image_path, backend, cache_dir)
+            self.assertEqual(size, (200, 150))
+            self.assertEqual(len(backend.calls), 1)
+            self.assertEqual(lines[0]["bbox"], [10.0, 130.0, 70.0, 140.0])
+            digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
+            cache_path = cache_dir / f"{digest}.json"
+            self.assertTrue(cache_path.is_file())
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["width"], 200)
+            self.assertEqual(payload["height"], 150)
+            self.assertEqual(payload["lines"][0]["bbox"], [10.0, 130.0, 70.0, 140.0])
+            cached_lines, cached_size = _extract_pa2_ocr_lines(image_path, backend, cache_dir)
+            self.assertEqual(cached_lines, lines)
+            self.assertEqual(cached_size, (200, 150))
+            self.assertEqual(len(backend.calls), 1)
+
+    def test_runner_pa2_runs_only_eligible_samples_and_resumes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_pa2_fixture_dataset(root)
+            output = root / "pa2.jsonl"
+            runtime = FakeRuntime()
+            backend = FakeOcrBackend()
+            summary = run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="pa2",
+                ocr_backend=backend,
+            )
+            self.assertEqual(summary["mode"], "pa2")
+            self.assertEqual(summary["total"], 2)
+            self.assertEqual(summary["expected_total"], 2)
+            self.assertEqual(summary["completed"], 2)
+            self.assertEqual(summary["failed"], 0)
+            records = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(
+                [record["sample_id"] for record in records],
+                ["hb-VS-table-1-1-0-v1", "hb-VD-ocr-2-2-0-v2"],
+            )
+            self.assertEqual(collect_keys(records) & FORBIDDEN_INFERENCE_KEYS, set())
+            for record in records:
+                validate_pa2_record(record, expected_model_id=runtime.spec["repo_id"])
+                self.assertEqual(record["mode"], "pa2_ocr_grounded")
+                self.assertIn(record["visual_input"], {1, 2})
+                self.assertIn(record["subcategory"], {"ocr", "table"})
+                self.assertEqual(record["status"], "completed")
+                self.assertGreaterEqual(record["ocr_lines_count"], 1)
+                self.assertEqual(len(record["ocr_tags"]), record["ocr_lines_count"])
+                self.assertIn("Detected text in the image", record["prompt"])
+                self.assertIn("Answer with Yes or No only.", record["prompt"])
+            self.assertEqual(len(backend.calls), 2)
+            self.assertEqual(len(runtime.generate_calls), 2)
+            self.assertTrue(all(path is not None for _, path in runtime.generate_calls))
+            ocr_record = next(record for record in records if record["subcategory"] == "ocr")
+            self.assertIn('"TINY CREDIT" (bbox=[0.05, 0.867, 0.35, 0.933], conf=0.90)', ocr_record["prompt"])
+            self.assertNotIn("low confidence", ocr_record["prompt"])
+            digest = hashlib.sha256((img_dir / "VD/ocr/2_0.png").read_bytes()).hexdigest()
+            cache_payload = json.loads((root / "pa2_ocr_cache" / f"{digest}.json").read_text(encoding="utf-8"))
+            self.assertEqual((cache_payload["width"], cache_payload["height"]), (200, 150))
+
+            resumed_runtime = FakeRuntime()
+            resumed_backend = FakeOcrBackend()
+            resumed = run_inference(
+                resumed_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="pa2",
+                resume=True,
+                ocr_backend=resumed_backend,
+            )
+            self.assertEqual(resumed["total"], 2)
+            self.assertEqual(resumed["expected_total"], 2)
+            self.assertEqual(resumed["skipped"], 2)
+            self.assertEqual(resumed["completed"], 0)
+            self.assertEqual(len(resumed_runtime.generate_calls), 0)
+            self.assertEqual(len(resumed_backend.calls), 0)
+            records_after = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(len(records_after), 2)
+            self.assertEqual(len({record["sample_id"] for record in records_after}), 2)
+
+    def test_runner_pa2_cli_forwards_ocr_cache_dir(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_pa2_fixture_dataset(root)
+            output = root / "pa2_cli.jsonl"
+            cache_dir = root / "custom_pa2_cache"
+            runtime = FakeRuntime()
+            backend = FakeOcrBackend()
+            with mock.patch("worker.hallusion.runner.HallusionModelRuntime", return_value=runtime), mock.patch(
+                "worker.hallusion.runner.RapidOcrBackend", return_value=backend
+            ):
+                code = runner_main(
+                    [
+                        "run",
+                        "--model",
+                        "smolvlm2-2.2b-instruct",
+                        "--mode",
+                        "pa2",
+                        "--dataset",
+                        str(src),
+                        "--image-dir",
+                        str(img_dir),
+                        "--output",
+                        str(output),
+                        "--ocr-cache-dir",
+                        str(cache_dir),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(runtime.closed)
+            self.assertEqual(len(list(cache_dir.glob("*.json"))), 2)
+            records = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(len(records), 2)
+
+    def test_sample_ids_file_formats_intersect_split_before_offset_and_resume(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            json_ids = root / "ids.json"
+            json_ids.write_text(
+                json.dumps([FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_TEST_SAMPLE_IDS[0]]),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _load_sample_ids_file(json_ids),
+                {FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_TEST_SAMPLE_IDS[0]},
+            )
+            text_ids = root / "ids.txt"
+            text_ids.write_text(
+                "\n".join([FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_DEV_SAMPLE_IDS[1]]) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _load_sample_ids_file(text_ids),
+                {FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_DEV_SAMPLE_IDS[1]},
+            )
+            dev_intersect_output = root / "dev_intersect.jsonl"
+            dev_summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=dev_intersect_output,
+                mode="baseline",
+                split="dev",
+                splits_path=splits,
+                sample_ids_file=json_ids,
+            )
+            self.assertEqual(dev_summary["total"], 1)
+            self.assertEqual(dev_summary["expected_total"], 1)
+            dev_records = read_jsonl(dev_intersect_output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in dev_records], [FIXTURE_DEV_SAMPLE_IDS[0]])
+
+            sliced_output = root / "sliced.jsonl"
+            sliced_summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=sliced_output,
+                mode="baseline",
+                offset=1,
+                limit=1,
+                sample_ids_file=text_ids,
+            )
+            self.assertEqual(sliced_summary["total"], 1)
+            self.assertEqual(sliced_summary["expected_total"], 1)
+            sliced_records = read_jsonl(sliced_output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in sliced_records], [FIXTURE_DEV_SAMPLE_IDS[1]])
+
+            resume_output = root / "resume.jsonl"
+            first = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=resume_output,
+                mode="baseline",
+                sample_ids_file=text_ids,
+            )
+            self.assertEqual(first["total"], 2)
+            second = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=resume_output,
+                mode="baseline",
+                sample_ids_file=text_ids,
+                resume=True,
+            )
+            self.assertEqual(second["total"], 2)
+            self.assertEqual(second["expected_total"], 2)
+            self.assertEqual(second["skipped"], 2)
+            self.assertEqual(second["completed"], 0)
+            resumed_records = read_jsonl(resume_output, validator=validate_contract_a_record)
+            self.assertEqual(len(resumed_records), 2)
+            self.assertEqual(len({record["sample_id"] for record in resumed_records}), 2)
+
+    def test_partial_vcd_run_and_audit_with_allow_partial_vcd(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            perturb_output = root / "perturb.jsonl"
+            vcd_output = root / "vcd_partial.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=perturb_output, mode="perturb")
+            subset_ids = root / "vcd_ids.json"
+            subset_ids.write_text(json.dumps([FIXTURE_TEST_SAMPLE_IDS[0]]), encoding="utf-8")
+            summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                sample_ids_file=subset_ids,
+            )
+            self.assertEqual(summary["total"], 1)
+            self.assertEqual(summary["expected_total"], 1)
+            self.assertEqual(summary["completed"], 1)
+            vcd_records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual([record["sample_id"] for record in vcd_records], [FIXTURE_TEST_SAMPLE_IDS[0]])
+
+            with self.assertRaisesRegex(ValueError, "sample_id set"):
+                audit_outputs(
+                    baseline_output,
+                    perturb_output,
+                    vcd_output,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=1,
+                )
+            audit_summary = audit_outputs(
+                baseline_output,
+                perturb_output,
+                vcd_output,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=1,
+                allow_partial_vcd=True,
+            )
+            self.assertEqual(audit_summary["status"], "passed")
+            self.assertTrue(audit_summary["partial_vcd"])
+            self.assertEqual(audit_summary["counts"], {"baseline": 5, "perturb": 4, "vcd": 1})
+            self.assertEqual(audit_summary["expected_totals"]["vcd"], 1)
+            self.assertEqual(audit_summary["v0_copy_parity"]["checked"], 0)
+            auto_partial = audit_outputs(
+                baseline_output,
+                perturb_output,
+                vcd_output,
+                expected_baseline=5,
+                expected_perturb=4,
+                allow_partial_vcd=True,
+            )
+            self.assertEqual(auto_partial["status"], "passed")
+            self.assertEqual(auto_partial["expected_totals"]["vcd"], 1)
+            code = runner_main(
+                [
+                    "audit",
+                    "--baseline",
+                    str(baseline_output),
+                    "--perturb",
+                    str(perturb_output),
+                    "--vcd",
+                    str(vcd_output),
+                    "--expected-baseline",
+                    "5",
+                    "--expected-perturb",
+                    "4",
+                    "--expected-vcd",
+                    "1",
+                    "--allow-partial-vcd",
+                ]
+            )
+            self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":
