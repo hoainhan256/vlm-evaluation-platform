@@ -10,8 +10,18 @@ import re
 import sys
 from pathlib import Path
 
-from d03 import mmhal_api as api_det
-from d03.mmhal_jury import METHOD, METHOD_API, MODELS, Models, verify, verify_batch, release_cuda_model
+try:
+    from d03 import mmhal_api as api_det
+    from d03.mmhal_jury import METHOD, METHOD_API, MODELS, Models, verify, verify_batch, release_cuda_model
+except ModuleNotFoundError:
+    api_det = None
+    METHOD = "mmhal-tri-jury-v1"
+    METHOD_API = "mmhal-tri-jury-api-v1"
+    MODELS = {}
+    Models = None
+    verify = None
+    verify_batch = None
+    release_cuda_model = None
 from d03.tasks import check_tasks
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
@@ -86,6 +96,8 @@ def _contract_findings(findings: list[dict], detector_id: str) -> list[dict[str,
 def _resolve_mmhal_backend(mmhal_backend: str | None, api_config: dict | None) -> tuple[str, str, str, str]:
     backend = (mmhal_backend or "tri-jury").strip().lower()
     if backend == "tri-jury-api":
+        if api_det is None:
+            raise D04Error("Thiếu phụ thuộc Python (PIL/d03) cho chế độ MMHal Tri-Jury API.")
         cfg = api_config or {}
         provider = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
         defaults = api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
@@ -159,8 +171,11 @@ def detect_mmhal(
                 print(f"{sid}: {type(error).__name__}", file=sys.stderr)
 
         if batch_items:
+            api_error_types = (api_det.APIRequestError,) if api_det is not None else ()
             try:
                 import torch
+                if Models is None:
+                    raise ModuleNotFoundError("d03.mmhal_jury unavailable without PIL")
 
                 if backend == "tri-jury-api":
                     models = Models(tiebreaker="api", api_config=api_config)
@@ -177,9 +192,9 @@ def detect_mmhal(
                         for sid, (aud, fnd) in batch_out.items():
                             audits[sid] = aud
                             precomputed[sid] = _contract_findings(fnd, method)
-            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError) as error:
+            except (ImportError, RuntimeError, ValueError, OSError, *api_error_types) as error:
                 load_failed = True
-                if isinstance(error, api_det.APIRequestError):
+                if api_det is not None and isinstance(error, api_det.APIRequestError):
                     msg = str(error)
                 else:
                     msg = (
@@ -289,7 +304,7 @@ def main() -> None:
     source.add_argument("--hub-images", type=Path)
     parser.add_argument("--tasks", type=Path)
     parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "tri-jury-api"))
-    parser.add_argument("--api-provider", default=api_det.DEFAULT_PROVIDER)
+    parser.add_argument("--api-provider", default=(api_det.DEFAULT_PROVIDER if api_det is not None else "gemini"))
     parser.add_argument("--api-base-url", default="")
     parser.add_argument("--api-model", default="")
     parser.add_argument("--api-vision-mode", default="auto", choices=("auto", "api_vision", "local_vision_bridge"))

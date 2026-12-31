@@ -1,4 +1,23 @@
 export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+export const isHallusionBench = (run) => [
+  'hallusionbench',
+  'lmms-lab-encoder/hallusionbench',
+  'rayguan/hallusionbench',
+].includes(run?.dataset?.id?.toLowerCase());
+export const HALLUSION_BACKENDS = [
+  {
+    id: 'single_sample',
+    detector_id: 'hallusion-detect-single-v1',
+    label: 'HallusionBench · Xác suất đơn lẻ (single_sample)',
+    description: 'Chấm xác suất ảo giác p_hallucination trên từng câu trả lời đơn lẻ (D2 + OCR v2, 0% dùng GT).',
+  },
+  {
+    id: 'paired_audit',
+    detector_id: 'hallusion-detect-paired-v1',
+    label: 'HallusionBench · Kiểm toán cặp ảnh (paired_audit)',
+    description: 'Chấm xác suất ảo giác kết hợp đối chứng cặp ảnh v=1/v=2 (D1 + D2 + OCR v2, 0% dùng GT).',
+  },
+];
 export const mainLabels = { correct: 'Đúng ý chính', wrong: 'Sai ý chính', incomplete: 'Thiếu ý', unclear: 'Chưa rõ ý chính' };
 export const auditLabels = {
   regional: 'Mâu thuẫn có vùng ảnh đối chiếu',
@@ -69,7 +88,10 @@ export function mmhalType(finding) {
 }
 
 export const runPlan = (run, sample) => isMMHal(run)
-  ? { mode: 'visual', tasks: ['claims'] } : planFor(sample);
+  ? { mode: 'visual', tasks: ['claims'] }
+  : isHallusionBench(run)
+    ? { mode: 'hallusion', tasks: ['hallusion'] }
+    : planFor(sample);
 
 /** The Hub protocol only supplies encoding hints. Never route by repository or model ID. */
 export const labels = {

@@ -16,7 +16,12 @@ except ImportError:
     Image = None
 
 from worker.hallusion.fixtures import build_fixture_contract_d
-from worker.hallusion.model_runtime import HallusionModelRuntime, _AutoHFAdapter
+from worker.hallusion.ocr_check import OcrLine
+from worker.hallusion.model_runtime import (
+    HallusionModelRuntime,
+    _AutoHFAdapter,
+    build_pa2_ocr_grounded_prompt,
+)
 from worker.hallusion.perturb import GRAY_PIXEL_VALUE, SWAP_SEED, build_swap_map, make_gray_image
 from worker.hallusion.probs import (
     NO_TOKEN_VARIANTS,
@@ -25,6 +30,9 @@ from worker.hallusion.probs import (
     find_single_token_ids,
 )
 from worker.hallusion.runner import (
+    _extract_pa2_ocr_lines,
+    _load_sample_ids_file,
+    audit_outputs,
     main as runner_main,
     merge_jsonl,
     run_inference,
@@ -37,6 +45,7 @@ from worker.hallusion.schemas import (
     validate_contract_a_record,
     validate_contract_b_record,
     validate_contract_d_record,
+    validate_pa2_record,
     write_jsonl,
 )
 from worker.hallusion.vcd import (
@@ -158,6 +167,35 @@ def write_fixture_dataset(root):
         target.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", (6, 4), (10, 20, 30)).save(target)
     return src, img_dir
+
+
+FIXTURE_DEV_SAMPLE_IDS = [
+    "hb-VS-chart-0-0-0-v0",
+    "hb-VS-chart-0-0-1-v1",
+    "hb-VS-chart-0-0-1-v2",
+]
+FIXTURE_TEST_SAMPLE_IDS = [
+    "hb-VD-math-1-1-0-v1",
+    "hb-VD-math-2-2-0-v2",
+]
+
+
+def write_fixture_splits(root):
+    path = root / "splits.json"
+    payload = {
+        "schema_version": "1.0",
+        "seed": 42,
+        "dev_ratio": 0.3,
+        "dev_group_ids": ["VS-chart-0"],
+        "test_group_ids": ["VD-math-1", "VD-math-2"],
+        "group_to_split": {"VS-chart-0": "dev", "VD-math-1": "test", "VD-math-2": "test"},
+        "sample_to_split": {
+            **{sample_id: "dev" for sample_id in FIXTURE_DEV_SAMPLE_IDS},
+            **{sample_id: "test" for sample_id in FIXTURE_TEST_SAMPLE_IDS},
+        },
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def collect_keys(obj):
@@ -727,6 +765,482 @@ class RunnerVcdTests(unittest.TestCase):
                     output_path=output,
                     mode="vcd",
                     baseline_path=baseline_output,
+                )
+
+    def test_vcd_forwards_custom_alpha_and_noise_step_to_runtime_and_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            vcd_output = root / "vcd.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+            )
+            vcd_runtime = FakeRuntime()
+            run_inference(
+                vcd_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.3,
+                noise_step=300,
+            )
+            self.assertTrue(vcd_runtime.vcd_calls)
+            for call in vcd_runtime.vcd_calls:
+                self.assertEqual(call["alpha"], 0.3)
+                self.assertEqual(call["noise_step"], 300)
+            records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            for record in records:
+                self.assertEqual(record["vcd_config"]["alpha"], 0.3)
+                self.assertEqual(record["vcd_config"]["noise_step"], 300)
+                self.assertEqual(record["vcd_config"]["applied"], record["visual_input"] != 0)
+
+    def test_split_dev_filters_baseline_and_vcd_alpha_pilot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            baseline_output = root / "baseline_dev.jsonl"
+            vcd_output = root / "vcd_dev.jsonl"
+            baseline_runtime = FakeRuntime()
+            baseline_summary = run_inference(
+                baseline_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+                split="dev",
+                splits_path=splits,
+            )
+            self.assertEqual(baseline_summary["total"], 3)
+            self.assertEqual(baseline_summary["split"], "dev")
+            baseline_ids = [
+                record["sample_id"]
+                for record in read_jsonl(baseline_output, validator=validate_contract_a_record)
+            ]
+            self.assertEqual(baseline_ids, FIXTURE_DEV_SAMPLE_IDS)
+            self.assertEqual(len(baseline_runtime.generate_calls), 3)
+
+            vcd_runtime = FakeRuntime()
+            vcd_summary = run_inference(
+                vcd_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.3,
+                noise_step=300,
+                split="dev",
+                splits_path=splits,
+            )
+            self.assertEqual(vcd_summary["total"], 3)
+            vcd_records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual([record["sample_id"] for record in vcd_records], FIXTURE_DEV_SAMPLE_IDS)
+            self.assertTrue(set(record["sample_id"] for record in vcd_records).isdisjoint(FIXTURE_TEST_SAMPLE_IDS))
+            for record in vcd_records:
+                self.assertEqual(record["vcd_config"]["alpha"], 0.3)
+                self.assertEqual(record["vcd_config"]["noise_step"], 300)
+            self.assertEqual(
+                {call["sample_id"] for call in vcd_runtime.vcd_calls},
+                set(FIXTURE_DEV_SAMPLE_IDS[1:]),
+            )
+
+    def test_split_requires_splits_path_and_full_dataset_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline.jsonl"
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    split="dev",
+                )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    splits_path=splits,
+                )
+            payload = json.loads(splits.read_text(encoding="utf-8"))
+            payload["sample_to_split"].pop(FIXTURE_TEST_SAMPLE_IDS[-1])
+            incomplete = root / "incomplete_splits.json"
+            incomplete.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    split="dev",
+                    splits_path=incomplete,
+                )
+
+    def test_split_resume_rejects_records_outside_split(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="baseline",
+            )
+            with self.assertRaises(ValueError):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode="baseline",
+                    resume=True,
+                    split="dev",
+                    splits_path=splits,
+                )
+            records = read_jsonl(output, validator=validate_contract_a_record)
+            self.assertEqual(len(records), 5)
+
+    def test_cli_run_forwards_split_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            output = root / "baseline_cli.jsonl"
+            runtime = FakeRuntime()
+            with mock.patch("worker.hallusion.runner.HallusionModelRuntime", return_value=runtime):
+                code = runner_main(
+                    [
+                        "run",
+                        "--model",
+                        "smolvlm2-2.2b-instruct",
+                        "--mode",
+                        "baseline",
+                        "--dataset",
+                        str(src),
+                        "--image-dir",
+                        str(img_dir),
+                        "--output",
+                        str(output),
+                        "--split",
+                        "dev",
+                        "--splits",
+                        str(splits),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(runtime.closed)
+            records = read_jsonl(output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in records], FIXTURE_DEV_SAMPLE_IDS)
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class Qwen3RunnerParityTests(unittest.TestCase):
+    def test_qwen3_runner_writes_qwen3_identity_and_forwards_vcd_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            vcd_output = root / "vcd.jsonl"
+            qwen_runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+            runtime = FakeRuntime(slug="qwen3-vl-4b-instruct")
+            runtime.spec = dict(qwen_runtime.spec)
+            run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+            )
+            run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                alpha=0.5,
+                noise_step=500,
+                seed=7,
+            )
+            records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual(len(records), 5)
+            for record in records:
+                self.assertEqual(record["model_id"], qwen_runtime.spec["repo_id"])
+                self.assertEqual(record["model_revision"], qwen_runtime.spec["revision"])
+                self.assertEqual(record["vcd_config"]["alpha"], 0.5)
+                self.assertEqual(record["vcd_config"]["noise_step"], 500)
+                self.assertEqual(record["vcd_config"]["seed"], 7)
+            for call in runtime.vcd_calls:
+                self.assertEqual(call["alpha"], 0.5)
+                self.assertEqual(call["noise_step"], 500)
+                self.assertEqual(call["seed"], 7)
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class RunnerAuditTests(unittest.TestCase):
+    def _write_outputs(self, root):
+        src, img_dir = write_fixture_dataset(root)
+        baseline_path = root / "baseline.jsonl"
+        perturb_path = root / "perturb.jsonl"
+        vcd_path = root / "vcd.jsonl"
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=baseline_path,
+            mode="baseline",
+        )
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=perturb_path,
+            mode="perturb",
+        )
+        run_inference(
+            FakeRuntime(),
+            dataset_path=src,
+            image_dir=img_dir,
+            output_path=vcd_path,
+            mode="vcd",
+            baseline_path=baseline_path,
+        )
+        return baseline_path, perturb_path, vcd_path
+
+    def test_audit_accepts_consistent_outputs_and_cli_reports_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            summary = audit_outputs(
+                baseline,
+                perturb,
+                vcd,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=5,
+            )
+            self.assertEqual(summary["status"], "passed")
+            self.assertEqual(summary["counts"], {"baseline": 5, "perturb": 4, "vcd": 5})
+            self.assertEqual(summary["duplicates"], {"baseline": 0, "perturb": 0, "vcd": 0})
+            self.assertEqual(summary["visual_input_counts"], {"0": 1, "1": 2, "2": 2})
+            self.assertEqual(summary["v0_copy_parity"]["checked"], 1)
+            self.assertEqual(summary["v0_copy_parity"]["mismatches"], 0)
+            self.assertEqual(
+                summary["vcd_applied_counts"],
+                {"v0_false": 1, "v1_true": 2, "v2_true": 2},
+            )
+            self.assertEqual(
+                summary["vcd_config"],
+                {"schedule": "sigmoid", "alpha": 1.0, "beta": 0.1, "noise_step": 500, "seed": 42},
+            )
+            self.assertEqual(summary["forbidden_gt_keys"], 0)
+            code = runner_main(
+                [
+                    "audit",
+                    "--baseline",
+                    str(baseline),
+                    "--perturb",
+                    str(perturb),
+                    "--vcd",
+                    str(vcd),
+                    "--expected-baseline",
+                    "5",
+                    "--expected-perturb",
+                    "4",
+                    "--expected-vcd",
+                    "5",
+                ]
+            )
+            self.assertEqual(code, 0)
+
+    def test_audit_rejects_missing_and_duplicate_samples(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            baseline_records = read_jsonl(baseline, validator=validate_contract_a_record)
+            missing_baseline = root / "baseline_missing.jsonl"
+            write_jsonl(
+                missing_baseline,
+                baseline_records[:-1],
+                validator=validate_contract_a_record,
+            )
+            with self.assertRaisesRegex(ValueError, "record count"):
+                audit_outputs(
+                    missing_baseline,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+            vcd_records = read_jsonl(vcd, validator=validate_contract_d_record)
+            missing_vcd = root / "vcd_missing.jsonl"
+            write_jsonl(
+                missing_vcd,
+                vcd_records[:-1],
+                validator=validate_contract_d_record,
+            )
+            with self.assertRaisesRegex(ValueError, "sample_id set"):
+                audit_outputs(
+                    baseline,
+                    perturb,
+                    missing_vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=4,
+                )
+            duplicate_baseline = root / "baseline_duplicate.jsonl"
+            duplicate_rows = baseline_records[:-1] + [copy.deepcopy(baseline_records[0])]
+            write_jsonl(
+                duplicate_baseline,
+                duplicate_rows,
+                validator=validate_contract_a_record,
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate sample_id"):
+                audit_outputs(
+                    duplicate_baseline,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+
+    def test_audit_rejects_revision_mismatch_and_run_id_mismatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            for field, value in (
+                ("model_id", "other/model"),
+                ("model_revision", "0" * 40),
+                ("dataset_revision", "sha256:deadbeef"),
+            ):
+                with self.subTest(field=field):
+                    tampered = copy.deepcopy(original_vcd)
+                    for record in tampered:
+                        record[field] = value
+                    target = root / f"vcd_{field}.jsonl"
+                    write_jsonl(target, tampered, validator=validate_contract_d_record)
+                    with self.assertRaisesRegex(ValueError, field):
+                        audit_outputs(
+                            baseline,
+                            perturb,
+                            target,
+                            expected_baseline=5,
+                            expected_perturb=4,
+                            expected_vcd=5,
+                        )
+            perturb_records = read_jsonl(perturb, validator=validate_contract_b_record)
+            for record in perturb_records:
+                record["run_id"] = "hb-other"
+            tampered_perturb = root / "perturb_run_id.jsonl"
+            write_jsonl(
+                tampered_perturb,
+                perturb_records,
+                validator=validate_contract_b_record,
+            )
+            with self.assertRaisesRegex(ValueError, "run_id mismatch"):
+                audit_outputs(
+                    baseline,
+                    tampered_perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+
+    def test_audit_rejects_v0_copy_and_applied_mismatches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            v0_index = next(
+                index for index, record in enumerate(original_vcd) if record["visual_input"] == 0
+            )
+            visual_index = next(
+                index for index, record in enumerate(original_vcd) if record["visual_input"] != 0
+            )
+            cases = (
+                ("v0_raw_response", v0_index, lambda record: record.__setitem__("raw_response", "No")),
+                (
+                    "v0_applied_true",
+                    v0_index,
+                    lambda record: record["vcd_config"].__setitem__("applied", True),
+                ),
+                (
+                    "visual_applied_false",
+                    visual_index,
+                    lambda record: record["vcd_config"].__setitem__("applied", False),
+                ),
+            )
+            for label, index, mutate in cases:
+                with self.subTest(case=label):
+                    tampered = copy.deepcopy(original_vcd)
+                    mutate(tampered[index])
+                    target = root / f"vcd_{label}.jsonl"
+                    write_jsonl(target, tampered)
+                    with self.assertRaisesRegex(ValueError, "applied|copy|parity"):
+                        audit_outputs(
+                            baseline,
+                            perturb,
+                            target,
+                            expected_baseline=5,
+                            expected_perturb=4,
+                            expected_vcd=5,
+                        )
+
+    def test_audit_rejects_inconsistent_vcd_hyperparameters_and_gt_leak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline, perturb, vcd = self._write_outputs(root)
+            original_vcd = read_jsonl(vcd, validator=validate_contract_d_record)
+            tampered = copy.deepcopy(original_vcd)
+            tampered[-1]["vcd_config"]["alpha"] = 2.0
+            target = root / "vcd_alpha.jsonl"
+            write_jsonl(target, tampered, validator=validate_contract_d_record)
+            with self.assertRaisesRegex(ValueError, "vcd_config"):
+                audit_outputs(
+                    baseline,
+                    perturb,
+                    target,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
+                )
+            leaked = root / "baseline_leak.jsonl"
+            raw_rows = read_jsonl(baseline)
+            raw_rows[0]["gt_answer"] = "1"
+            leaked.write_text(
+                "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in raw_rows),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(HallusionSchemaError, "Forbidden ground-truth key"):
+                audit_outputs(
+                    leaked,
+                    perturb,
+                    vcd,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=5,
                 )
 
 
@@ -1697,6 +2211,748 @@ class Qwen3FallbackTests(unittest.TestCase):
             self.assertIs(loaded[0]["dtype"], torch.float16)
             self.assertEqual(loaded[0]["device_map"], "auto")
             fallback.close()
+
+
+class ByteLevelBPETokenizer:
+    """Minimal GPT/Qwen byte-level BPE tokenizer stub exposing Ġ-prefixed tokens."""
+
+    def __init__(self):
+        self.vocab = {
+            "Yes": 23,
+            "yes": 24,
+            "ĠYes": 25,
+            "Ġyes": 26,
+            "YES": 27,
+            "No": 28,
+            "no": 29,
+            "ĠNo": 30,
+            "Ġno": 31,
+            "NO": 32,
+        }
+        self.unk_token_id = 0
+        self.call_args = []
+
+    def encode(self, text, add_special_tokens=False):
+        token = text.replace(" ", "Ġ")
+        if token in self.vocab:
+            return [self.vocab[token]]
+        return [self.unk_token_id]
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return "Yes"
+
+    def __call__(self, *args, **kwargs):
+        self.call_args.append((args, kwargs))
+        return RejectingBatch(
+            {
+                "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+                "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+            }
+        )
+
+
+class StubByteLevelScoreModel:
+    def __init__(self, yes_id=25, no_id=30):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.calls = []
+        self.yes_id = yes_id
+        self.no_id = no_id
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 40, dtype=torch.float32)
+        logits[0, -1, self.yes_id] = 3.0
+        logits[0, -1, self.no_id] = 1.0
+        return types.SimpleNamespace(logits=logits)
+
+
+class StubQwen3VcdModel:
+    """Mimics Qwen3-VL prepare_inputs_for_generation with position_ids/cache_position."""
+
+    def __init__(self):
+        self.device = torch.device("cpu")
+        self.generation_config = types.SimpleNamespace(eos_token_id=2)
+        self.prepare_calls = []
+        self.forward_calls = []
+        self._calls = 0
+
+    def prepare_inputs_for_generation(
+        self,
+        input_ids,
+        past_key_values=None,
+        attention_mask=None,
+        position_ids=None,
+        cache_position=None,
+        use_cache=True,
+        pixel_values=None,
+        image_grid_thw=None,
+        **kwargs,
+    ):
+        self.prepare_calls.append(
+            {
+                "input_ids_shape": tuple(input_ids.shape),
+                "past_key_values": past_key_values,
+                "attention_mask_shape": tuple(attention_mask.shape) if attention_mask is not None else None,
+                "position_ids_shape": tuple(position_ids.shape) if position_ids is not None else None,
+                "position_ids_last": position_ids[..., -1].tolist() if position_ids is not None else None,
+                "cache_position": cache_position.tolist() if cache_position is not None else None,
+                "use_cache": use_cache,
+                "has_image_key": pixel_values is not None,
+                "has_image_grid": image_grid_thw is not None,
+            }
+        )
+        if past_key_values is not None and input_ids.shape[-1] > 1:
+            input_ids = input_ids[:, -1:]
+        if position_ids is not None and position_ids.shape[-1] != input_ids.shape[-1]:
+            position_ids = position_ids[..., -input_ids.shape[-1]:]
+        prepared = {
+            "input_ids": input_ids,
+            "use_cache": use_cache,
+            "past_key_values": past_key_values,
+        }
+        if attention_mask is not None:
+            prepared["attention_mask"] = attention_mask
+        if position_ids is not None:
+            prepared["position_ids"] = position_ids
+        if cache_position is not None:
+            prepared["cache_position"] = cache_position
+        if pixel_values is not None:
+            prepared["pixel_values"] = pixel_values
+        if image_grid_thw is not None:
+            prepared["image_grid_thw"] = image_grid_thw
+        for key, value in kwargs.items():
+            if value is not None:
+                prepared[key] = value
+        return prepared
+
+    def __call__(self, **kwargs):
+        call_index = self._calls
+        self._calls += 1
+        step = call_index // 2
+        branch = "orig" if call_index % 2 == 0 else "noisy"
+        seq_len = kwargs["input_ids"].shape[-1]
+        logits = torch.zeros(1, seq_len, 30, dtype=torch.float32)
+        if step == 0:
+            if branch == "orig":
+                logits[:, -1, 11] = 4.0
+                logits[:, -1, 12] = 4.0
+                logits[:, -1, 14] = 3.0
+            else:
+                logits[:, -1, 14] = 1.0
+        else:
+            logits[:, -1, 2] = 5.0
+            logits[:, -1, 11] = 1.0
+        cache = StubCache(call_index)
+        self.forward_calls.append(
+            {
+                "keys": sorted(kwargs.keys()),
+                "input_ids_shape": tuple(kwargs["input_ids"].shape),
+                "attention_mask_shape": tuple(kwargs["attention_mask"].shape)
+                if kwargs.get("attention_mask") is not None
+                else None,
+                "position_ids_last": kwargs["position_ids"][..., -1].tolist()
+                if kwargs.get("position_ids") is not None
+                else None,
+                "cache_position": kwargs["cache_position"].tolist()
+                if kwargs.get("cache_position") is not None
+                else None,
+                "past_key_values": kwargs.get("past_key_values"),
+                "has_image_key": kwargs.get("pixel_values") is not None,
+                "returned_past": cache,
+            }
+        )
+        return types.SimpleNamespace(logits=logits, past_key_values=cache)
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class Qwen3VcdRegressionTests(unittest.TestCase):
+    def _make_runtime(self, processor, model):
+        runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+        runtime._adapter = types.SimpleNamespace(
+            _processor=processor,
+            _model=model,
+            _dtype=torch.float32,
+        )
+        runtime._torch = torch
+        return runtime
+
+    def test_qwen3_v0_text_only_runtime_uses_tokenizer_fallback(self):
+        runtime = HallusionModelRuntime("qwen3-vl-4b-instruct", env="local", device="cpu")
+        self.assertEqual(runtime.spec["adapter"], "qwen3")
+        processor = StubMMHalProcessor(fail_text=True)
+        model = StubGenerateModel()
+        adapter = MMHalModelAdapter(
+            MMHAL_MODELS["qwen3-vl-4b-instruct"],
+            device="cpu",
+            cache_dir=None,
+            local_files_only=True,
+        )
+        adapter._torch = torch
+        adapter._model = model
+        adapter._processor = processor
+        runtime._adapter = adapter
+        runtime._torch = torch
+        result = runtime.generate_yesno("Is it yes?")
+        self.assertEqual(result["raw_response"], "Yes")
+        self.assertIsNotNone(result["yes_no_probs"])
+        self.assertGreater(result["yes_no_probs"]["p_yes"], 0.5)
+        self.assertEqual(len(processor.tokenizer.call_args), 1)
+        self.assertIsNone(processor.calls[0]["images"])
+        self.assertIn("input_ids", model.calls[-1])
+        self.assertNotIn("pixel_values", model.calls[-1])
+        self.assertNotIn("input_image_embeds", model.calls[-1])
+        self.assertTrue(model.calls[-1]["return_dict_in_generate"])
+        self.assertTrue(model.calls[-1]["output_scores"])
+
+    def test_qwen3_score_yesno_byte_level_bpe_one_step_probs(self):
+        tokenizer = ByteLevelBPETokenizer()
+        processor = StubMMHalProcessor(fail_text=True)
+        processor.tokenizer = tokenizer
+        model = StubByteLevelScoreModel(yes_id=25, no_id=30)
+        runtime = self._make_runtime(processor, model)
+        probs = runtime.score_yesno("Is it yes?")
+        self.assertEqual(len(model.calls), 1)
+        call = model.calls[0]
+        self.assertEqual(call["use_cache"], False)
+        self.assertEqual(tuple(call["input_ids"].shape), (1, 3))
+        self.assertEqual(tuple(call["attention_mask"].shape), (1, 3))
+        self.assertNotIn("pixel_values", call)
+        self.assertEqual(len(tokenizer.call_args), 1)
+        self.assertEqual(probs["yes_token_ids"], [23, 24, 25, 26, 27])
+        self.assertEqual(probs["no_token_ids"], [28, 29, 30, 31, 32])
+        self.assertAlmostEqual(probs["p_yes"] + probs["p_no"], 1.0, places=6)
+        self.assertAlmostEqual(
+            probs["margin"],
+            probs["logit_yes"] - probs["logit_no"],
+            places=9,
+        )
+        logits = torch.zeros(40, dtype=torch.float32)
+        logits[25] = 3.0
+        logits[30] = 1.0
+        log_probs = torch.log_softmax(logits, dim=-1)
+        expected_margin = float(
+            torch.logsumexp(log_probs[[23, 24, 25, 26, 27]], dim=-1)
+            - torch.logsumexp(log_probs[[28, 29, 30, 31, 32]], dim=-1)
+        )
+        self.assertAlmostEqual(probs["margin"], expected_margin, places=6)
+        self.assertAlmostEqual(
+            probs["p_yes"],
+            1.0 / (1.0 + math.exp(-probs["margin"])),
+            places=6,
+        )
+
+    def test_qwen3_greedy_vcd_tracks_position_cache_and_branch_kv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = Path(folder) / "in.png"
+            Image.new("RGB", (6, 4), (10, 20, 30)).save(image_path)
+            model = StubQwen3VcdModel()
+            processor = StubMMHalProcessor(fail_text=False)
+            runtime = self._make_runtime(processor, model)
+            result = runtime.vcd_generate(
+                "Is it yes?",
+                image_path,
+                max_new_tokens=2,
+                sample_id="s1",
+            )
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertEqual(result["finish_reason"], "stop")
+            self.assertEqual(result["generated_tokens"], 2)
+            self.assertIsNotNone(result["yes_no_probs"])
+            self.assertEqual(len(model.prepare_calls), 4)
+            self.assertEqual(len(model.forward_calls), 4)
+            first = model.prepare_calls[0]
+            self.assertEqual(first["cache_position"], [0, 1, 2])
+            self.assertEqual(first["position_ids_last"], [2])
+            self.assertIsNone(first["past_key_values"])
+            self.assertTrue(first["has_image_key"])
+            second = model.prepare_calls[2]
+            self.assertEqual(second["cache_position"], [3])
+            self.assertEqual(second["position_ids_last"], [3])
+            self.assertIs(second["past_key_values"], model.forward_calls[0]["returned_past"])
+            noisy_second = model.prepare_calls[3]
+            self.assertEqual(noisy_second["cache_position"], [3])
+            self.assertEqual(noisy_second["position_ids_last"], [3])
+            self.assertIs(
+                noisy_second["past_key_values"],
+                model.forward_calls[1]["returned_past"],
+            )
+            self.assertIsNot(
+                second["past_key_values"],
+                noisy_second["past_key_values"],
+            )
+            self.assertEqual(model.forward_calls[0]["input_ids_shape"], (1, 3))
+            self.assertEqual(model.forward_calls[1]["input_ids_shape"], (1, 3))
+            self.assertEqual(model.forward_calls[2]["input_ids_shape"], (1, 1))
+            self.assertEqual(model.forward_calls[3]["input_ids_shape"], (1, 1))
+            self.assertEqual(model.forward_calls[2]["cache_position"], [3])
+            self.assertEqual(model.forward_calls[3]["cache_position"], [3])
+            self.assertTrue(model.forward_calls[0]["has_image_key"])
+            self.assertTrue(model.forward_calls[1]["has_image_key"])
+            self.assertFalse(model.forward_calls[2]["has_image_key"])
+            self.assertFalse(model.forward_calls[3]["has_image_key"])
+            self.assertIn("position_ids", model.forward_calls[2]["keys"])
+            self.assertIn("cache_position", model.forward_calls[2]["keys"])
+            self.assertIs(
+                model.forward_calls[2]["past_key_values"],
+                model.forward_calls[0]["returned_past"],
+            )
+            self.assertIs(
+                model.forward_calls[3]["past_key_values"],
+                model.forward_calls[1]["returned_past"],
+            )
+
+
+PA2_FIXTURE_ROWS = [
+    {
+        "category": "VS",
+        "subcategory": "chart",
+        "visual_input": "0",
+        "set_id": "0",
+        "figure_id": "0",
+        "question_id": "0",
+        "question": "Is the text-only control answer yes?",
+        "gt_answer": "1",
+        "gt_answer_details": "Control.",
+        "filename": None,
+    },
+    {
+        "category": "VS",
+        "subcategory": "chart",
+        "visual_input": "1",
+        "set_id": "0",
+        "figure_id": "0",
+        "question_id": "1",
+        "question": "Does the chart show four?",
+        "gt_answer": "1",
+        "gt_answer_details": "Chart shows four.",
+        "filename": "VS/chart/0_0.png",
+    },
+    {
+        "category": "VS",
+        "subcategory": "table",
+        "visual_input": "1",
+        "set_id": "1",
+        "figure_id": "1",
+        "question_id": "0",
+        "question": "Does the table list China first?",
+        "gt_answer": "1",
+        "gt_answer_details": "China first.",
+        "filename": "VS/table/1_0.png",
+    },
+    {
+        "category": "VD",
+        "subcategory": "ocr",
+        "visual_input": "2",
+        "set_id": "2",
+        "figure_id": "2",
+        "question_id": "0",
+        "question": "Does the poster mention tiny credit?",
+        "gt_answer": "0",
+        "gt_answer_details": "Tiny credit is present.",
+        "filename": "VD/ocr/2_0.png",
+    },
+    {
+        "category": "VD",
+        "subcategory": "illusion",
+        "visual_input": "1",
+        "set_id": "3",
+        "figure_id": "3",
+        "question_id": "0",
+        "question": "Is the illusion line straight?",
+        "gt_answer": "1",
+        "gt_answer_details": "Line is straight.",
+        "filename": "VD/illusion/3_0.png",
+    },
+]
+
+
+def write_pa2_fixture_dataset(root):
+    src = root / "HallusionBench.json"
+    src.write_text(json.dumps(PA2_FIXTURE_ROWS, ensure_ascii=False), encoding="utf-8-sig")
+    img_dir = root / "images"
+    for row in PA2_FIXTURE_ROWS:
+        rel = row.get("filename")
+        if not rel:
+            continue
+        target = img_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        size = (200, 150) if "/ocr/" in rel else (100, 100)
+        Image.new("RGB", size, (20, 30, 40)).save(target)
+    return src, img_dir
+
+
+class FakeOcrBackend:
+    name = "fake-ocr"
+    version = "0.1"
+
+    def __init__(self):
+        self.calls = []
+
+    def extract(self, image_path):
+        path = Path(image_path)
+        self.calls.append(path)
+        parts = {part.lower() for part in path.parts}
+        if "ocr" in parts:
+            return [
+                OcrLine("TINY CREDIT", 0.90, [(10, 130), (70, 130), (70, 140), (10, 140)]),
+                OcrLine("Body text", 0.80, [(10, 20), (80, 20), (80, 30), (10, 30)]),
+                OcrLine("low confidence", 0.20, [(0, 0), (100, 0), (100, 30), (0, 30)]),
+            ]
+        return [OcrLine("Table heading", 0.70, [(0, 0), (50, 0), (50, 20), (0, 20)])]
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class TestPa2PromptAndSelectiveRunner(unittest.TestCase):
+    def test_pa2_prompt_tags_filters_sorts_formats_and_caps(self):
+        lines = [
+            {"text": "HEADER", "conf": 0.95, "bbox": [0, 0, 500, 60]},
+            {"text": "BODY", "conf": 0.80, "bbox": [100, 100, 500, 125]},
+            {"text": "BODY2", "conf": 0.61, "bbox": [100, 200, 300, 225]},
+            {"text": "TINY", "conf": 0.90, "bbox": [0, 450, 100, 455]},
+            {"text": "LOW", "conf": 0.54, "bbox": [0, 0, 1000, 500]},
+        ]
+        prompt, tags, count = build_pa2_ocr_grounded_prompt(
+            "Is the header there?", lines, (1000, 500)
+        )
+        self.assertEqual(count, 4)
+        self.assertEqual(tags, ["LARGE_TITLE", "BODY", "BODY", "SMALL_FINEPRINT"])
+        self.assertIn("Detected text in the image", prompt)
+        self.assertIn(
+            '- [LARGE_TITLE] "HEADER" (bbox=[0.0, 0.0, 0.5, 0.12], conf=0.95)', prompt
+        )
+        self.assertIn(
+            '- [SMALL_FINEPRINT] "TINY" (bbox=[0.0, 0.9, 0.1, 0.91], conf=0.90)', prompt
+        )
+        self.assertNotIn("LOW", prompt)
+        self.assertLess(prompt.index("HEADER"), prompt.index("BODY"))
+        self.assertLess(prompt.index("BODY2"), prompt.index("TINY"))
+        self.assertIn("Question: Is the header there?", prompt)
+        self.assertTrue(prompt.endswith("Answer with Yes or No only."))
+        self.assertNotIn("gt_answer", prompt.lower())
+
+        ocr_line_prompt, ocr_line_tags, ocr_line_count = build_pa2_ocr_grounded_prompt(
+            "Q?",
+            [OcrLine("X", 0.9, [(0, 0), (100, 0), (100, 50), (0, 50)])],
+            (100, 100),
+        )
+        self.assertEqual(ocr_line_count, 1)
+        self.assertEqual(ocr_line_tags, ["LARGE_TITLE"])
+        self.assertIn('bbox=[0.0, 0.0, 1.0, 0.5]', ocr_line_prompt)
+
+        many_lines = [
+            {"text": f"line-{idx}", "conf": 0.8, "bbox": [0, idx * 10, 100 + idx, idx * 10 + 5]}
+            for idx in range(25)
+        ]
+        capped_prompt, capped_tags, capped_count = build_pa2_ocr_grounded_prompt(
+            "Q?", many_lines, (500, 500), max_lines=20
+        )
+        self.assertEqual(capped_count, 20)
+        self.assertEqual(len(capped_tags), 20)
+        self.assertEqual(capped_prompt.count("- ["), 20)
+
+        empty_prompt, empty_tags, empty_count = build_pa2_ocr_grounded_prompt(
+            "Q?", [], (100, 100)
+        )
+        self.assertEqual(empty_count, 0)
+        self.assertEqual(empty_tags, [])
+        self.assertIn("- (no confident text detected)", empty_prompt)
+        self.assertTrue(empty_prompt.endswith("Answer with Yes or No only."))
+
+        below_prompt, below_tags, below_count = build_pa2_ocr_grounded_prompt(
+            "Q?",
+            [{"text": "LOW", "conf": 0.10, "bbox": [0, 0, 50, 50]}],
+            (100, 100),
+        )
+        self.assertEqual(below_count, 0)
+        self.assertEqual(below_tags, [])
+        self.assertIn("- (no confident text detected)", below_prompt)
+
+    def test_extract_pa2_ocr_lines_caches_unscaled_pixels_and_reuses_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, img_dir = write_pa2_fixture_dataset(root)
+            image_path = img_dir / "VD/ocr/2_0.png"
+            cache_dir = root / "pa2_ocr_cache"
+            backend = FakeOcrBackend()
+            lines, size = _extract_pa2_ocr_lines(image_path, backend, cache_dir)
+            self.assertEqual(size, (200, 150))
+            self.assertEqual(len(backend.calls), 1)
+            self.assertEqual(lines[0]["bbox"], [10.0, 130.0, 70.0, 140.0])
+            digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
+            cache_path = cache_dir / f"{digest}.json"
+            self.assertTrue(cache_path.is_file())
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["width"], 200)
+            self.assertEqual(payload["height"], 150)
+            self.assertEqual(payload["lines"][0]["bbox"], [10.0, 130.0, 70.0, 140.0])
+            cached_lines, cached_size = _extract_pa2_ocr_lines(image_path, backend, cache_dir)
+            self.assertEqual(cached_lines, lines)
+            self.assertEqual(cached_size, (200, 150))
+            self.assertEqual(len(backend.calls), 1)
+
+    def test_runner_pa2_runs_only_eligible_samples_and_resumes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_pa2_fixture_dataset(root)
+            output = root / "pa2.jsonl"
+            runtime = FakeRuntime()
+            backend = FakeOcrBackend()
+            summary = run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="pa2",
+                ocr_backend=backend,
+            )
+            self.assertEqual(summary["mode"], "pa2")
+            self.assertEqual(summary["total"], 2)
+            self.assertEqual(summary["expected_total"], 2)
+            self.assertEqual(summary["completed"], 2)
+            self.assertEqual(summary["failed"], 0)
+            records = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(
+                [record["sample_id"] for record in records],
+                ["hb-VS-table-1-1-0-v1", "hb-VD-ocr-2-2-0-v2"],
+            )
+            self.assertEqual(collect_keys(records) & FORBIDDEN_INFERENCE_KEYS, set())
+            for record in records:
+                validate_pa2_record(record, expected_model_id=runtime.spec["repo_id"])
+                self.assertEqual(record["mode"], "pa2_ocr_grounded")
+                self.assertIn(record["visual_input"], {1, 2})
+                self.assertIn(record["subcategory"], {"ocr", "table"})
+                self.assertEqual(record["status"], "completed")
+                self.assertGreaterEqual(record["ocr_lines_count"], 1)
+                self.assertEqual(len(record["ocr_tags"]), record["ocr_lines_count"])
+                self.assertIn("Detected text in the image", record["prompt"])
+                self.assertIn("Answer with Yes or No only.", record["prompt"])
+            self.assertEqual(len(backend.calls), 2)
+            self.assertEqual(len(runtime.generate_calls), 2)
+            self.assertTrue(all(path is not None for _, path in runtime.generate_calls))
+            ocr_record = next(record for record in records if record["subcategory"] == "ocr")
+            self.assertIn('"TINY CREDIT" (bbox=[0.05, 0.867, 0.35, 0.933], conf=0.90)', ocr_record["prompt"])
+            self.assertNotIn("low confidence", ocr_record["prompt"])
+            digest = hashlib.sha256((img_dir / "VD/ocr/2_0.png").read_bytes()).hexdigest()
+            cache_payload = json.loads((root / "pa2_ocr_cache" / f"{digest}.json").read_text(encoding="utf-8"))
+            self.assertEqual((cache_payload["width"], cache_payload["height"]), (200, 150))
+
+            resumed_runtime = FakeRuntime()
+            resumed_backend = FakeOcrBackend()
+            resumed = run_inference(
+                resumed_runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="pa2",
+                resume=True,
+                ocr_backend=resumed_backend,
+            )
+            self.assertEqual(resumed["total"], 2)
+            self.assertEqual(resumed["expected_total"], 2)
+            self.assertEqual(resumed["skipped"], 2)
+            self.assertEqual(resumed["completed"], 0)
+            self.assertEqual(len(resumed_runtime.generate_calls), 0)
+            self.assertEqual(len(resumed_backend.calls), 0)
+            records_after = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(len(records_after), 2)
+            self.assertEqual(len({record["sample_id"] for record in records_after}), 2)
+
+    def test_runner_pa2_cli_forwards_ocr_cache_dir(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_pa2_fixture_dataset(root)
+            output = root / "pa2_cli.jsonl"
+            cache_dir = root / "custom_pa2_cache"
+            runtime = FakeRuntime()
+            backend = FakeOcrBackend()
+            with mock.patch("worker.hallusion.runner.HallusionModelRuntime", return_value=runtime), mock.patch(
+                "worker.hallusion.runner.RapidOcrBackend", return_value=backend
+            ):
+                code = runner_main(
+                    [
+                        "run",
+                        "--model",
+                        "smolvlm2-2.2b-instruct",
+                        "--mode",
+                        "pa2",
+                        "--dataset",
+                        str(src),
+                        "--image-dir",
+                        str(img_dir),
+                        "--output",
+                        str(output),
+                        "--ocr-cache-dir",
+                        str(cache_dir),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(runtime.closed)
+            self.assertEqual(len(list(cache_dir.glob("*.json"))), 2)
+            records = read_jsonl(output, validator=validate_pa2_record)
+            self.assertEqual(len(records), 2)
+
+    def test_sample_ids_file_formats_intersect_split_before_offset_and_resume(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            splits = write_fixture_splits(root)
+            json_ids = root / "ids.json"
+            json_ids.write_text(
+                json.dumps([FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_TEST_SAMPLE_IDS[0]]),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _load_sample_ids_file(json_ids),
+                {FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_TEST_SAMPLE_IDS[0]},
+            )
+            text_ids = root / "ids.txt"
+            text_ids.write_text(
+                "\n".join([FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_DEV_SAMPLE_IDS[1]]) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _load_sample_ids_file(text_ids),
+                {FIXTURE_DEV_SAMPLE_IDS[0], FIXTURE_DEV_SAMPLE_IDS[1]},
+            )
+            dev_intersect_output = root / "dev_intersect.jsonl"
+            dev_summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=dev_intersect_output,
+                mode="baseline",
+                split="dev",
+                splits_path=splits,
+                sample_ids_file=json_ids,
+            )
+            self.assertEqual(dev_summary["total"], 1)
+            self.assertEqual(dev_summary["expected_total"], 1)
+            dev_records = read_jsonl(dev_intersect_output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in dev_records], [FIXTURE_DEV_SAMPLE_IDS[0]])
+
+            sliced_output = root / "sliced.jsonl"
+            sliced_summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=sliced_output,
+                mode="baseline",
+                offset=1,
+                limit=1,
+                sample_ids_file=text_ids,
+            )
+            self.assertEqual(sliced_summary["total"], 1)
+            self.assertEqual(sliced_summary["expected_total"], 1)
+            sliced_records = read_jsonl(sliced_output, validator=validate_contract_a_record)
+            self.assertEqual([record["sample_id"] for record in sliced_records], [FIXTURE_DEV_SAMPLE_IDS[1]])
+
+            resume_output = root / "resume.jsonl"
+            first = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=resume_output,
+                mode="baseline",
+                sample_ids_file=text_ids,
+            )
+            self.assertEqual(first["total"], 2)
+            second = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=resume_output,
+                mode="baseline",
+                sample_ids_file=text_ids,
+                resume=True,
+            )
+            self.assertEqual(second["total"], 2)
+            self.assertEqual(second["expected_total"], 2)
+            self.assertEqual(second["skipped"], 2)
+            self.assertEqual(second["completed"], 0)
+            resumed_records = read_jsonl(resume_output, validator=validate_contract_a_record)
+            self.assertEqual(len(resumed_records), 2)
+            self.assertEqual(len({record["sample_id"] for record in resumed_records}), 2)
+
+    def test_partial_vcd_run_and_audit_with_allow_partial_vcd(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            perturb_output = root / "perturb.jsonl"
+            vcd_output = root / "vcd_partial.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=perturb_output, mode="perturb")
+            subset_ids = root / "vcd_ids.json"
+            subset_ids.write_text(json.dumps([FIXTURE_TEST_SAMPLE_IDS[0]]), encoding="utf-8")
+            summary = run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=vcd_output,
+                mode="vcd",
+                baseline_path=baseline_output,
+                sample_ids_file=subset_ids,
+            )
+            self.assertEqual(summary["total"], 1)
+            self.assertEqual(summary["expected_total"], 1)
+            self.assertEqual(summary["completed"], 1)
+            vcd_records = read_jsonl(vcd_output, validator=validate_contract_d_record)
+            self.assertEqual([record["sample_id"] for record in vcd_records], [FIXTURE_TEST_SAMPLE_IDS[0]])
+
+            with self.assertRaisesRegex(ValueError, "sample_id set"):
+                audit_outputs(
+                    baseline_output,
+                    perturb_output,
+                    vcd_output,
+                    expected_baseline=5,
+                    expected_perturb=4,
+                    expected_vcd=1,
+                )
+            audit_summary = audit_outputs(
+                baseline_output,
+                perturb_output,
+                vcd_output,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=1,
+                allow_partial_vcd=True,
+            )
+            self.assertEqual(audit_summary["status"], "passed")
+            self.assertTrue(audit_summary["partial_vcd"])
+            self.assertEqual(audit_summary["counts"], {"baseline": 5, "perturb": 4, "vcd": 1})
+            self.assertEqual(audit_summary["expected_totals"]["vcd"], 1)
+            self.assertEqual(audit_summary["v0_copy_parity"]["checked"], 0)
+            auto_partial = audit_outputs(
+                baseline_output,
+                perturb_output,
+                vcd_output,
+                expected_baseline=5,
+                expected_perturb=4,
+                allow_partial_vcd=True,
+            )
+            self.assertEqual(auto_partial["status"], "passed")
+            self.assertEqual(auto_partial["expected_totals"]["vcd"], 1)
+            code = runner_main(
+                [
+                    "audit",
+                    "--baseline",
+                    str(baseline_output),
+                    "--perturb",
+                    str(perturb_output),
+                    "--vcd",
+                    str(vcd_output),
+                    "--expected-baseline",
+                    "5",
+                    "--expected-perturb",
+                    "4",
+                    "--expected-vcd",
+                    "1",
+                    "--allow-partial-vcd",
+                ]
+            )
+            self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

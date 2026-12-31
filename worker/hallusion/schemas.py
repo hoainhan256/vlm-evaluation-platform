@@ -105,6 +105,22 @@ _CONTRACT_C_REQUIRED = frozenset(
 )
 # Contract D: VCD inference outputs (Contract A + sigmoid vcd_config).
 _CONTRACT_D_REQUIRED = _CONTRACT_A_REQUIRED | frozenset({"vcd_config"})
+# PA-2: OCR-grounded prompt outputs (canonical Contract A mode or legacy Kaggle format).
+_PA2_ALLOWED_SUBCATEGORIES = frozenset({"ocr", "table"})
+_PA2_LEGACY_REQUIRED = frozenset(
+    {
+        "sample_id",
+        "model",
+        "method",
+        "subcategory",
+        "visual_input",
+        "status",
+        "error",
+        "raw_response",
+        "yes_no_probs",
+        "elapsed_ms",
+    }
+)
 # Contract E: calibrated detector predictions, hallucination probabilities, and findings.
 _CONTRACT_E_REQUIRED = frozenset(
     {
@@ -559,6 +575,104 @@ def validate_contract_d_record(record: Mapping[str, Any]) -> dict[str, Any]:
             "contract_d.vcd_config.applied must be False when visual_input == 0"
         )
     return data
+
+
+def _validate_pa2_ocr_meta(data: Mapping[str, Any], ctx: str) -> None:
+    if "ocr_lines_count" in data and data["ocr_lines_count"] is not None:
+        _require_int(data["ocr_lines_count"], f"{ctx}.ocr_lines_count", minimum=0)
+    if "ocr_tags" in data and data["ocr_tags"] is not None:
+        tags = data["ocr_tags"]
+        if not isinstance(tags, list) or not all(
+            isinstance(t, str) and bool(t.strip()) for t in tags
+        ):
+            raise HallusionSchemaError(f"{ctx}.ocr_tags must be a list of non-empty strings")
+
+
+def validate_pa2_record(
+    record: Mapping[str, Any],
+    *,
+    expected_model_id: str | None = None,
+) -> dict[str, Any]:
+    ctx = "pa2_record"
+    data = _require_mapping(record, ctx)
+    _assert_no_forbidden_keys(data, ctx)
+    _assert_finite_numbers(data, ctx)
+
+    mode = data.get("mode")
+    method = data.get("method")
+
+    if mode == "pa2_ocr_grounded":
+        validated = _validate_inference_base(
+            data,
+            required_keys=_CONTRACT_A_REQUIRED,
+            expected_mode="pa2_ocr_grounded",
+            ctx=ctx,
+        )
+        if validated["visual_input"] not in {1, 2}:
+            raise HallusionSchemaError(
+                f"{ctx}.visual_input must be 1 or 2 (v=0 is forbidden for PA-2)"
+            )
+        sub = str(validated["subcategory"]).strip().lower()
+        if sub not in _PA2_ALLOWED_SUBCATEGORIES:
+            raise HallusionSchemaError(
+                f"{ctx}.subcategory must be in {sorted(_PA2_ALLOWED_SUBCATEGORIES)}, got {validated['subcategory']!r}"
+            )
+        _validate_pa2_ocr_meta(validated, ctx)
+        if expected_model_id is not None and validated["model_id"] != expected_model_id:
+            raise HallusionSchemaError(
+                f"{ctx}.model_id mismatch: expected {expected_model_id!r}, got {validated['model_id']!r}"
+            )
+        return validated
+
+    if mode is None and method == "pa2_ocr_grounded_prompt":
+        _check_required_keys(data, _PA2_LEGACY_REQUIRED, ctx)
+        _require_nonempty_str(data["sample_id"], f"{ctx}.sample_id")
+        vis = _require_int(data["visual_input"], f"{ctx}.visual_input")
+        if vis not in {1, 2}:
+            raise HallusionSchemaError(
+                f"{ctx}.visual_input must be 1 or 2 (v=0 is forbidden for PA-2)"
+            )
+        sub = _require_nonempty_str(data["subcategory"], f"{ctx}.subcategory").strip().lower()
+        if sub == "chart":
+            raise HallusionSchemaError(
+                f"{ctx}.subcategory='chart' is forbidden for PA-2"
+            )
+        spec = get_model_spec(data["model"])
+        if expected_model_id is not None and spec["repo_id"] != expected_model_id:
+            raise HallusionSchemaError(
+                f"{ctx}.model slug {data['model']!r} resolves to {spec['repo_id']!r}, expected {expected_model_id!r}"
+            )
+        status = data["status"]
+        if status not in _VALID_STATUSES:
+            raise HallusionSchemaError(f"{ctx}.status must be 'completed' or 'failed'")
+        if status == "completed":
+            if not isinstance(data["raw_response"], str):
+                raise HallusionSchemaError(
+                    f"{ctx}.raw_response must be a string when status=='completed'"
+                )
+            if data["error"] is not None:
+                raise HallusionSchemaError(f"{ctx}.error must be null when status=='completed'")
+        else:
+            if data["raw_response"] is not None:
+                raise HallusionSchemaError(
+                    f"{ctx}.raw_response must be null when status=='failed'"
+                )
+            _require_nonempty_str(data["error"], f"{ctx}.error")
+        if "prompt" in data:
+            _require_optional_str(data["prompt"], f"{ctx}.prompt")
+        if data["yes_no_probs"] is not None:
+            _validate_yes_no_probs(
+                data["yes_no_probs"],
+                require_raw_and_logits=False,
+                ctx=f"{ctx}.yes_no_probs",
+            )
+        _require_finite_number(data["elapsed_ms"], f"{ctx}.elapsed_ms", minimum=0.0)
+        _validate_pa2_ocr_meta(data, ctx)
+        return deepcopy(data)
+
+    raise HallusionSchemaError(
+        f"{ctx} must have mode=='pa2_ocr_grounded' or legacy method=='pa2_ocr_grounded_prompt'"
+    )
 
 
 def validate_contract_e_record(record: Mapping[str, Any]) -> dict[str, Any]:
