@@ -160,9 +160,10 @@ export function HuggingFaceSources({ backend, onCreated }) {
       : `Giới hạn hệ thống là ${configuredLimit?.toLocaleString('vi-VN')} mẫu mỗi lượt.`;
   const phiLocalUnavailable = result?.model.adapter === 'phi4' && execution === 'local' && !availability?.phi4_local;
   const effectiveCloudUrl = (cloudUrl || availability?.cloud_url_default || '').trim();
+  const effectiveKaggleUser = (kaggleUsername || availability?.kaggle_username || '').trim();
   const kaggleApiReady = Boolean(availability?.kaggle_api_configured)
     || kaggleVerified
-    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+    || (Boolean(effectiveKaggleUser) && Boolean(kaggleKey.trim()));
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
   const executionReady = execution === 'local'
     ? Boolean(availability?.local)

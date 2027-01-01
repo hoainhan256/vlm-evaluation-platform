@@ -100,9 +100,10 @@ export function MMHalJudging({ backend, run, onSaved }) {
     && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || apiKeyConfigured)
   );
+  const effectiveKaggleUser = (kaggleUsername || cloudStatus?.kaggle_username || '').trim();
   const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
     || kaggleVerified
-    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+    || (Boolean(effectiveKaggleUser) && Boolean(kaggleKey.trim()));
   const cloudReady = mode !== 'cloud' || (
     cloudPlatform === 'kaggle_api' ? kaggleApiReady : Boolean(effectiveCloudUrl)
   );

@@ -328,9 +328,10 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const check = useMemo(() => validateScope(scope, dataset?.total ?? 0), [scope, dataset]);
   const notes = useMemo(() => collectNotes({ model, dataset, check }), [model, dataset, check]);
   const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
+  const effectiveKaggleUser = (kaggleUsername || cloudStatus?.kaggle_username || '').trim();
   const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
     || kaggleVerified
-    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+    || (Boolean(effectiveKaggleUser) && Boolean(kaggleKey.trim()));
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
 
   const blockers = [];

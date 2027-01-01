@@ -28,7 +28,7 @@ export function readLocalKaggleFile() {
 
 export function resolveKaggleCredentials({ username = '', key = '', env = process.env } = {}) {
   let user = String(username || env.VLM_KAGGLE_USERNAME || env.KAGGLE_USERNAME || '').trim();
-  let secret = String(key || env.VLM_KAGGLE_KEY || env.KAGGLE_KEY || '').trim();
+  let secret = String(key || env.VLM_KAGGLE_KEY || env.KAGGLE_KEY || env.KAGGLE_API_TOKEN || '').trim();
   let source = user && secret ? (username || key ? 'request' : 'env') : null;
   if (!user || !secret) {
     const local = readLocalKaggleFile();

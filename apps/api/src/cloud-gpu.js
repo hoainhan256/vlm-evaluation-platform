@@ -246,8 +246,9 @@ export function createCloudGpuRouter({ env = process.env, fetchImpl } = {}) {
     try {
       const verified = await verifyKaggleCredentials({ username, key, env, fetchImpl });
       let saved = false;
-      if (save && username && key) {
-        await saveKaggleCredentials({ username, key });
+      const effectiveUser = username || verified.username || '';
+      if (save && effectiveUser && key) {
+        await saveKaggleCredentials({ username: effectiveUser, key });
         saved = true;
       }
       response.set('Cache-Control', 'no-store');

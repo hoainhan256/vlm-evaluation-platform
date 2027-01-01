@@ -73,6 +73,7 @@ def resolve_kaggle_credentials(
         key
         or os.getenv("VLM_KAGGLE_KEY")
         or os.getenv("KAGGLE_KEY")
+        or os.getenv("KAGGLE_API_TOKEN")
         or ""
     ).strip()
     if not (user and secret):

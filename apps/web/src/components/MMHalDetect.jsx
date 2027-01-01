@@ -151,9 +151,10 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
   const apiReady = !usesApi || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
+  const effectiveKaggleUser = (kaggleUsername || cloudStatus?.kaggle_username || '').trim();
   const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
     || kaggleVerified
-    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+    || (Boolean(effectiveKaggleUser) && Boolean(kaggleKey.trim()));
   const cloudReady = !usesCloud || (
     cloudPlatform === 'kaggle_api'
       ? kaggleApiReady

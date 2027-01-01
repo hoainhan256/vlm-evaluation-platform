@@ -45,8 +45,9 @@ export function CloudGpuPanel({
   const colabDirectUrl = status?.colab_direct_url || 'https://colab.research.google.com/#create=true';
 
   const savedKaggleReady = Boolean(status?.kaggle_api_configured) || Boolean(kaggleResult?.saved);
+  const knownKaggleUser = kaggleUsername.trim() || kaggleResult?.username || status?.kaggle_username || '';
   const savedKaggleUser = kaggleResult?.username || status?.kaggle_username || '';
-  const hasTypedKaggleCreds = Boolean(kaggleUsername.trim() && kaggleKey.trim());
+  const hasTypedKaggleCreds = Boolean(knownKaggleUser && kaggleKey.trim());
   const canVerifyKaggle = hasTypedKaggleCreds || savedKaggleReady;
 
   async function testConnection() {
@@ -243,7 +244,7 @@ export function CloudGpuPanel({
             <div className="detect-field">
               <span className="field-label-row">
                 <label htmlFor={`${idPrefix}-kaggle-user`}>
-                  Kaggle Username {savedKaggleReady ? '(đã lưu sẵn, có thể để trống)' : ''}
+                  Kaggle Username {savedKaggleReady ? '(đã lưu sẵn, có thể để trống)' : status?.kaggle_username ? `(đã nhận từ .env: ${status.kaggle_username})` : ''}
                 </label>
               </span>
               <input
@@ -252,7 +253,7 @@ export function CloudGpuPanel({
                 value={kaggleUsername}
                 disabled={disabled}
                 autoComplete="username"
-                placeholder={savedKaggleReady ? `Đang dùng: ${savedKaggleUser}` : 'username-kaggle'}
+                placeholder={knownKaggleUser ? `Đang dùng: ${knownKaggleUser}` : 'username-kaggle'}
                 onChange={(event) => {
                   setKaggleResult(null);
                   setKaggleError('');
