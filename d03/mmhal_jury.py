@@ -848,7 +848,15 @@ def verify_batch(
                     on_progress("gemma4", idx, len(batch), iid)
                 entry = remote_out.get(iid) or {}
                 aud = dict(entry.get("audit") or {})
-                fnd = [dict(f, detector_id=mgr.method_id) for f in (entry.get("findings") or [])]
+                fnd = [
+                    {
+                        "detector_id": mgr.method_id,
+                        "claim": str(f.get("claim") or ""),
+                        "verdict": str(f.get("verdict") or "uncertain"),
+                        "evidence": str(f.get("evidence") or ""),
+                    }
+                    for f in (entry.get("findings") or [])
+                ]
                 aud["method"] = mgr.method_id
                 jury_meta = dict(aud.get("jury") or {})
                 jury_meta["slot_modes"] = dict(mgr.slot_modes)

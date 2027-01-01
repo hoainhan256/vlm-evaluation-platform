@@ -287,7 +287,11 @@ export function createPilotDetector({ root, invoke }) {
       samples: run.samples.map((sample) => {
         if (!byId.has(sample.sample_id)) return sample;
         const row = byId.get(sample.sample_id);
-        const rowFindings = row.error ? [] : row.findings;
+        const rowFindings = row.error
+          ? []
+          : (row.findings ?? []).map(({ detector_id, claim, verdict, evidence }) => ({
+            detector_id, claim, verdict, evidence,
+          }));
         return {
           ...sample,
           ...(row.audit ? {
