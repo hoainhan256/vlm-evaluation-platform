@@ -210,6 +210,39 @@ export function createPilotDetector({ root, invoke }) {
     }
   }
 
+  async function listSidecars(run) {
+    if (!canDetect(run) || !isMMHal(run)) return [];
+    const labelsByBackend = {
+      'tri-jury-api': 'Tri-Jury v1 · Mô hình API',
+      'tri-jury-cloud': 'Tri-Jury v1 · GPU Cloud',
+      'tri-jury': 'Tri-Jury v1 · GPU cục bộ',
+    };
+    const totalOutputs = run.samples.filter((s) => s.status === 'completed' && s.response?.trim()).length;
+    const found = [];
+    for (const id of Object.keys(MMHAL_SIDECARS)) {
+      const path = sidecar(run, id);
+      try {
+        const info = await stat(path);
+        const parsed = await readSidecar(run, path);
+        if (!parsed) continue;
+        const validCount = (parsed.rows ?? []).filter((r) => !r.error).length;
+        found.push({
+          backend: id,
+          detector_id: parsed.detector_id ?? null,
+          label: labelsByBackend[id] ?? id,
+          model_id: parsed.model_id ?? null,
+          detected_count: validCount,
+          total_count: totalOutputs,
+          updated_at: new Date(info.mtimeMs).toISOString(),
+          mtime_ms: info.mtimeMs,
+        });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    return found.sort((a, b) => (b.detected_count - a.detected_count) || (b.mtime_ms - a.mtime_ms));
+  }
+
   async function read(run, options = {}) {
     if (!canDetect(run)) return null;
     const isObj = typeof options === 'object' && options !== null;
@@ -220,17 +253,21 @@ export function createPilotDetector({ root, invoke }) {
     if (!isMMHal(run) || backend) {
       return readSidecar(run, sidecar(run, backend ?? 'tri-jury'), cfgKey);
     }
-    // When no specific backend is requested (e.g. decorate), pick the most recently updated MMHal sidecar.
+    // When no specific backend is requested (e.g. decorate), pick the sidecar with the highest valid sample count
+    // (breaking ties by most recently updated) so a small test batch on another backend never hides a full 96/96 run.
     let best = null;
+    let bestCount = -1;
     let bestTime = -1;
     for (const id of Object.keys(MMHAL_SIDECARS)) {
       const path = sidecar(run, id);
       try {
         const info = await stat(path);
-        if (info.mtimeMs > bestTime) {
-          const parsed = await readSidecar(run, path);
-          if (parsed) {
+        const parsed = await readSidecar(run, path);
+        if (parsed) {
+          const validCount = (parsed.rows ?? []).filter((row) => !row.error).length;
+          if (validCount > bestCount || (validCount === bestCount && info.mtimeMs > bestTime)) {
             best = parsed;
+            bestCount = validCount;
             bestTime = info.mtimeMs;
           }
         }
@@ -241,8 +278,8 @@ export function createPilotDetector({ root, invoke }) {
     return best;
   }
 
-  async function decorate(run) {
-    const saved = await read(run);
+  async function decorate(run, preferredBackend = null) {
+    const saved = await read(run, preferredBackend || undefined);
     if (!saved) return run;
     const byId = new Map(saved.rows.map((row) => [row.sample_id, row]));
     return {
@@ -321,6 +358,8 @@ export function createPilotDetector({ root, invoke }) {
             if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
             if (options.kaggle_username) extraEnv.VLM_KAGGLE_USERNAME = options.kaggle_username;
             if (options.kaggle_key) extraEnv.VLM_KAGGLE_KEY = options.kaggle_key;
+            if (options.cloud_status_file) extraEnv.VLM_KAGGLE_STATUS_FILE = options.cloud_status_file;
+            if (plat === 'kaggle_api') invokeOpts.timeout = 3 * 60 * 60 * 1000;
           }
           if (slotModes.v10 === 'local' && slotModes.internvl === 'local' && slotModes.gemma4 !== 'local') {
             const existingPath = sidecar(run, backend);
@@ -345,6 +384,8 @@ export function createPilotDetector({ root, invoke }) {
             if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
             if (options.kaggle_username) extraEnv.VLM_KAGGLE_USERNAME = options.kaggle_username;
             if (options.kaggle_key) extraEnv.VLM_KAGGLE_KEY = options.kaggle_key;
+            if (options.cloud_status_file) extraEnv.VLM_KAGGLE_STATUS_FILE = options.cloud_status_file;
+            if (plat === 'kaggle_api') invokeOpts.timeout = 3 * 60 * 60 * 1000;
           } else if (visualMode === 'api') {
             if (options.api_provider) extraArgs.push('--api-provider', options.api_provider);
             if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);
@@ -423,5 +464,5 @@ export function createPilotDetector({ root, invoke }) {
     }
   }
 
-  return { read, decorate, execute, image };
+  return { read, listSidecars, decorate, execute, image };
 }

@@ -28,10 +28,58 @@ export function getActivityProgress(task) {
   return { total, completed, percent, indeterminate };
 }
 
+export function getKagglePhaseBadge(phase, cloudLive = null) {
+  const effectivePhase = cloudLive?.phase || phase || '';
+  const gpuRaw = String(cloudLive?.gpu || '');
+  const gpuShort = gpuRaw.includes('P100') ? 'Tesla P100' : gpuRaw === 'None' ? 'CPU' : 'Tesla T4';
+  const chunkSuffix = cloudLive?.chunk_total > 1
+    ? ` (lô ${cloudLive.chunk_index || 1}/${cloudLive.chunk_total})`
+    : '';
+  if (effectivePhase === 'kaggle_submitting' || effectivePhase === 'kaggle_pushing') {
+    return {
+      tone: 'submitting',
+      badge: `Đang gửi lên Kaggle${chunkSuffix}`,
+      detail: `Đang đóng gói và gửi bài lên Kaggle ${gpuShort}…`,
+      kernelSlug: cloudLive?.kernel_slug || null,
+      kernelUrl: cloudLive?.kernel_url || null,
+    };
+  }
+  if (effectivePhase === 'kaggle_queued' || effectivePhase === 'kaggle_waiting_status') {
+    return {
+      tone: 'queued',
+      badge: `Đang chờ Kaggle cấp GPU (QUEUED)${chunkSuffix}`,
+      detail: `Đang xếp hàng chờ Kaggle cấp phát GPU ${gpuShort} (chưa bắt đầu tính toán)…`,
+      kernelSlug: cloudLive?.kernel_slug || null,
+      kernelUrl: cloudLive?.kernel_url || null,
+    };
+  }
+  if (effectivePhase === 'kaggle_running') {
+    return {
+      tone: 'running',
+      badge: `Đang chạy thật trên Kaggle GPU (RUNNING)${chunkSuffix}`,
+      detail: `Kaggle đã cấp GPU ${gpuShort} và đang chạy trực tiếp trên cloud (0% GPU máy cục bộ).`,
+      kernelSlug: cloudLive?.kernel_slug || null,
+      kernelUrl: cloudLive?.kernel_url || null,
+    };
+  }
+  if (effectivePhase === 'kaggle_downloading' || effectivePhase === 'kaggle_collecting') {
+    return {
+      tone: 'downloading',
+      badge: `Kaggle đã chạy xong · Đang tải kết quả${chunkSuffix}`,
+      detail: 'Đang tải tệp kết quả từ Kaggle về máy chủ web…',
+      kernelSlug: cloudLive?.kernel_slug || null,
+      kernelUrl: cloudLive?.kernel_url || null,
+    };
+  }
+  return null;
+}
+
 export function getActivityPhaseLabel(task) {
   if (!task) return 'Đang xử lý…';
   if (task.status === 'paused') return 'Đã tạm ngưng — dữ liệu đã lưu vẫn được giữ nguyên';
   if (task.status === 'queued') return 'Đang xếp hàng chờ worker…';
+  const kaggleInfo = getKagglePhaseBadge(task.phase, task.cloud_live);
+  if (kaggleInfo) return kaggleInfo.detail;
   const { completed } = getActivityProgress(task);
   if (task.kind === 'detect') {
     if (completed === 0) return 'Đang nạp mô hình và xử lý lô đầu…';
@@ -41,10 +89,6 @@ export function getActivityPhaseLabel(task) {
     if (completed === 0) return 'Đang khởi động giám khảo chấm rubric 0–6…';
     return 'Đang chấm điểm theo rubric 0–6…';
   }
-  if (task.phase === 'kaggle_queued') return 'Đang chờ GPU Kaggle…';
-  if (task.phase === 'kaggle_pushing') return 'Đang đẩy bài lên Kaggle GPU…';
-  if (task.phase === 'kaggle_running') return 'Đang chạy trên GPU Kaggle…';
-  if (task.phase === 'kaggle_collecting') return 'Đang tải kết quả từ Kaggle về web…';
   if (task.phase === 'cloud_inference') return 'Đang suy luận trên GPU Cloud (Kaggle/Colab)…';
   if (task.phase === 'api_inference') return 'Đang suy luận qua Mô hình API…';
   if (task.phase === 'loading_model') return 'Đang nạp mô hình lên GPU…';

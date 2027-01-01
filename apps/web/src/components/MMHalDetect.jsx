@@ -18,7 +18,7 @@ import { UiIcon } from './UiIcon.jsx';
 import { HelpTooltip } from './HelpTooltip.jsx';
 import { CloudGpuPanel } from './CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
-import { formatElapsed, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
+import { formatElapsed, getKagglePhaseBadge, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -191,7 +191,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         setSlotApiModels((prev) => ({ ...prev, ...cfg.slot_api_models }));
       }
     }
-    if (data) onState({ runId: run.run_id, errors: data.errors });
+    if (data) onState({ runId: run.run_id, errors: data.errors, savedSidecars: data.saved_sidecars ?? [] });
     const resultKey = job && `${job.job_id}:${job.result?.attempted_count ?? 0}:${waiting}`;
     if (job && (!waiting || job.result) && seenResult.current !== resultKey) {
       seenResult.current = resultKey;
@@ -523,17 +523,37 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       )}
       {remainingCount > 0 && !validCount && <p className="field-error detect-status">Nhập số nguyên từ 1 đến {remainingCount}.</p>}
 
-      {busy && (
+      {busy && (() => {
+        const kaggleInfo = getKagglePhaseBadge(job?.phase, job?.cloud_live);
+        return (
         <div className="notice detect-status detect-running" role="status" aria-live="polite">
           <div className="detect-running-head">
             <span className="activity-spinner is-teal" aria-hidden="true" />
             <strong>
               {waiting && job.depends_on && job.status === 'queued'
                 ? 'Đang chờ suy luận những mẫu còn thiếu đầu ra…'
-                : (job?.result?.attempted_count ?? 0) === 0
-                  ? 'Đang nạp mô hình và xử lý lô đầu tiên…'
-                  : 'Đang kiểm tra ảo giác…'}
+                : kaggleInfo
+                  ? kaggleInfo.badge
+                  : (job?.result?.attempted_count ?? 0) === 0
+                    ? 'Đang nạp mô hình và xử lý lô đầu tiên…'
+                    : 'Đang kiểm tra ảo giác…'}
             </strong>
+            {kaggleInfo && (
+              <span className={`kaggle-live-pill is-${kaggleInfo.tone}`}>
+                <span className="kaggle-live-dot" aria-hidden="true" />
+                {kaggleInfo.tone === 'queued' ? 'Chờ cấp GPU' : kaggleInfo.tone === 'running' ? 'Đang chạy thật' : kaggleInfo.tone === 'downloading' ? 'Đang tải về' : 'Đang gửi bài'}
+              </span>
+            )}
+            {kaggleInfo?.kernelUrl && (
+              <a
+                href={kaggleInfo.kernelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="kaggle-kernel-link"
+              >
+                <UiIcon name="externalLink" size={16} />Mở kernel Kaggle
+              </a>
+            )}
             {job?.started_at && (
               <span className="detect-running-elapsed">
                 <UiIcon name="clock" size={16} />
@@ -551,6 +571,12 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
               </button>
             )}
           </div>
+          {kaggleInfo && (
+            <p className="detect-running-note">
+              {kaggleInfo.detail}
+              {kaggleInfo.kernelSlug ? <> · Kernel: <code>{kaggleInfo.kernelSlug}</code></> : null}
+            </p>
+          )}
           {waiting && (() => {
             const total = job.sample_ids.length || 0;
             const done = job.result?.attempted_count ?? 0;
@@ -572,7 +598,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                     ? ` · ${slotSummaryLabel(jobSlots, jobCloudPlatform, jobCloudGpu, job.detect_config?.api_model || apiModel)}`
                     : ''}.
                 </p>
-                {indeterminate && mmhal && (
+                {indeterminate && mmhal && !kaggleInfo && (
                   <p className="detect-running-note">
                     Tiến độ được lưu và cộng dồn sau mỗi lô {batchHint} mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
                   </p>
@@ -590,7 +616,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {paused && !busy && (
         <div className="notice detect-status detect-paused" role="status">

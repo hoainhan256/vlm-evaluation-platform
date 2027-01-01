@@ -40,7 +40,7 @@ KAGGLE_RPC_BASE = "https://api.kaggle.com/v1/kernels.KernelsApiService"
 VALID_GPU_SHAPES = ("NvidiaTeslaT4", "NvidiaTeslaP100", "None")
 DEFAULT_GPU_SHAPE = "NvidiaTeslaT4"
 DEFAULT_POLL_SEC = 15.0
-DEFAULT_TIMEOUT_SEC = 55 * 60
+DEFAULT_TIMEOUT_SEC = 120 * 60
 MAX_NOTEBOOK_BYTES = 920_000
 KAGGLE_IMAGE_MAX_SIDE = 1024
 KAGGLE_IMAGE_QUALITY = 80
@@ -51,6 +51,7 @@ KAGGLE_PACKAGES = [
     "bitsandbytes>=0.49",
     "huggingface_hub>=0.30",
     "hf_transfer",
+    "num2words",
     "einops",
     "sentencepiece",
     "pillow",
@@ -405,6 +406,37 @@ def _fetch_output_log_tail(
     return ""
 
 
+def _write_kaggle_status_file(
+    *,
+    phase: str,
+    kaggle_status: str,
+    gpu_type: str,
+    kernel_slug: str = "",
+    chunk_index: int = 1,
+    chunk_total: int = 1,
+) -> None:
+    target = str(os.getenv("VLM_KAGGLE_STATUS_FILE") or "").strip()
+    if not target:
+        return
+    payload = {
+        "phase": phase,
+        "kaggle_status": kaggle_status,
+        "gpu": gpu_type,
+        "kernel_slug": kernel_slug or None,
+        "kernel_url": f"https://www.kaggle.com/code/{kernel_slug}" if kernel_slug else None,
+        "chunk_index": int(chunk_index),
+        "chunk_total": int(chunk_total),
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    try:
+        path = Path(target)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def push_and_collect_kaggle_job(
     *,
     task_kind: str,
@@ -415,6 +447,8 @@ def push_and_collect_kaggle_job(
     output_filename: str = "vlm-result.json",
     poll_sec: float = DEFAULT_POLL_SEC,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    chunk_index: int = 1,
+    chunk_total: int = 1,
     on_status: Callable[[str], None] | None = None,
     http_call: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, bytes]] | None = None,
 ) -> dict[str, Any]:
@@ -424,6 +458,18 @@ def push_and_collect_kaggle_job(
     enable_gpu = shape != "None"
     slug_short = f"vlm-{task_kind}-{uuid.uuid4().hex[:10]}"
     full_slug = f"{user}/{slug_short}"
+
+    def _emit(phase: str, k_status: str, slug_val: str = "") -> None:
+        _write_kaggle_status_file(
+            phase=phase,
+            kaggle_status=k_status,
+            gpu_type=shape,
+            kernel_slug=slug_val,
+            chunk_index=chunk_index,
+            chunk_total=chunk_total,
+        )
+        if on_status:
+            on_status(phase)
 
     push_body: dict[str, Any] = {
         "slug": full_slug,
@@ -443,8 +489,7 @@ def push_and_collect_kaggle_job(
     if enable_gpu:
         push_body["machineShape"] = shape
 
-    if on_status:
-        on_status("kaggle_submitting")
+    _emit("kaggle_submitting", "SUBMITTING")
     p_status, p_raw = _kaggle_request(
         f"{KAGGLE_RPC_BASE}/SaveKernel",
         username=user,
@@ -470,6 +515,7 @@ def push_and_collect_kaggle_job(
     if isinstance(push_resp, dict) and push_resp.get("error"):
         raise KaggleApiError(f"Kaggle báo lỗi khi tạo kernel: {push_resp['error']}")
 
+    _emit("kaggle_queued", "QUEUED", full_slug)
     status_url = f"{KAGGLE_RPC_BASE}/GetKernelSessionStatus"
     output_url = f"{KAGGLE_RPC_BASE}/ListKernelSessionOutput"
     status_payload = {"userName": user, "kernelSlug": slug_short}
@@ -501,11 +547,9 @@ def push_and_collect_kaggle_job(
             st = {}
         state = str(st.get("status") or "").strip().lower().split(".")[-1]
         if state in ("queued", "pending"):
-            if on_status:
-                on_status("kaggle_queued")
+            _emit("kaggle_queued", "QUEUED", full_slug)
         elif state in ("running", "in_progress"):
-            if on_status:
-                on_status("kaggle_running")
+            _emit("kaggle_running", "RUNNING", full_slug)
         elif state in ("error", "failed", "cancelled", "canceled", "cancelacknowledged", "cancel_acknowledged"):
             fail_msg = str(st.get("failureMessage") or "").strip()
             log_tail = _fetch_output_log_tail(user=user, slug_short=slug_short, secret=secret, http_call=http_call)
@@ -514,8 +558,7 @@ def push_and_collect_kaggle_job(
                 extra += f" | Log: {log_tail}"
             raise KaggleApiError(f"Notebook Kaggle ({full_slug}) thất bại ({state}){extra}")
         elif state in ("complete", "completed", "succeeded"):
-            if on_status:
-                on_status("kaggle_downloading")
+            _emit("kaggle_downloading", "COMPLETE", full_slug)
             o_code, o_raw = _kaggle_request(
                 output_url,
                 username=user,
@@ -639,7 +682,8 @@ def run_detect_slot_on_kaggle(
         "Path('/kaggle/working/vlm-result.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')",
     ])
     merged: dict[str, dict[str, Any]] = {}
-    for chunk in _chunk_image_items(prepared):
+    chunks = _chunk_image_items(prepared)
+    for chunk_idx, chunk in enumerate(chunks, 1):
         chunk_entries = [e for e, _ in chunk]
         chunk_raw: dict[str, bytes] = {}
         for _, rm in chunk:
@@ -661,6 +705,8 @@ def run_detect_slot_on_kaggle(
             username=username,
             key=key,
             poll_sec=poll_sec,
+            chunk_index=chunk_idx,
+            chunk_total=len(chunks),
             http_call=http_call,
         )
         results = resp.get("results")
@@ -710,7 +756,8 @@ def run_tri_jury_on_kaggle(
         "Path('/kaggle/working/vlm-result.json').write_text(json.dumps({'results': serialized, 'hardware': gpu_hardware_info()}, ensure_ascii=False), encoding='utf-8')",
     ])
     merged: dict[str, dict[str, Any]] = {}
-    for chunk in _chunk_image_items(prepared):
+    chunks = _chunk_image_items(prepared)
+    for chunk_idx, chunk in enumerate(chunks, 1):
         chunk_entries = [e for e, _ in chunk]
         chunk_raw: dict[str, bytes] = {}
         for _, rm in chunk:
@@ -732,6 +779,8 @@ def run_tri_jury_on_kaggle(
             username=username,
             key=key,
             poll_sec=poll_sec,
+            chunk_index=chunk_idx,
+            chunk_total=len(chunks),
             http_call=http_call,
         )
         results = resp.get("results")
@@ -821,7 +870,8 @@ def run_infer_batch_on_kaggle(
     ])
     all_outputs: list[dict[str, Any]] = []
     last_resp: dict[str, Any] = {}
-    for chunk in _chunk_image_items(prepared):
+    chunks = _chunk_image_items(prepared)
+    for chunk_idx, chunk in enumerate(chunks, 1):
         chunk_entries = [e for e, _ in chunk]
         chunk_raw: dict[str, bytes] = {}
         for _, rm in chunk:
@@ -849,6 +899,8 @@ def run_infer_batch_on_kaggle(
             username=username,
             key=key,
             poll_sec=poll_sec,
+            chunk_index=chunk_idx,
+            chunk_total=len(chunks),
             http_call=http_call,
         )
         last_resp = resp

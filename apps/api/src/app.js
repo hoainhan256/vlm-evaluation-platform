@@ -94,7 +94,8 @@ export function createApp(store, pilot = null, {
   });
 
   app.get('/api/runs/:runId', async (request, response) => {
-    const run = await pilot?.getRun(request.params.runId) ?? await store.get(request.params.runId);
+    const detectBackend = typeof request.query.detect_backend === 'string' ? request.query.detect_backend : null;
+    const run = await pilot?.getRun(request.params.runId, detectBackend) ?? await store.get(request.params.runId);
 
     if (!run) {
       return response.status(404).json({

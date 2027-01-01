@@ -9,7 +9,7 @@ import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
 import { CloudGpuPanel } from '../components/CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
-import { notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
+import { getKagglePhaseBadge, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 import { usePolling } from './usePolling.js';
 
 const RUBRIC = [
@@ -398,14 +398,37 @@ export function MMHalJudging({ backend, run, onSaved }) {
               Nhập API key (hoặc đặt <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo API.
             </p>
           )}
-          {autoRunning && (
-            <div className="notice detect-status detect-running" role="status">
-              <p>Đang chấm tự động bằng <strong>{autoJob?.judge_label ?? (mode === 'api' ? `API (${apiModel})` : localMeta.label)}</strong>…</p>
-              {autoJob && (
-                <p>Đã chấm <strong>{autoJob.completed_count}/{autoJob.total_count}</strong> mẫu{autoJob.current_sample_id ? ` (đang xử lý ${autoJob.current_sample_id})` : ''}.</p>
-              )}
-            </div>
-          )}
+          {autoRunning && (() => {
+            const kaggleInfo = getKagglePhaseBadge(autoJob?.phase, autoJob?.cloud_live);
+            return (
+              <div className="notice detect-status detect-running" role="status">
+                <div className="detect-running-head">
+                  <span className="activity-spinner is-teal" aria-hidden="true" />
+                  <strong>Đang chấm tự động bằng {autoJob?.judge_label ?? (mode === 'api' ? `API (${apiModel})` : localMeta.label)}</strong>
+                  {kaggleInfo && (
+                    <span className={`kaggle-live-pill is-${kaggleInfo.tone}`}>
+                      <span className="kaggle-live-dot" aria-hidden="true" />
+                      {kaggleInfo.badge}
+                    </span>
+                  )}
+                  {kaggleInfo?.kernelUrl && (
+                    <a
+                      href={kaggleInfo.kernelUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="kaggle-kernel-link"
+                    >
+                      <UiIcon name="externalLink" size={16} />Mở kernel Kaggle
+                    </a>
+                  )}
+                </div>
+                {kaggleInfo && <p className="detect-running-note">{kaggleInfo.detail}</p>}
+                {autoJob && (
+                  <p>Đã chấm <strong>{autoJob.completed_count}/{autoJob.total_count}</strong> mẫu{autoJob.current_sample_id ? ` (đang xử lý ${autoJob.current_sample_id})` : ''}.</p>
+                )}
+              </div>
+            );
+          })()}
           {autoPaused && !autoRunning && (
             <p className="notice detect-status detect-paused" role="status">
               {autoJob.error || 'Đã tạm ngưng chấm điểm theo yêu cầu. Bấm Tiếp tục chấm để chạy lại.'}

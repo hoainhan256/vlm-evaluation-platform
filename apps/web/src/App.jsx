@@ -38,14 +38,26 @@ export function App({
   );
   const [error, setError] = useState('');
   const [detection, setDetection] = useState(null);
+  const [detectViewBackend, setDetectViewBackend] = useState('');
+  const [savedSidecars, setSavedSidecars] = useState([]);
   const [archFilter, setArchFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [datasetFilter, setDatasetFilter] = useState('');
+  const runUrlFor = useCallback((id, viewBackend = '') => {
+    const base = `/api/runs/${encodeURIComponent(id)}`;
+    return viewBackend ? `${base}?detect_backend=${encodeURIComponent(viewBackend)}` : base;
+  }, []);
   const refreshDetectedRun = useCallback((detectedId) => {
-    getJson(`/api/runs/${encodeURIComponent(detectedId)}`)
+    getJson(runUrlFor(detectedId, detectViewBackend))
       .then((data) => setRun((current) => current?.run_id === detectedId ? data : current))
       .catch((err) => setError(err.message));
-  }, []);
+  }, [runUrlFor, detectViewBackend]);
+  const handleDetectState = useCallback((next) => {
+    setDetection(next);
+    if (next?.runId === runId && Array.isArray(next.savedSidecars)) {
+      setSavedSidecars(next.savedSidecars);
+    }
+  }, [runId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -94,7 +106,7 @@ export function App({
     const controller = new AbortController();
     setRun(null);
     setError('');
-    getJson(`/api/runs/${encodeURIComponent(runId)}`, controller.signal)
+    getJson(runUrlFor(runId, detectViewBackend), controller.signal)
       .then((data) => {
         setRun(data);
         const allCases = data.samples.map(toCase);
@@ -108,7 +120,7 @@ export function App({
         if (!controller.signal.aborted) setError(err.message);
       });
     return () => controller.abort();
-  }, [runId]);
+  }, [runId, detectViewBackend, runUrlFor]);
 
   const cases = useMemo(() => (run ? run.samples.map(toCase) : []), [run]);
 
@@ -145,6 +157,8 @@ export function App({
     setRun(null);
     setCaseId('');
     setFilter('all');
+    setDetectViewBackend('');
+    setSavedSidecars([]);
     setRunId(nextRunId);
   }
 
@@ -275,7 +289,34 @@ export function App({
             )}
 
             {canDetect && <MMHalDetect key={run.run_id} run={run} selected={selected}
-              onState={setDetection} onComplete={refreshDetectedRun} />}
+              onState={handleDetectState} onComplete={refreshDetectedRun} />}
+            {savedSidecars.length > 0 && (
+              <section className="sidecar-history-bar" aria-label="Lịch sử kết quả Detect đã lưu">
+                <span className="sidecar-history-label">
+                  <UiIcon name="layers" size={16} />
+                  <strong>Lịch sử kết quả Detect đã lưu:</strong>
+                </span>
+                <div className="sidecar-history-chips" role="group" aria-label="Chọn bản kết quả Detect để xem">
+                  {savedSidecars.map((item, idx) => {
+                    const activeBackend = detectViewBackend || savedSidecars[0]?.backend;
+                    const isSelected = activeBackend === item.backend;
+                    return (
+                      <button
+                        key={item.backend}
+                        type="button"
+                        className={`sidecar-history-chip${isSelected ? ' is-active' : ''}`}
+                        aria-pressed={isSelected}
+                        onClick={() => setDetectViewBackend(item.backend)}
+                      >
+                        <span>{item.label}</span>
+                        <strong>{item.detected_count}/{item.total_count}</strong>
+                        {idx === 0 && !detectViewBackend && <small>mặc định</small>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
             {detectMode && <DetectionSummary cases={cases}
               errors={detection?.runId === run.run_id ? detection.errors : []} onInspect={inspectFinding} />}
 

@@ -41,7 +41,7 @@ const isKaggle = (job) => job.runner === 'hf-benchmark' && ['kaggle', 'kaggle_ap
 const DETECTION_BATCH_SIZE = 100;
 const MMHAL_BATCH_SIZE = 4;
 const MMHAL_REMOTE_BATCH_SIZE = 12;
-const MMHAL_KAGGLE_BATCH_SIZE = 24;
+const MMHAL_KAGGLE_BATCH_SIZE = 5;
 
 function makeAbortError(message = 'Operation aborted') {
   const err = new Error(message);
@@ -222,6 +222,17 @@ export async function createLocalPilot(store, env = process.env, {
   const ephemeralInferSecrets = new Map();
   const taskControls = new Map();
   const autoJudgeJobs = new Map();
+  const kaggleStatusFiles = new Map();
+  async function readKaggleLiveStatus(key) {
+    const file = kaggleStatusFiles.get(key);
+    if (!file) return null;
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
   const hasJudgeEnvKey = () => Boolean(
     env.MMHAL_JUDGE_API_KEY?.trim()
     || env.MMHAL_API_KEY?.trim()
@@ -243,9 +254,11 @@ export async function createLocalPilot(store, env = process.env, {
         // Progress file may not exist yet or be mid-replace.
       }
     }
+    const cloudLive = job.status === 'running' ? await readKaggleLiveStatus(`judge:${runId}`) : null;
     const { progress_file, request_config, ...publicView } = job;
     return {
       ...publicView,
+      ...(cloudLive ? { phase: cloudLive.phase, cloud_live: cloudLive } : {}),
       ...(publicView.status === 'paused' ? {
         needs_api_key: publicView.mode === 'api' && !ephemeralJudgeKeys.has(runId) && !hasJudgeEnvKey(),
       } : {}),
@@ -283,7 +296,7 @@ export async function createLocalPilot(store, env = process.env, {
     }
   }
 
-  async function getRun(runId) {
+  async function getRun(runId, detectBackend = null) {
     const raw = await readRawRun(runId);
     if (!raw) return null;
     let run = raw.run;
@@ -295,7 +308,8 @@ export async function createLocalPilot(store, env = process.env, {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    return validateBundle(await detector.decorate(run));
+    const validBackend = ['tri-jury', 'tri-jury-api', 'tri-jury-cloud'].includes(detectBackend) ? detectBackend : null;
+    return validateBundle(await detector.decorate(run, validBackend));
   }
 
   async function managedJobs() {
@@ -349,6 +363,11 @@ export async function createLocalPilot(store, env = process.env, {
           if (secrets.cloud_token) inferEnv.VLM_CLOUD_GPU_TOKEN = secrets.cloud_token;
           if (secrets.kaggle_username) inferEnv.VLM_KAGGLE_USERNAME = secrets.kaggle_username;
           if (secrets.kaggle_key) inferEnv.VLM_KAGGLE_KEY = secrets.kaggle_key;
+          if (execCfg.cloud_platform === 'kaggle_api') {
+            const statusFile = join(directory, 'kaggle-status.json');
+            kaggleStatusFiles.set(job.job_id, statusFile);
+            inferEnv.VLM_KAGGLE_STATUS_FILE = statusFile;
+          }
         } else if (execMode === 'api') {
           inferEnv.VLM_INFER_EXECUTION = 'api';
           if (execCfg.api_provider) inferEnv.VLM_INFER_API_PROVIDER = execCfg.api_provider;
@@ -358,8 +377,11 @@ export async function createLocalPilot(store, env = process.env, {
         }
         const executable = execMode === 'local' && job.runner_config.model_id === 'phi4-multimodal-instruct'
           ? env.VLM_PHI4_PYTHON || python : python;
+        const cmdTimeout = (execMode === 'cloud' && execCfg.cloud_platform === 'kaggle_api')
+          ? Math.max(inferenceTimeout, 3 * 60 * 60 * 1000)
+          : inferenceTimeout;
         await runManagedCommand(executable, ['-m', 'worker.runner', '--job', jobFile, '--artifact-root', root], {
-          ...childOptions, env: inferEnv, timeout: inferenceTimeout, signal: control.controller.signal,
+          ...childOptions, env: inferEnv, timeout: cmdTimeout, signal: control.controller.signal,
         });
         exitCode = 0;
       } catch (error) {
@@ -375,6 +397,7 @@ export async function createLocalPilot(store, env = process.env, {
       if (!control.pauseRequested) console.error('Could not run B03 job', job.job_id, error.name);
     } finally {
       taskControls.delete(job.job_id);
+      kaggleStatusFiles.delete(job.job_id);
       if (!control.pauseRequested) ephemeralInferSecrets.delete(job.job_id);
       if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
     }
@@ -409,6 +432,7 @@ export async function createLocalPilot(store, env = process.env, {
     taskControls.set(job.job_id, control);
     let failed = false;
     let customError = null;
+    let statusDir = null;
     try {
       const raw = await readRawRun(job.run_id);
       if (!raw) throw new Error('Missing benchmark output');
@@ -421,6 +445,14 @@ export async function createLocalPilot(store, env = process.env, {
         customError = 'API server vừa khởi động lại nên API key nhập tạm trên web không còn trong bộ nhớ. Các mẫu đã chạy theo lô vẫn được lưu nguyên; hãy nhập lại API key (hoặc thêm GEMINI_API_KEY vào .env) rồi bấm tiếp tục các mẫu còn lại.';
         throw new Error(customError);
       }
+      const usesKaggleRest = cfg.cloud_platform === 'kaggle_api'
+        && (isMMHal(raw.run) ? Boolean(slots && slotModesUse(slots, 'cloud')) : cfg.visual_mode === 'cloud');
+      let statusFile = null;
+      if (usesKaggleRest) {
+        statusDir = await mkdtemp(join(tmpdir(), 'vlm-kaggle-status-'));
+        statusFile = join(statusDir, 'status.json');
+        kaggleStatusFiles.set(job.job_id, statusFile);
+      }
       const kaggleCreds = ephemeralDetectKaggleCreds.get(job.job_id);
       const detectOpts = {
         ...cfg,
@@ -428,10 +460,10 @@ export async function createLocalPilot(store, env = process.env, {
         ...(ephemeralDetectCloudTokens.has(job.job_id) ? { cloud_token: ephemeralDetectCloudTokens.get(job.job_id) } : {}),
         ...(kaggleCreds?.username ? { kaggle_username: kaggleCreds.username } : {}),
         ...(kaggleCreds?.key ? { kaggle_key: kaggleCreds.key } : {}),
+        ...(statusFile ? { cloud_status_file: statusFile } : {}),
         signal: control.controller.signal,
       };
       const allRemoteMmhal = isMMHal(raw.run) && slots && !slotModesUse(slots, 'local');
-      const usesKaggleRest = cfg.cloud_platform === 'kaggle_api' && slots && slotModesUse(slots, 'cloud');
       const batchSize = isMMHal(raw.run)
         ? (allRemoteMmhal ? (usesKaggleRest ? MMHAL_KAGGLE_BATCH_SIZE : MMHAL_REMOTE_BATCH_SIZE) : MMHAL_BATCH_SIZE)
         : DETECTION_BATCH_SIZE;
@@ -457,6 +489,8 @@ export async function createLocalPilot(store, env = process.env, {
       }
     } finally {
       taskControls.delete(job.job_id);
+      kaggleStatusFiles.delete(job.job_id);
+      if (statusDir) await rm(statusDir, { recursive: true, force: true }).catch(() => {});
       if (!control.pauseRequested) {
         ephemeralDetectKeys.delete(job.job_id);
         ephemeralDetectCloudTokens.delete(job.job_id);
@@ -612,11 +646,13 @@ export async function createLocalPilot(store, env = process.env, {
                   ? `Kiểm tra thị giác · API (${job.detect_config?.api_model || GEMINI_DEFAULTS.model})`
                   : 'Kiểm tra theo giao thức';
         if (active(job)) {
+          const cloudLive = await readKaggleLiveStatus(job.job_id);
           activeTasks.push({
             id: job.job_id,
             kind: 'detect',
             status: job.status,
-            phase: job.phase ?? 'detecting',
+            phase: cloudLive?.phase ?? job.phase ?? 'detecting',
+            ...(cloudLive ? { cloud_live: cloudLive } : {}),
             run_id: job.run_id,
             job_id: job.job_id,
             backend,
@@ -659,11 +695,18 @@ export async function createLocalPilot(store, env = process.env, {
         if (active(job)) {
           const view = await publicJob(job);
           const prog = view.progress ?? { outputs: 0, requested: job.sample_ids.length };
+          const cloudLive = await readKaggleLiveStatus(job.job_id) ?? (job.kaggle_run?.notebook ? {
+            phase: job.phase,
+            kernel_slug: job.kaggle_run.notebook,
+            kernel_url: `https://www.kaggle.com/code/${job.kaggle_run.notebook}`,
+            gpu: job.kaggle_run.gpu || 'NvidiaTeslaT4',
+          } : null);
           activeTasks.push({
             id: job.job_id,
             kind: 'infer',
             status: job.status,
-            phase: job.phase ?? job.status,
+            phase: cloudLive?.phase ?? job.phase ?? job.status,
+            ...(cloudLive ? { cloud_live: cloudLive } : {}),
             run_id: job.run_id,
             job_id: job.job_id,
             monitor_job_id: job.job_id,
@@ -714,7 +757,8 @@ export async function createLocalPilot(store, env = process.env, {
           id: judgeJob.job_id,
           kind: 'judge',
           status: 'running',
-          phase: 'judging',
+          phase: judgeJob.phase ?? 'judging',
+          ...(judgeJob.cloud_live ? { cloud_live: judgeJob.cloud_live } : {}),
           run_id: runId,
           job_id: judgeJob.job_id,
           monitor_job_id: monitorJob?.job_id ?? null,
@@ -780,6 +824,10 @@ export async function createLocalPilot(store, env = process.env, {
     const task = (async () => {
       const temporary = join(root, run.run_id, `.mmhal-evaluation-${randomUUID()}.tmp`);
       const combinedSignal = AbortSignal.any([shutdown.signal, control.controller.signal]);
+      const judgeStatusFile = mode === 'cloud' && requestConfig?.cloudPlatform === 'kaggle_api'
+        ? join(directory, 'kaggle-status.json')
+        : null;
+      if (judgeStatusFile) kaggleStatusFiles.set(`judge:${run.run_id}`, judgeStatusFile);
       try {
         const mergedEnv = {
           ...childOptions.env,
@@ -788,12 +836,13 @@ export async function createLocalPilot(store, env = process.env, {
           ...(runtimeCloudToken ? { VLM_CLOUD_GPU_TOKEN: runtimeCloudToken } : {}),
           ...(runtimeKaggleCreds?.username ? { VLM_KAGGLE_USERNAME: runtimeKaggleCreds.username } : {}),
           ...(runtimeKaggleCreds?.key ? { VLM_KAGGLE_KEY: runtimeKaggleCreds.key } : {}),
+          ...(judgeStatusFile ? { VLM_KAGGLE_STATUS_FILE: judgeStatusFile } : {}),
         };
         const { stdout } = await runManagedCommand(python, args, {
           ...childOptions,
           env: mergedEnv,
           signal: combinedSignal,
-          timeout: Math.max(inferenceTimeout, 60 * 60 * 1000),
+          timeout: Math.max(inferenceTimeout, 3 * 60 * 60 * 1000),
           maxBuffer: 16 * 1024 * 1024,
         });
         const evaluated = validateBundle(JSON.parse(stdout));
@@ -826,6 +875,7 @@ export async function createLocalPilot(store, env = process.env, {
         }
       } finally {
         taskControls.delete(jobId);
+        kaggleStatusFiles.delete(`judge:${run.run_id}`);
         record.progress_file = null;
         await rm(temporary, { force: true });
         await rm(directory, { recursive: true, force: true });
@@ -1228,15 +1278,23 @@ export async function createLocalPilot(store, env = process.env, {
       } : {}),
     } : undefined);
     const state = await detector.read(raw.run, readOpts);
+    const savedSidecars = await detector.listSidecars(raw.run);
     const checked = new Set((state?.rows ?? []).filter((row) => !row.error).map((row) => row.sample_id));
+    const liveCloud = job && active(job) ? await readKaggleLiveStatus(job.job_id) : null;
+    const jobPayload = job?.status === 'completed' && !state
+      ? null
+      : job
+        ? { ...job, ...(liveCloud ? { phase: liveCloud.phase, cloud_live: liveCloud } : {}) }
+        : null;
     return response.json({
-      job: job?.status === 'completed' && !state ? null : job ?? null,
+      job: jobPayload,
       remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
         && sample.response?.trim() && eligibleSample(sample, raw.run) && !checked.has(sample.sample_id)).length,
       detector: state ? {
         id: state.detector_id, model_id: state.model_id, revision: state.model_revision,
         backend: state.mmhal_backend ?? null, slot_modes: state.slot_modes ?? null,
       } : null,
+      saved_sidecars: savedSidecars,
       api_key_configured: hasJudgeEnvKey(),
       cloud_gpu_status: resolveCloudStatus(env),
       execution_modes: EXECUTION_MODES,

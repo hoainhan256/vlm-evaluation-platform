@@ -4,6 +4,7 @@ import {
   getActivityPhaseLabel,
   getActivityProgress,
   getActivityTargetHref,
+  getKagglePhaseBadge,
   isViewingActivityTask,
 } from '../lib/activity.js';
 
@@ -59,10 +60,11 @@ export function ActiveTasksBar({
         const { total, completed, percent, indeterminate } = getActivityProgress(task);
         const viewingThis = isViewingActivityTask(task, { currentView, currentParam, currentRunId });
         const elapsed = formatElapsed(task.started_at, nowMs);
+        const kaggleInfo = getKagglePhaseBadge(task.phase, task.cloud_live);
         const phaseLabel = getActivityPhaseLabel(task);
         const href = getActivityTargetHref(task);
         const stopping = busyTaskId === task.id;
-        const batchHint = task.kind === 'detect' && completed === 0 && task.status !== 'queued'
+        const batchHint = !kaggleInfo && task.kind === 'detect' && completed === 0 && task.status !== 'queued'
           ? 'Số mẫu cập nhật sau mỗi lô 4 mẫu với MMHal.'
           : null;
 
@@ -84,6 +86,12 @@ export function ActiveTasksBar({
                     <UiIcon name={KIND_ICONS[task.kind] ?? 'activity'} size={16} />
                     {task.status === 'queued' ? 'Đang xếp hàng' : (KIND_LABELS[task.kind] ?? 'Đang chạy')}
                   </span>
+                  {kaggleInfo && (
+                    <span className={`kaggle-live-pill is-${kaggleInfo.tone} is-dark`}>
+                      <span className="kaggle-live-dot" aria-hidden="true" />
+                      {kaggleInfo.badge}
+                    </span>
+                  )}
                   <strong>{task.title}</strong>
                   {elapsed && (
                     <span className="active-task-elapsed" title="Thời gian đã chạy">
@@ -118,6 +126,16 @@ export function ActiveTasksBar({
             </a>
 
             <div className="active-task-actions">
+              {kaggleInfo?.kernelUrl && (
+                <a
+                  href={kaggleInfo.kernelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="kaggle-kernel-link is-dark"
+                >
+                  <UiIcon name="externalLink" size={16} />Xem Kaggle
+                </a>
+              )}
               {task.can_stop !== false && onStopTask && (
                 <button
                   type="button"

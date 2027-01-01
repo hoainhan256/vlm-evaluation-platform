@@ -477,7 +477,7 @@ def build_cloud_notebook(
         "# Cell 1: Kiểm tra GPU và cài đặt các gói cần thiết",
         "import subprocess, sys",
         "subprocess.run(['nvidia-smi'], check=False)",
-        "pkgs = ['transformers>=4.49,<5.30', 'accelerate>=1.2', 'bitsandbytes>=0.45', 'timm', 'einops', 'sentencepiece', 'pillow', 'huggingface_hub']",
+        "pkgs = ['transformers>=5.20.0,<5.30', 'accelerate>=1.10', 'bitsandbytes>=0.49', 'huggingface_hub>=0.30', 'hf_transfer', 'num2words', 'timm', 'einops', 'sentencepiece', 'pillow']",
         "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', *pkgs], check=True)",
         "# Tải cloudflared (tạo HTTPS tunnel miễn phí, không cần tài khoản ngrok)",
         "import urllib.request, os, stat",
