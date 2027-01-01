@@ -41,9 +41,9 @@ VALID_GPU_SHAPES = ("NvidiaTeslaT4", "NvidiaTeslaP100", "None")
 DEFAULT_GPU_SHAPE = "NvidiaTeslaT4"
 DEFAULT_POLL_SEC = 15.0
 DEFAULT_TIMEOUT_SEC = 55 * 60
-MAX_NOTEBOOK_BYTES = 880_000
-KAGGLE_IMAGE_MAX_SIDE = 1120
-KAGGLE_IMAGE_QUALITY = 82
+MAX_NOTEBOOK_BYTES = 920_000
+KAGGLE_IMAGE_MAX_SIDE = 1024
+KAGGLE_IMAGE_QUALITY = 80
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KAGGLE_PACKAGES = [
     "transformers>=5.20.0,<5.30",
@@ -586,7 +586,7 @@ def push_and_collect_kaggle_job(
 def _chunk_image_items(
     prepared: list[tuple[dict[str, Any], dict[str, bytes]]],
     *,
-    budget_bytes: int = 480_000,
+    budget_bytes: int = 560_000,
 ) -> list[list[tuple[dict[str, Any], dict[str, bytes]]]]:
     """Split prepared image items into chunks whose raw payload stays comfortably under Kaggle's 1 MB source limit."""
     chunks: list[list[tuple[dict[str, Any], dict[str, bytes]]]] = []
