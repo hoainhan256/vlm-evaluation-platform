@@ -15,12 +15,13 @@ function summary(run, pilot) {
   const detector_ids = [...new Set((samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
   const detected_count = (samples ?? []).filter((sample) => (sample.findings ?? []).length > 0).length;
   const architecture = classifyRunArchitecture({ ...details, detector_ids, detected_count });
+  const managedRun = run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-');
   return {
     ...details,
     detector_ids,
     detected_count,
     architecture,
-    can_detect: Boolean(pilot && run.run_id.startsWith('web-') && canDetect(run)),
+    can_detect: Boolean(pilot && managedRun && canDetect(run)),
   };
 }
 

@@ -2,10 +2,12 @@ import {
   API_PROVIDER_PRESETS,
   EXECUTION_MODES,
   GEMINI_DEFAULTS,
+  HALLUSION_BACKENDS,
   MMHAL_BACKENDS,
   TRI_JURY_PRESETS,
   TRI_JURY_SLOTS,
   deriveBackendFromSlots,
+  isHallusionBench,
   isMMHal,
   labels,
   normalizeSlotModes,
@@ -70,6 +72,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [slotModes, setSlotModes] = useState({ v10: 'local', internvl: 'local', gemma4: 'local' });
   const [slotApiModels, setSlotApiModels] = useState({ v10: '', internvl: '', gemma4: '' });
   const [visualMode, setVisualMode] = useState('local');
+  const [hallusionBackend, setHallusionBackend] = useState('single_sample');
 
   const [cloudPlatform, setCloudPlatform] = useState('kaggle_api');
   const [cloudGpu, setCloudGpu] = useState('NvidiaTeslaT4');
@@ -89,11 +92,12 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const seenResult = useRef('');
   const syncedJobId = useRef('');
   const mmhal = isMMHal(run);
+  const hallusion = isHallusionBench(run);
 
   const backend = deriveBackendFromSlots(slotModes);
   const presetId = matchingPresetId(slotModes);
-  const usesApi = mmhal ? slotModesUse(slotModes, 'api') : visualMode === 'api';
-  const usesCloud = mmhal ? slotModesUse(slotModes, 'cloud') : visualMode === 'cloud';
+  const usesApi = mmhal ? slotModesUse(slotModes, 'api') : (!hallusion && visualMode === 'api');
+  const usesCloud = mmhal ? slotModesUse(slotModes, 'cloud') : (!hallusion && visualMode === 'cloud');
   const apiSlotCount = mmhal ? ['v10', 'internvl', 'gemma4'].filter((k) => slotModes[k] === 'api').length : 0;
 
   const queryParams = mmhal ? new URLSearchParams({
@@ -112,6 +116,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       api_model: apiModel,
       api_vision_mode: apiVisionMode,
     } : {}),
+  }).toString() : hallusion ? new URLSearchParams({
+    backend: hallusionBackend,
   }).toString() : (visualMode !== 'local' ? new URLSearchParams({
     visual_mode: visualMode,
     ...(visualMode === 'cloud' ? {
@@ -143,8 +149,15 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const requestedCount = count === '' ? Math.min(10, remainingCount) : Number(count);
   const validCount = Number.isInteger(requestedCount) && requestedCount > 0 && requestedCount <= remainingCount;
   const canInspectSelected = selected && canInspect(selected) && (selected.status === 'completed'
-    || (selected.status === 'failed' && !selected.metadata.hub_protocol));
+    || (selected.status === 'failed' && !selected.metadata.hub_protocol && !run.run_id.startsWith('hb-web-')));
   const selectedBackendMeta = MMHAL_BACKENDS.find((item) => item.id === backend) ?? MMHAL_BACKENDS[0];
+  const selectedHallusionMeta = HALLUSION_BACKENDS.find((item) => item.id === hallusionBackend) ?? HALLUSION_BACKENDS[0];
+  const hallusionV0Count = hallusion
+    ? run.samples.filter((s) => s.status === 'completed' && (s.metadata?.visual_input === 0 || !s.image_ref)).length
+    : 0;
+  const hallusionVisualCount = hallusion
+    ? run.samples.filter((s) => s.status === 'completed' && s.metadata?.visual_input !== 0 && Boolean(s.image_ref)).length
+    : 0;
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
   const cloudStatus = data?.cloud_gpu_status ?? null;
   const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
@@ -179,7 +192,10 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       if (mmhal && (cfg.slot_modes || cfg.backend)) {
         setSlotModes(normalizeSlotModes(cfg.slot_modes, cfg.backend || 'tri-jury'));
       }
-      if (!mmhal && cfg.visual_mode) setVisualMode(cfg.visual_mode);
+      if (hallusion && cfg.backend && HALLUSION_BACKENDS.some((item) => item.id === cfg.backend)) {
+        setHallusionBackend(cfg.backend);
+      }
+      if (!mmhal && !hallusion && cfg.visual_mode) setVisualMode(cfg.visual_mode);
       if (cfg.cloud_platform) setCloudPlatform(cfg.cloud_platform);
       if (cfg.cloud_gpu) setCloudGpu(cfg.cloud_gpu);
       if (cfg.cloud_url) setCloudUrl(cfg.cloud_url);
@@ -191,13 +207,20 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         setSlotApiModels((prev) => ({ ...prev, ...cfg.slot_api_models }));
       }
     }
-    if (data) onState({ runId: run.run_id, errors: data.errors, savedSidecars: data.saved_sidecars ?? [] });
+    if (data) {
+      onState({
+        runId: run.run_id,
+        errors: data.errors,
+        savedSidecars: data.saved_sidecars ?? [],
+        hallusionSummary: data.hallusion_summary ?? null,
+      });
+    }
     const resultKey = job && `${job.job_id}:${job.result?.attempted_count ?? 0}:${waiting}`;
     if (job && (!waiting || job.result) && seenResult.current !== resultKey) {
       seenResult.current = resultKey;
       onComplete(run.run_id);
     }
-  }, [data, job, waiting, pendingJob, mmhal, onState, onComplete, run.run_id]);
+  }, [data, job, waiting, pendingJob, mmhal, hallusion, onState, onComplete, run.run_id]);
 
   function onPresetChange(nextPresetId) {
     const preset = TRI_JURY_PRESETS.find((item) => item.id === nextPresetId);
@@ -278,11 +301,13 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
           }
       ) : {};
-      const payload = mmhal
-        ? { ...selection, backend, slot_modes: slotModes, ...cloudPart, ...apiPart }
-        : (visual > 0 && visualMode !== 'local'
-          ? { ...selection, visual_mode: visualMode, ...cloudPart, ...apiPart }
-          : selection);
+      const payload = hallusion
+        ? { ...selection, backend: hallusionBackend }
+        : mmhal
+          ? { ...selection, backend, slot_modes: slotModes, ...cloudPart, ...apiPart }
+          : (visual > 0 && visualMode !== 'local'
+            ? { ...selection, visual_mode: visualMode, ...cloudPart, ...apiPart }
+            : selection);
       const next = await requestDetection(run.run_id, payload);
       setPendingJob(next.job_id);
       notifyActivityChanged();
@@ -299,6 +324,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       <div className="detect-controls-head">
         <h2 id="detect-controls-heading"><UiIcon name="shield" size={20} />Kiểm tra câu trả lời</h2>
         {mmhal && <span className="chip detect-method-chip">{selectedBackendMeta.detector_id}</span>}
+        {hallusion && <span className="chip detect-method-chip is-hallusion">{selectedHallusionMeta.detector_id}</span>}
       </div>
 
       {mmhal ? (
@@ -373,6 +399,39 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
               );
             })}
           </div>
+        </>
+      ) : hallusion ? (
+        <>
+          <p className="detect-controls-desc">
+            Bộ phát hiện ảo giác chuyên biệt cho <strong>HallusionBench</strong> — chạy hoàn toàn <strong>không dùng đáp án chuẩn (0% GT leakage)</strong>, bảo toàn đầy đủ mẫu chỉ văn bản <code>v=0</code> ({hallusionV0Count} mẫu) cùng {hallusionVisualCount} mẫu có ảnh. Hỗ trợ cả bản precomputed (D1 + D2 + OCR v2 + U5) và chế độ rút gọn (D1 + OCR) trên mọi lượt HallusionBench mới.
+          </p>
+          <div className="detect-config">
+            <div className="detect-field">
+              <span className="field-label-row">
+                <label htmlFor="hallusion-detect-backend">Chế độ phát hiện HallusionBench</label>
+                <HelpTooltip {...TOOLTIPS.hallusionBackend} />
+              </span>
+              <select
+                id="hallusion-detect-backend"
+                value={hallusionBackend}
+                disabled={busy}
+                onChange={(e) => setHallusionBackend(e.target.value)}
+              >
+                {(data?.hallusion_backends ?? HALLUSION_BACKENDS).map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+            </div>
+            <p className="detect-mode-hint">
+              <UiIcon name="scanEye" size={16} />
+              <span>{selectedHallusionMeta.description}</span>
+            </p>
+          </div>
+          {data?.hallusion_summary?.degraded_mode && (
+            <p className="notice detect-status">
+              <strong>Chế độ rút gọn (Degraded mode):</strong> Lượt này chưa có dữ liệu nhiễu ảnh <code>perturb_records.jsonl</code> / xác suất <code>yes_no_probs</code> nên hệ thống chỉ chạy kiểm tra bất biến cặp ảnh (D1) và OCR, không tự bịa xác suất <code>p_hallucination</code>.
+            </p>
+          )}
         </>
       ) : (
         <div className="detect-controls-desc">
@@ -479,7 +538,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
       <div className="detect-meta">
         {selected && <span className="detect-meta-item"><UiIcon name="scanEye" size={16} />Mẫu <strong>{selected.sample_id}</strong> · {runPlan(run, selected).tasks.map((id) => labels[id]).join(' · ')}</span>}
-        {data && <span className="detect-meta-item"><UiIcon name="layers" size={16} />Còn <strong>{remainingCount}</strong> mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</span>}
+        {data && <span className="detect-meta-item"><UiIcon name="layers" size={16} />Còn <strong>{remainingCount}</strong> mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : hallusion ? ` (${selectedHallusionMeta.detector_id})` : ''}.</span>}
       </div>
 
       <div className="detect-actions">

@@ -10,21 +10,36 @@ import re
 import sys
 from pathlib import Path
 
-from d03 import cloud_client
-from d03 import kaggle_client
-from d03 import mmhal_api as api_det
-from d03.mmhal_jury import (
-    METHOD,
-    METHOD_API,
-    METHOD_CLOUD,
-    MODELS,
-    Models,
-    can_reuse_stage1_row,
-    release_cuda_model,
-    verify,
-    verify_batch,
-    verify_tiebreak_reuse_batch,
-)
+try:
+    from d03 import cloud_client
+    from d03 import kaggle_client
+    from d03 import mmhal_api as api_det
+    from d03.mmhal_jury import (
+        METHOD,
+        METHOD_API,
+        METHOD_CLOUD,
+        MODELS,
+        Models,
+        can_reuse_stage1_row,
+        release_cuda_model,
+        verify,
+        verify_batch,
+        verify_tiebreak_reuse_batch,
+    )
+except ModuleNotFoundError:
+    cloud_client = None
+    kaggle_client = None
+    api_det = None
+    METHOD = "mmhal-tri-jury-v1"
+    METHOD_API = "mmhal-tri-jury-api-v1"
+    METHOD_CLOUD = "mmhal-tri-jury-cloud-v1"
+    MODELS = {}
+    Models = None
+    can_reuse_stage1_row = lambda _row: False  # noqa: E731
+    release_cuda_model = lambda _m: None  # noqa: E731
+    verify = None
+    verify_batch = None
+    verify_tiebreak_reuse_batch = None
 from d03.tasks import check_tasks
 from worker.d04 import D04Error, process_bundle
 from worker.datasets import validate_run_bundle
@@ -140,8 +155,13 @@ def _resolve_mmhal_backend(
         method = METHOD
 
     cfg = api_config or {}
-    provider = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
-    defaults = api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
+    default_provider = api_det.DEFAULT_PROVIDER if api_det is not None else "gemini"
+    provider = (cfg.get("provider") or default_provider).strip().lower()
+    defaults = (
+        api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
+        if api_det is not None
+        else {"model": "gemini-flash-latest"}
+    )
     default_api_model = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
     cloud_plat = str((cloud_config or {}).get("platform") or "colab").strip().lower()
     cloud_tag = "kaggle" if cloud_plat.startswith("kaggle") else "colab"
@@ -241,7 +261,17 @@ def detect_mmhal(
                 print(f"{sid}: {type(error).__name__}", file=sys.stderr)
 
         if batch_items:
+            extra_error_types = tuple(
+                t for t in (
+                    getattr(api_det, "APIRequestError", None),
+                    getattr(cloud_client, "CloudWorkerError", None),
+                    getattr(kaggle_client, "KaggleApiError", None),
+                )
+                if t is not None
+            )
             try:
+                if Models is None:
+                    raise ModuleNotFoundError("d03.mmhal_jury unavailable without PIL")
                 models = Models(
                     slot_modes=resolved_slot_modes,
                     api_config=api_config,
@@ -297,9 +327,9 @@ def detect_mmhal(
                     _, _, model_id_str, model_rev_str, _ = _resolve_mmhal_backend(
                         mmhal_backend, cfg, resolved_slot_modes, cloud_config, slot_api_models,
                     )
-            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError, cloud_client.CloudWorkerError, kaggle_client.KaggleApiError) as error:
+            except (ImportError, RuntimeError, ValueError, OSError, *extra_error_types) as error:
                 load_failed = True
-                if isinstance(error, (api_det.APIRequestError, cloud_client.CloudWorkerError, kaggle_client.KaggleApiError)):
+                if extra_error_types and isinstance(error, extra_error_types):
                     msg = str(error)
                 else:
                     msg = (
@@ -491,7 +521,7 @@ def main() -> None:
     parser.add_argument("--cloud-platform", default="kaggle_api", choices=("kaggle_api", "colab", "kaggle_live", "kaggle_cli"))
     parser.add_argument("--cloud-gpu", default="NvidiaTeslaT4", choices=("NvidiaTeslaT4", "NvidiaTeslaP100", "None"))
     parser.add_argument("--cloud-url", default="")
-    parser.add_argument("--api-provider", default=api_det.DEFAULT_PROVIDER)
+    parser.add_argument("--api-provider", default=(api_det.DEFAULT_PROVIDER if api_det is not None else "gemini"))
     parser.add_argument("--api-base-url", default="")
     parser.add_argument("--api-model", default="")
     parser.add_argument("--api-vision-mode", default="auto", choices=("auto", "api_vision", "local_vision_bridge"))

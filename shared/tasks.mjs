@@ -1,4 +1,32 @@
 export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+export const isHallusionBench = (run) => [
+  'hallusionbench',
+  'lmms-lab-encoder/hallusionbench',
+  'rayguan/hallusionbench',
+].includes(run?.dataset?.id?.toLowerCase());
+
+export const HALLUSION_BACKENDS = [
+  {
+    id: 'single_sample',
+    detector_id: 'hallusion-detect-single-v1',
+    label: 'HallusionBench · Xác suất đơn lẻ (single_sample)',
+    description: 'Chấm xác suất ảo giác p_hallucination trên từng câu trả lời đơn lẻ (D2 + OCR v2, 0% dùng GT).',
+  },
+  {
+    id: 'paired_audit',
+    detector_id: 'hallusion-detect-paired-v1',
+    label: 'HallusionBench · Kiểm toán cặp ảnh (paired_audit)',
+    description: 'Chấm xác suất ảo giác kết hợp đối chứng cặp ảnh v=1/v=2 (D1 + D2 + OCR v2, 0% dùng GT).',
+  },
+];
+
+export const HALLUSION_RISK_ZONES = {
+  GREEN_VERIFIED: { label: 'Xanh · Đã xác minh OCR', tone: 'green-verified' },
+  GREEN_AUTO_ACCEPT: { label: 'Xanh · Tự động chấp nhận', tone: 'green' },
+  YELLOW_MITIGATE: { label: 'Vàng · Cần can thiệp (VCD/PA2)', tone: 'yellow' },
+  RED_NEEDS_REVIEW: { label: 'Đỏ · Cần kiểm duyệt lại', tone: 'red' },
+  GUARD_UNTOUCHED: { label: 'Bảo vệ · Giữ nguyên (v=0 / chất lượng)', tone: 'guard' },
+};
 
 export function classifyRunArchitecture(run) {
   if (!run) {
@@ -28,6 +56,24 @@ export function classifyRunArchitecture(run) {
       badge: `Tri-Jury v1 · ${modeLabel}`,
       short: `Tri-Jury v1 (${modeLabel} · ${detectedCount}/${totalOutputs})`,
       note: 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ / GPU Cloud / API).',
+      detected_count: detectedCount,
+    };
+  }
+
+  const hasHallusionSingle = detectorIds.includes('hallusion-detect-single-v1');
+  const hasHallusionPaired = detectorIds.includes('hallusion-detect-paired-v1');
+  if (hasHallusionSingle || hasHallusionPaired) {
+    const modes = [
+      ...(hasHallusionSingle ? ['Đơn lẻ'] : []),
+      ...(hasHallusionPaired ? ['Cặp ảnh'] : []),
+    ];
+    const modeLabel = modes.join(' + ');
+    return {
+      group: 'hallusion',
+      tone: 'hallusion',
+      badge: `HallusionBench · ${modeLabel}`,
+      short: `HallusionBench (${modeLabel} · ${detectedCount}/${totalOutputs})`,
+      note: 'Đang dùng bộ phát hiện ảo giác HallusionBench (D1 đối chứng cặp ảnh + D2 xác suất + OCR v2 + phân vùng U5, 0% dùng GT).',
       detected_count: detectedCount,
     };
   }
@@ -65,12 +111,23 @@ export function classifyRunArchitecture(run) {
     };
   }
 
+  if (isHallusionBench(run) && run.source === 'worker') {
+    return {
+      group: 'hallusion',
+      tone: 'hallusion-ready',
+      badge: 'HallusionBench · Chưa chạy',
+      short: 'HallusionBench (chưa chạy Detect)',
+      note: 'Lượt HallusionBench hỗ trợ bộ phát hiện ảo giác chuyên biệt (single_sample / paired_audit), nhưng chưa chạy Detect.',
+      detected_count: detectedCount,
+    };
+  }
+
   return {
     group: 'legacy',
     tone: 'legacy',
     badge: detectedCount > 0 ? 'Hệ thống cũ · tasks-v1' : 'Hệ thống cũ',
     short: detectedCount > 0 ? `Hệ thống cũ · tasks-v1 (${detectedCount}/${totalOutputs})` : 'Hệ thống cũ',
-    note: 'Lượt thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro, HallusionBench), không dùng Tri-Jury v1.',
+    note: 'Lượt thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro).',
     detected_count: detectedCount,
   };
 }
@@ -362,13 +419,17 @@ export function mmhalType(finding) {
 }
 
 export const runPlan = (run, sample) => isMMHal(run)
-  ? { mode: 'visual', tasks: ['claims'] } : planFor(sample);
+  ? { mode: 'visual', tasks: ['claims'] }
+  : isHallusionBench(run)
+    ? { mode: 'hallusion', tasks: ['hallusion'] }
+    : planFor(sample);
 
 /** The Hub protocol only supplies encoding hints. Never route by repository or model ID. */
 export const labels = {
   existence: 'Sự tồn tại của vật thể', attribute: 'Thuộc tính', count: 'Số lượng',
   spatial: 'Vị trí và quan hệ', ocr: 'Chữ trong ảnh', consistency: 'Nhất quán giữa ảnh',
   claims: 'Khẳng định tự do', binary: 'Câu hỏi nhị phân', choice: 'Trắc nghiệm',
+  hallusion: 'Kiểm định HallusionBench',
 };
 
 export function binaryLabel(sample) {

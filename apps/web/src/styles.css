@@ -425,6 +425,14 @@ body { margin: 0; }
   border-color: #d6cff7;
   background: #f5f2ff;
 }
+.app-shell .run-arch-strip.is-hallusion {
+  border-color: #a7e3d6;
+  background: linear-gradient(110deg, #ecfdf5 0%, #e6f8fc 100%);
+}
+.app-shell .run-arch-strip.is-hallusion-ready {
+  border-color: #c2ebe1;
+  background: #f0fdf9;
+}
 .app-shell .run-arch-strip.is-legacy {
   border-color: #dce3ee;
   background: #f5f7fb;
@@ -457,6 +465,16 @@ body { margin: 0; }
   border: 1px solid #c9befa;
   background: #f0edff;
   color: #553cb8;
+}
+.app-shell .arch-badge.is-hallusion {
+  border: 1px solid #5fd0b5;
+  background: linear-gradient(110deg, #d1fae5, #cff2f7);
+  color: #065f46;
+}
+.app-shell .arch-badge.is-hallusion-ready {
+  border: 1px solid #99e2d0;
+  background: #e6faf5;
+  color: #0f766e;
 }
 .app-shell .arch-badge.is-legacy {
   border: 1px solid #d4dde8;
@@ -2213,6 +2231,219 @@ body { margin: 0; }
   font-size: .82rem;
   color: #475569;
   font-weight: 500;
+}
+
+/* Unified HallusionBench Detector & U5 Risk Zone UI */
+.detect-method-chip.is-hallusion {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.hallusion-audit {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 12px;
+  border: 1px solid #cde5df;
+  border-radius: 14px;
+  background: #f9fefc;
+}
+.hallusion-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, .08);
+  background: rgba(248, 250, 252, .9);
+}
+.hallusion-banner.is-high {
+  border-color: rgba(239, 68, 68, .28);
+  background: rgba(254, 242, 242, .9);
+}
+.hallusion-banner.is-medium {
+  border-color: rgba(245, 158, 11, .32);
+  background: rgba(255, 251, 235, .92);
+}
+.hallusion-banner.is-low {
+  border-color: rgba(16, 185, 129, .28);
+  background: rgba(236, 253, 245, .9);
+}
+.hallusion-banner-main, .hallusion-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hallusion-dq-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-color: rgba(245, 158, 11, .45);
+  background: #fffbeb;
+  color: #92400e;
+}
+.hallusion-prob-wrap {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+.hallusion-prob-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: .88rem;
+}
+.hallusion-prob-head strong {
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+.hallusion-prob-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.hallusion-prob-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #0ea5e9;
+  transition: width 220ms ease-out;
+}
+.hallusion-prob-bar > span.is-high { background: linear-gradient(90deg, #f97316, #ef4444); }
+.hallusion-prob-bar > span.is-medium { background: linear-gradient(90deg, #facc15, #f59e0b); }
+.hallusion-prob-bar > span.is-low { background: linear-gradient(90deg, #34d399, #10b981); }
+.hallusion-prob-sub {
+  margin: 0;
+  font-size: .82rem;
+  color: #475569;
+}
+.hallusion-subcard {
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+.hallusion-subcard h4 {
+  margin: 0 0 6px;
+  font-size: .85rem;
+  color: #334155;
+}
+.hallusion-subcard p {
+  margin: 0 0 6px;
+  font-size: .86rem;
+}
+.hallusion-subcard p:last-child { margin-bottom: 0; }
+.hallusion-signals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.hallusion-signals > div {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.hallusion-signals dt {
+  font-size: .74rem;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+.hallusion-signals dd {
+  margin: 0;
+  font-weight: 700;
+  font-size: .88rem;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+.hallusion-evidence-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: .83rem;
+  color: #334155;
+}
+.hallusion-ocr-lines {
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.hallusion-s2-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: .82rem;
+  color: #475569;
+}
+.u5-zone-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .01em;
+}
+.u5-zone-badge.is-green-verified {
+  background: #d1fae5;
+  color: #065f46;
+  border: 1px solid #34d399;
+}
+.u5-zone-badge.is-green {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.u5-zone-badge.is-yellow {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.u5-zone-badge.is-red {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+.u5-zone-badge.is-guard {
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+.badge.neutral {
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+.hallusion-summary-block {
+  margin-top: 10px;
+}
+.hallusion-summary-grid {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+.hallusion-summary-grid pre {
+  max-height: 240px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
 }
 
 @keyframes pulse { 50% { opacity: .35; } }

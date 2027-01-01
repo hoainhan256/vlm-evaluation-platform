@@ -1,4 +1,11 @@
-import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
+import {
+  HALLUSION_RISK_ZONES,
+  planFor,
+  labels,
+  mainLabels,
+  auditLabels,
+  mmhalType,
+} from '../../../../shared/tasks.mjs';
 import { useState } from 'react';
 import { caseState } from '../lib/cases';
 import { statusLabels } from '../labels';
@@ -47,6 +54,170 @@ function RegionEvidence({ audit, url }) {
   );
 }
 
+const HALLUSION_RISK_LABELS = {
+  high: { label: 'Nguy cơ ảo giác cao', badge: 'contradicted' },
+  medium: { label: 'Nguy cơ trung bình', badge: 'uncertain' },
+  low: { label: 'Nguy cơ thấp', badge: 'supported' },
+  excluded: { label: 'Loại trừ / Không chấm xác suất', badge: 'neutral' },
+};
+
+const HALLUSION_CAUSE_LABELS = {
+  LH: 'Ảo giác thiên lệch ngôn ngữ (LH)',
+  VI: 'Ảo giác thị giác (VI)',
+  Mix: 'Hỗn hợp ngôn ngữ & thị giác (Mix)',
+  Correct: 'Phù hợp bằng chứng (Correct)',
+  uncertain: 'Chưa xác định nguyên nhân',
+};
+
+function formatProb(value) {
+  if (typeof value !== 'number' || Number.isNaN(value)) return '—';
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function HallusionAuditCard({ audit }) {
+  const riskMeta = HALLUSION_RISK_LABELS[audit.risk_band] ?? HALLUSION_RISK_LABELS.excluded;
+  const prob = typeof audit.p_hallucination === 'number' ? audit.p_hallucination : null;
+  const probPct = prob !== null ? Math.max(0, Math.min(100, Math.round(prob * 100))) : null;
+  const s2 = audit.stage2_mitigation ?? null;
+  const zoneMeta = s2?.risk_zone ? (HALLUSION_RISK_ZONES[s2.risk_zone] ?? { label: s2.risk_zone, tone: 'guard' }) : null;
+  const signalEntries = Object.entries(audit.signals ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== '');
+
+  return (
+    <div className="hallusion-audit">
+      <div className={`hallusion-banner is-${audit.risk_band || 'excluded'}`}>
+        <div className="hallusion-banner-main">
+          <span className={`badge ${riskMeta.badge}`}>
+            <UiIcon name={audit.risk_band === 'high' ? 'triangleAlert' : audit.risk_band === 'low' ? 'check' : 'scanEye'} size={16} />
+            {riskMeta.label}
+          </span>
+          {zoneMeta && (
+            <span className={`u5-zone-badge is-${zoneMeta.tone}`}>
+              U5 · {zoneMeta.label}
+            </span>
+          )}
+        </div>
+        <div className="hallusion-pills">
+          <span className="chip">{audit.detector_mode === 'paired_audit' ? 'Chế độ: paired_audit (D1+D2)' : 'Chế độ: single_sample (D2)'}</span>
+          {audit.v0_text_only && <span className="chip">v=0 · Chỉ văn bản</span>}
+          {audit.cause_prediction && (
+            <span className="chip">{HALLUSION_CAUSE_LABELS[audit.cause_prediction] ?? audit.cause_prediction}</span>
+          )}
+        </div>
+      </div>
+
+      {audit.data_quality_flag && (
+        <p className="notice hallusion-dq-alert">
+          <UiIcon name="triangleAlert" size={16} />
+          <strong>Cảnh báo chất lượng nguồn:</strong> <code>{audit.data_quality_flag}</code>
+          {audit.data_quality_flag === 'source_label_conflict' ? ' (nhãn nguồn có dấu hiệu mâu thuẫn, cần đọc thận trọng).' : '.'}
+        </p>
+      )}
+
+      {audit.degraded_mode && (
+        <p className="notice">
+          <strong>Chế độ rút gọn:</strong> {audit.degraded_reason || 'Không đủ tín hiệu nhiễu/xác suất nên chỉ chạy kiểm tra bất biến D1 & OCR (không bịa p_hallucination).'}
+        </p>
+      )}
+
+      <div className="hallusion-prob-wrap">
+        <div className="hallusion-prob-head">
+          <span>Xác suất ảo giác (<code>p_hallucination</code>)</span>
+          <strong>{prob !== null ? formatProb(prob) : (audit.v0_text_only ? 'Không áp dụng (v=0)' : 'Chưa chấm (rút gọn)')}</strong>
+        </div>
+        {probPct !== null && (
+          <div className="hallusion-prob-bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={probPct}>
+            <span className={`is-${audit.risk_band || 'medium'}`} style={{ width: `${Math.max(probPct, 2)}%` }} />
+          </div>
+        )}
+        {typeof audit.p_language_hallucination === 'number' && (
+          <p className="hallusion-prob-sub">
+            Xác suất thiên lệch ngôn ngữ (<code>p_language_hallucination</code>): <strong>{formatProb(audit.p_language_hallucination)}</strong>
+          </p>
+        )}
+      </div>
+
+      {signalEntries.length > 0 && (
+        <div className="hallusion-subcard">
+          <h4>Tín hiệu nhạy cảm thị giác (D2)</h4>
+          <dl className="hallusion-signals">
+            {signalEntries.map(([key, val]) => (
+              <div key={key}>
+                <dt><code>{key}</code></dt>
+                <dd>{typeof val === 'number' ? val.toFixed(4) : String(val)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+
+      {audit.d1_pair && (
+        <div className="hallusion-subcard">
+          <h4>Đối chứng cặp ảnh (D1 · <code>{audit.d1_pair.pair_key || 'pair'}</code>)</h4>
+          <p>
+            Trạng thái: <strong>{audit.d1_pair.verdict ?? audit.d1_pair.status ?? '—'}</strong>
+            {typeof audit.d1_pair.invariant_flag === 'boolean' && (
+              <> · Cờ bất biến cặp ảnh: <strong>{audit.d1_pair.invariant_flag ? 'Có bất biến đáng ngờ' : 'Không bất biến'}</strong></>
+            )}
+          </p>
+          {audit.d1_pair.reasons?.length > 0 && (
+            <ul className="hallusion-evidence-list">
+              {audit.d1_pair.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {audit.ocr_evidence && (
+        <div className="hallusion-subcard">
+          <h4>Bằng chứng OCR v2</h4>
+          <p>
+            Trạng thái: <strong>{audit.ocr_evidence.status ?? '—'}</strong>
+            {audit.ocr_evidence.verdict ? <> · Kết luận: <strong>{audit.ocr_evidence.verdict}</strong></> : null}
+            {typeof audit.ocr_evidence.ocr_conflict_signal === 'number' ? (
+              <> · Tín hiệu mâu thuẫn OCR: <strong>{audit.ocr_evidence.ocr_conflict_signal.toFixed(2)}</strong></>
+            ) : null}
+          </p>
+          {audit.ocr_evidence.reasons?.length > 0 && (
+            <ul className="hallusion-evidence-list">
+              {audit.ocr_evidence.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          )}
+          {audit.ocr_evidence.evidence_lines?.length > 0 && (
+            <pre className="hallusion-ocr-lines">{audit.ocr_evidence.evidence_lines.join('\n')}</pre>
+          )}
+        </div>
+      )}
+
+      {s2 && (
+        <div className="hallusion-subcard">
+          <h4>Định tuyến giảm ảo giác Stage 2 (U5)</h4>
+          <p>
+            {s2.preset ? <>Preset: <code>{s2.preset}</code> · </> : null}
+            Nguồn quyết định: <strong>{s2.action_source ?? '—'}</strong>
+            {s2.baseline_pred || s2.verified_decision ? (
+              <> · Dự đoán gốc <code>{s2.baseline_pred ?? '—'}</code> → Sau kiểm định <code>{s2.verified_decision ?? '—'}</code></>
+            ) : null}
+          </p>
+          <p className="hallusion-s2-meta">
+            {typeof s2.cal_score === 'number' && <span>Điểm hiệu chỉnh: <strong>{formatProb(s2.cal_score)}</strong></span>}
+            <span>VCD: <strong>{s2.vcd_invoked ? 'Có gọi' : 'Không'}</strong></span>
+            <span>PA2: <strong>{s2.pa2_invoked ? 'Có gọi' : 'Không'}</strong></span>
+            {s2.ocr_evidence_tier && <span>Tầng OCR: <code>{s2.ocr_evidence_tier}</code></span>}
+            {s2.guard_reason && <span>Lý do bảo vệ: <code>{s2.guard_reason}</code></span>}
+          </p>
+        </div>
+      )}
+
+      {audit.mitigation_routing && !s2 && (
+        <div className="hallusion-subcard">
+          <h4>Định tuyến Stage 1</h4>
+          <pre>{JSON.stringify(audit.mitigation_routing, null, 2)}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CaseDetail({ sample, imageUrl, detectionError }) {
   if (!sample) {
     return <p>Chưa có ca để hiển thị.</p>;
@@ -54,7 +225,7 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
 
   const state = caseState(sample);
   const mmmu = Array.isArray(sample.metadata?.options);
-  const { mmhal_audit: audit, ...metadata } = sample.metadata ?? {};
+  const { mmhal_audit: audit, hallusion_audit: hallusionAudit, ...metadata } = sample.metadata ?? {};
   const jury = audit?.jury ?? null;
   const effectiveDetectionError = detectionError || sample.detection_error || null;
   const score = sample.evaluation?.result;
@@ -71,7 +242,11 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
       <div className="sample-body">
         <div>
           <SampleImage key={imageUrl || sample.image_ref} imageRef={sample.image_ref} imageUrl={imageUrl}
-            question={sample.question} unavailable={sample.metadata?.image_unavailable} />
+            question={sample.question}
+            unavailable={sample.metadata?.image_unavailable
+              || ((hallusionAudit?.v0_text_only || sample.metadata?.visual_input === 0)
+                ? 'Mẫu v=0 (chỉ văn bản — không có ảnh đầu vào).'
+                : undefined)} />
           <RegionEvidence audit={audit} url={imageUrl} />
           {mmmu && sample.metadata.image_count > 1 && <p>Ảnh xem trước ghép từ {sample.metadata.image_count} ảnh của câu hỏi.</p>}
         </div>
@@ -152,13 +327,14 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
             )}
           </div>
         )}
-        {sample.findings.length > 0 && <p className="finding-types">{([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · '))}</p>}
+        {hallusionAudit && <HallusionAuditCard audit={hallusionAudit} />}
+        {sample.findings.length > 0 && <p className="finding-types">{(hallusionAudit ? labels.hallusion : ([...new Set(sample.findings.map(mmhalType).filter(Boolean))].join(' · ') || planFor(sample).tasks.map((task) => labels[task]).join(' · ')))}</p>}
         {effectiveDetectionError
           ? <p className="notice error" role="alert">Lỗi kỹ thuật khi detect: {effectiveDetectionError}</p>
           : <CaseStateNotice state={state} sample={sample} />}
       </>
 
-      {!audit?.outcome && !jury && sample.verdict === 'uncertain' && (
+      {!audit?.outcome && !jury && !hallusionAudit && sample.verdict === 'uncertain' && (
         <p className="notice">
           Detector chưa đủ căn cứ để kết luận. Trạng thái này không có nghĩa là ca đúng.
         </p>

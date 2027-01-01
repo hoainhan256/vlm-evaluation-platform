@@ -17,7 +17,7 @@ test('mọi mục tooltip hướng dẫn chọn đều có tiêu đề và tối
   }
 });
 
-test('classifyRunArchitecture phân tách đúng kiến trúc Tri-Jury v1 và Hệ thống cũ', () => {
+test('classifyRunArchitecture phân tách đúng kiến trúc Tri-Jury v1, HallusionBench và Hệ thống cũ', () => {
   const triApi = classifyRunArchitecture({
     source: 'worker',
     dataset: { id: 'mmhal' },
@@ -38,6 +38,27 @@ test('classifyRunArchitecture phân tách đúng kiến trúc Tri-Jury v1 và H�
   });
   assert.equal(triReady.group, 'tri-jury');
   assert.equal(triReady.tone, 'tri-jury-ready');
+
+  const hbPaired = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'hallusionbench' },
+    progress: { outputs: 1129 },
+    detector_ids: ['hallusion-detect-paired-v1'],
+    detected_count: 1129,
+  });
+  assert.equal(hbPaired.group, 'hallusion');
+  assert.equal(hbPaired.tone, 'hallusion');
+  assert.match(hbPaired.badge, /HallusionBench · Cặp ảnh/);
+
+  const hbReady = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'lmms-lab-encoder/HallusionBench' },
+    progress: { outputs: 10 },
+    detector_ids: [],
+    detected_count: 0,
+  });
+  assert.equal(hbReady.group, 'hallusion');
+  assert.equal(hbReady.tone, 'hallusion-ready');
 
   const legacyTasks = classifyRunArchitecture({
     source: 'worker',

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runPlan, planFor, mmhalType } from '../../../shared/tasks.mjs';
+import { runPlan, planFor, mmhalType, isHallusionBench, HALLUSION_BACKENDS } from '../../../shared/tasks.mjs';
 import { checkReferences } from '../src/protocol-detect.js';
-import { createPilotDetector } from '../src/pilot-detect.js';
+import { createPilotDetector, eligibleSample } from '../src/pilot-detect.js';
+import { createApp } from '../src/app.js';
+import { createLocalPilot } from '../src/pilot.js';
+import { fixtureStore } from '../src/store.js';
 import { createHash } from 'node:crypto';
 import { readFile, mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -268,6 +271,196 @@ test('MMHal Tri-Jury API keeps Stage-1 agreed rows across model switch, preserve
     assert.equal(after.rows.length, 3);
     assert.equal(after.rows.filter((r) => !r.error).length, 3);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('HallusionBench routing bypasses checkReferences and allows v=0 samples', () => {
+  for (const id of ['hallusionbench', 'lmms-lab-encoder/HallusionBench', 'rayguan/HallusionBench']) {
+    assert.equal(isHallusionBench({ dataset: { id } }), true);
+    const v0 = { ...sample('Is E=mc^2?', '1', { visual_input: 0 }), image_ref: null };
+    assert.deepEqual(runPlan({ dataset: { id } }, v0), { mode: 'hallusion', tasks: ['hallusion'] });
+    assert.equal(eligibleSample(v0, { dataset: { id } }), true);
+  }
+  assert.equal(isHallusionBench({ dataset: { id: 'mmhal' } }), false);
+  assert.equal(isHallusionBench({ dataset: { id: 'pope' } }), false);
+  assert.deepEqual(HALLUSION_BACKENDS.map((b) => b.id), ['single_sample', 'paired_audit']);
+});
+
+test('HallusionBench uses separate sidecars and metadata.hallusion_audit without touching MMHal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-detect-sidecars-'));
+  try {
+    const run = {
+      run_id: 'hb-web-demo',
+      source: 'worker',
+      dataset: { id: 'hallusionbench' },
+      model: { id: 'HuggingFaceTB/SmolVLM2-2.2B-Instruct', revision: 'rev1' },
+      samples: [
+        { ...sample('Is the text 42?', '0', { visual_input: 1, subcategory: 'ocr' }), sample_id: 's1', findings: [], image_ref: 'VS/ocr/1_1.png' },
+        { ...sample('Is E=mc^2?', '1', { visual_input: 0, subcategory: 'ocr' }), sample_id: 's0', findings: [], image_ref: null },
+      ],
+    };
+    const bytes = Buffer.from(JSON.stringify(run));
+    await mkdir(join(root, 'hb-web-demo'));
+    await writeFile(join(root, 'hb-web-demo', 'run-bundle.json'), bytes);
+    const seen = [];
+    const detector = createPilotDetector({
+      root,
+      invoke: async (args) => {
+        seen.push(args);
+        const backend = args[args.indexOf('--backend') + 1] || 'single_sample';
+        const detId = backend === 'paired_audit' ? 'hallusion-detect-paired-v1' : 'hallusion-detect-single-v1';
+        return JSON.stringify({
+          detector_id: detId,
+          model_id: run.model.id,
+          model_revision: run.model.revision,
+          hallusion_backend: backend,
+          missing_inference_sample_ids: [],
+          errors: [],
+          run_summary: { detector_mode: backend, degraded_mode: false },
+          rows: [
+            {
+              sample_id: 's1',
+              error: null,
+              audit: { detector_mode: backend, p_hallucination: 0.72, risk_band: 'high', v0_text_only: false },
+              findings: [{ detector_id: detId, claim: 'High hallucination risk.', verdict: 'contradicted', evidence: 'p=0.72' }],
+            },
+            {
+              sample_id: 's0',
+              error: null,
+              audit: { detector_mode: backend, p_hallucination: null, risk_band: 'excluded', v0_text_only: true },
+              findings: [{ detector_id: detId, claim: 'v=0 preserved.', verdict: 'uncertain', evidence: 'v0_text_only=True' }],
+            },
+          ],
+        });
+      },
+    });
+    const fp = createHash('sha256').update(bytes).digest('hex');
+    await detector.execute({ run, bytes, fingerprint: fp }, ['s1', 's0'], { backend: 'single_sample' });
+    await detector.execute({ run, bytes, fingerprint: fp }, ['s1', 's0'], { backend: 'paired_audit' });
+
+    assert.equal(seen[0][1], 'worker.detect_hallusion');
+    const singleFile = JSON.parse(await readFile(join(root, 'hb-web-demo', 'd04-hallusion-detect-single-v1.json'), 'utf8'));
+    const pairedFile = JSON.parse(await readFile(join(root, 'hb-web-demo', 'd04-hallusion-detect-paired-v1.json'), 'utf8'));
+    assert.equal(singleFile.detector_id, 'hallusion-detect-single-v1');
+    assert.equal(pairedFile.detector_id, 'hallusion-detect-paired-v1');
+
+    const sidecars = await detector.listSidecars(run);
+    assert.equal(sidecars.length, 2);
+
+    const decorated = await detector.decorate(run);
+    assert.equal(decorated.samples[0].metadata.hallusion_audit.p_hallucination, 0.72);
+    assert.equal(decorated.samples[0].metadata.mmhal_audit, undefined);
+    assert.equal(decorated.samples[1].metadata.hallusion_audit.v0_text_only, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('hb-web-* disk runs work in STORAGE_MODE=fixture for /api/runs, /detect, and safe /image', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-web-api-'));
+  let pilot;
+  let server;
+  try {
+    const runId = 'hb-web-test';
+    const runDir = join(root, runId);
+    const imgDir = join(runDir, 'images', 'VD', 'ocr');
+    await mkdir(imgDir, { recursive: true });
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    await writeFile(join(imgDir, '1_0.png'), tinyPng);
+    const bundle = {
+      schema_version: '1.0',
+      run_id: runId,
+      source: 'worker',
+      status: 'completed',
+      progress: { requested: 3, outputs: 2 },
+      benchmark: null,
+      model: { id: 'HuggingFaceTB/SmolVLM2-2.2B-Instruct', label: 'SmolVLM2', revision: 'be92141c8d0ceb98596a923c308ac2bbb4a7c466' },
+      dataset: { id: 'hallusionbench', label: 'HallusionBench', revision: 'sha256:test' },
+      samples: [
+        {
+          sample_id: 'hb-VD-ocr-1-0-0-v1',
+          question: 'Does the sign say OK?',
+          image_ref: 'datasets/hallusionbench/images/VD/ocr/1_0.png',
+          reference: '1',
+          response: 'Yes',
+          status: 'completed',
+          evaluation: null,
+          findings: [],
+          metadata: { category: 'VD', subcategory: 'ocr', visual_input: 1, set_id: '1', pair_key: 'VD-ocr-1-0', figure_key: 'VD-ocr-1-0' },
+        },
+        {
+          sample_id: 'hb-traversal',
+          question: 'Traversal check?',
+          image_ref: '../secret.png',
+          reference: '1',
+          response: 'Yes',
+          status: 'completed',
+          evaluation: null,
+          findings: [],
+          metadata: { category: 'VD', subcategory: 'ocr', visual_input: 1, set_id: '2', pair_key: 'VD-ocr-2-0', figure_key: 'VD-ocr-2-0' },
+        },
+        {
+          sample_id: 'hb-failed-sample',
+          question: 'Failed sample?',
+          image_ref: 'datasets/hallusionbench/images/VD/ocr/1_0.png',
+          reference: '1',
+          response: null,
+          status: 'failed',
+          evaluation: null,
+          findings: [],
+          metadata: { category: 'VD', subcategory: 'ocr', visual_input: 1, set_id: '3', pair_key: 'VD-ocr-3-0', figure_key: 'VD-ocr-3-0' },
+        },
+      ],
+    };
+    bundle.status = 'failed';
+    await writeFile(join(runDir, 'run-bundle.json'), JSON.stringify(bundle));
+    const store = fixtureStore();
+    pilot = await createLocalPilot(store, { VLM_ARTIFACT_ROOT: root });
+    const app = createApp(store, pilot);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const runsRes = await fetch(`${baseUrl}/api/runs`);
+    assert.equal(runsRes.status, 200);
+    const runsBody = await runsRes.json();
+    const hbSummary = runsBody.runs.find((r) => r.run_id === runId);
+    assert.ok(hbSummary, 'hb-web-test must be auto-discovered in /api/runs');
+    assert.equal(hbSummary.can_detect, true);
+    assert.equal(hbSummary.architecture.group, 'hallusion');
+
+    const getDetect = await fetch(`${baseUrl}/api/runs/${runId}/detect`);
+    assert.equal(getDetect.status, 200);
+    const detectMeta = await getDetect.json();
+    assert.deepEqual(detectMeta.hallusion_backends.map((b) => b.id), ['single_sample', 'paired_audit']);
+
+    const imgOk = await fetch(`${baseUrl}/api/runs/${runId}/samples/hb-VD-ocr-1-0-0-v1/image`);
+    assert.equal(imgOk.status, 200);
+    assert.match(imgOk.headers.get('content-type') || '', /^image\/png/);
+
+    const imgBad = await fetch(`${baseUrl}/api/runs/${runId}/samples/hb-traversal/image`);
+    assert.equal(imgBad.status, 404);
+
+    const postFailed = await fetch(`${baseUrl}/api/runs/${runId}/detect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ backend: 'single_sample', sample_ids: ['hb-failed-sample'] }),
+    });
+    assert.equal(postFailed.status, 409);
+
+    const postDetect = await fetch(`${baseUrl}/api/runs/${runId}/detect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ backend: 'single_sample', sample_ids: ['hb-VD-ocr-1-0-0-v1'] }),
+    });
+    assert.equal(postDetect.status, 201);
+  } finally {
+    if (server) await new Promise((r) => server.close(r));
+    if (pilot) await pilot.close();
     await rm(root, { recursive: true, force: true });
   }
 });

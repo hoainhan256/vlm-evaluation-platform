@@ -1,4 +1,11 @@
-import { planFor, labels, mainLabels, auditLabels, mmhalType } from '../../../../shared/tasks.mjs';
+import {
+  HALLUSION_RISK_ZONES,
+  planFor,
+  labels,
+  mainLabels,
+  auditLabels,
+  mmhalType,
+} from '../../../../shared/tasks.mjs';
 import { isTriJuryCases, summarizeCases } from '../lib/cases';
 import { UiIcon } from './UiIcon.jsx';
 
@@ -9,7 +16,22 @@ const JURY_ROUTE_LABELS = {
   tie_break_clean: 'Phân xử 2/3 · Không ảo giác',
 };
 
-export function DetectionSummary({ cases, errors, onInspect }) {
+const HALLUSION_BAND_LABELS = {
+  high: 'Nguy cơ ảo giác cao (high)',
+  medium: 'Nguy cơ trung bình (medium)',
+  low: 'Nguy cơ thấp (low)',
+  excluded: 'Loại trừ / v=0 chỉ văn bản (excluded)',
+};
+
+const HALLUSION_CAUSE_TITLES = {
+  LH: 'Ảo giác thiên lệch ngôn ngữ (LH)',
+  VI: 'Ảo giác thị giác (VI)',
+  Mix: 'Hỗn hợp ngôn ngữ & thị giác (Mix)',
+  Correct: 'Khớp bằng chứng (Correct)',
+  uncertain: 'Chưa rõ nguyên nhân',
+};
+
+export function DetectionSummary({ cases, errors, hallusionSummary = null, onInspect }) {
   const binary = isTriJuryCases(cases);
   const failedIds = new Set([
     ...errors.map((item) => item.sample_id),
@@ -21,10 +43,13 @@ export function DetectionSummary({ cases, errors, onInspect }) {
 
   const audits = reviewed.filter((s) => s.metadata?.mmhal_audit);
   const juryAudits = audits.filter((s) => s.metadata?.mmhal_audit?.jury);
+  const hallusionAudits = reviewed.filter((s) => s.metadata?.hallusion_audit);
+  const hallusionWithStage2 = hallusionAudits.filter((s) => s.metadata?.hallusion_audit?.stage2_mitigation?.risk_zone);
   const grounded = new Map();
   const byTask = new Map();
   for (const sample of reviewed) {
     if (!sample.verdict) continue;
+    if (sample.metadata?.hallusion_audit) continue;
     if (sample.findings.some(mmhalType)) {
       const types = new Set(sample.findings.filter((item) => item.verdict === 'contradicted').map(mmhalType).filter(Boolean));
       for (const type of types) {
@@ -97,6 +122,63 @@ export function DetectionSummary({ cases, errors, onInspect }) {
           const rows = juryAudits.filter((s) => s.metadata.mmhal_audit.jury.route === route);
           return rows.length > 0 && <details key={route}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
         })}
+      </>}
+      {hallusionAudits.length > 0 && <>
+        <h3>Phân bổ phát hiện HallusionBench ({hallusionAudits.length} mẫu)</h3>
+        <p>
+          Phân loại rủi ro 0% dùng GT theo chế độ <code>{hallusionAudits[0]?.metadata?.hallusion_audit?.detector_mode ?? 'single_sample'}</code>
+          {hallusionAudits.some((s) => s.metadata.hallusion_audit.degraded_mode) ? ' (chế độ rút gọn D1 + OCR)' : ' (D1 + D2 + OCR v2)'}.
+        </p>
+        {Object.entries(HALLUSION_BAND_LABELS).map(([band, title]) => {
+          const rows = hallusionAudits.filter((s) => (s.metadata.hallusion_audit.risk_band || 'excluded') === band);
+          return rows.length > 0 && <details key={band}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
+        })}
+        {Object.entries(HALLUSION_CAUSE_TITLES).some(([cause]) => hallusionAudits.some((s) => s.metadata.hallusion_audit.cause_prediction === cause)) && <>
+          <h3>Phân loại nguyên nhân HallusionBench (LH / VI / Mix)</h3>
+          {Object.entries(HALLUSION_CAUSE_TITLES).map(([cause, title]) => {
+            const rows = hallusionAudits.filter((s) => s.metadata.hallusion_audit.cause_prediction === cause);
+            return rows.length > 0 && <details key={cause}><summary>{title} · {rows.length} mẫu</summary>{list(rows)}</details>;
+          })}
+        </>}
+        {hallusionWithStage2.length > 0 && <>
+          <h3>Phân vùng quản trị rủi ro U5 (Stage 2 · {hallusionWithStage2.length} mẫu)</h3>
+          {Object.entries(HALLUSION_RISK_ZONES).map(([zone, meta]) => {
+            const rows = hallusionWithStage2.filter((s) => s.metadata.hallusion_audit.stage2_mitigation.risk_zone === zone);
+            return rows.length > 0 && (
+              <details key={zone}>
+                <summary>
+                  <span className={`u5-zone-badge is-${meta.tone}`}>{zone}</span> {meta.label} · {rows.length} mẫu
+                </summary>
+                {list(rows)}
+              </details>
+            );
+          })}
+        </>}
+        {hallusionSummary && (hallusionSummary.vcd_report || hallusionSummary.selective_mitigation || hallusionSummary.stage2_mitigation) && (
+          <details className="hallusion-summary-block">
+            <summary>Tổng quan báo cáo thực nghiệm HallusionBench (VCD / Stage 1 / Stage 2)</summary>
+            <div className="hallusion-summary-grid">
+              {hallusionSummary.stage2_mitigation && (
+                <div>
+                  <strong>Stage 2 Mitigation</strong>
+                  <pre>{JSON.stringify(hallusionSummary.stage2_mitigation, null, 2)}</pre>
+                </div>
+              )}
+              {hallusionSummary.selective_mitigation && (
+                <div>
+                  <strong>Selective Mitigation (Stage 1)</strong>
+                  <pre>{JSON.stringify(hallusionSummary.selective_mitigation, null, 2)}</pre>
+                </div>
+              )}
+              {hallusionSummary.vcd_report && (
+                <div>
+                  <strong>VCD Report</strong>
+                  <pre>{JSON.stringify(hallusionSummary.vcd_report, null, 2)}</pre>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
       </>}
       {!binary && audits.length > 0 && <>
         {Object.entries(auditLabels).map(([key, title]) => {

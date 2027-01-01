@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import csv
 import hashlib
 import importlib
 import inspect
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import unittest
 import zlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -23,6 +24,7 @@ from worker.hallusion.fixtures import (
     build_fixture_contract_a,
     build_fixture_contract_b,
     build_fixture_contract_c,
+    build_fixture_contract_d,
     build_fixture_contract_e,
     write_fixture_pack,
 )
@@ -1180,6 +1182,50 @@ class HallusionOcrTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(results[0]["reasons"], ["image_sha256_mismatch"])
         self.assertEqual(results[1]["verdict"], "uncertain")
         self.assertEqual(results[1]["reasons"], ["image_path_escapes_root"])
+
+    def test_align_sha_to_disk_is_opt_in_and_keeps_scope_guards(self) -> None:
+        module = self.require_module("worker.hallusion.ocr_check", "OcrLine", "detect_ocr")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "images"
+            cache_dir = Path(tmp) / "cache"
+            record = self._record(
+                root,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign read 'H2O'?",
+                response="Yes",
+                relative_path="aligned.png",
+            )
+            disk_sha = record["image_sha256"]
+            record["image_sha256"] = "0" * 64
+            chart = copy.deepcopy(self.by_id["hb-VD-chart-1-0-0-v1"])
+            backend = _FakeOcrBackend(
+                [module.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            blocked = module.detect_ocr(
+                [_NoGroundTruthMapping(record)],
+                backend,
+                cache_dir,
+                image_root=root,
+            )[0]
+            aligned = module.detect_ocr(
+                [_NoGroundTruthMapping(record), _NoGroundTruthMapping(chart)],
+                backend,
+                cache_dir,
+                image_root=root,
+                align_sha_to_disk=True,
+            )
+            cache_exists = (cache_dir / f"{disk_sha}.json").is_file()
+
+        self.assertEqual(blocked["reasons"], ["image_sha256_mismatch"])
+        self.assertEqual(len(backend.calls), 1)
+        self.assertEqual(len(aligned), 2)
+        self.assertEqual(aligned[0]["status"], "evaluated")
+        self.assertEqual(aligned[0]["verdict"], "supported")
+        self.assertEqual(aligned[1]["status"], "skipped")
+        self.assertEqual(aligned[1]["reasons"], ["subcategory_out_of_scope"])
+        self.assertTrue(cache_exists)
+        self.assertEqual(record["image_sha256"], "0" * 64)
 
     def test_single_character_quoted_symbol_is_not_a_presence_target(self) -> None:
         module = self.require_module(
@@ -2833,6 +2879,283 @@ class HallusionReviewPackTests(_ModuleContractMixin, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "run_id"):
                 module.build_review_pack(records_a, [foreign, *predictions[1:]], Path(tmp))
 
+    @staticmethod
+    def _write_comparison_model_dir(root: Path, name: str, **overrides: Any) -> Path:
+        model_dir = root / name
+        model_dir.mkdir(parents=True, exist_ok=True)
+        values: dict[str, Any] = {
+            "aAcc": 0.5,
+            "fAcc": 0.4,
+            "qAcc": 0.3,
+            "LH": 0.1,
+            "VI": 0.2,
+            "Mix": 0.15,
+            "d1_f1": 0.85,
+            "d2_non_lh": 0.6,
+            "d2_vi": 0.55,
+            "single": (0.62, 0.45, 0.24, 0.11),
+            "paired": (0.73, 0.58, 0.21, 0.08),
+            "delta_qacc": 0.04,
+        }
+        values.update(overrides)
+        single_auroc, single_auprc, single_brier, single_ece = values["single"]
+        paired_auroc, paired_auprc, paired_brier, paired_ece = values["paired"]
+        payloads = {
+            "decision_tree_summary.json": {
+                "metrics": {
+                    "aAcc": values["aAcc"],
+                    "fAcc": values["fAcc"],
+                    "qAcc": values["qAcc"],
+                },
+                "cause_rates_clean": {
+                    "Correct": 0.55,
+                    "LH": values["LH"],
+                    "VI": values["VI"],
+                    "Mix": values["Mix"],
+                },
+            },
+            "d1_eval.json": {"groups": {"overall": {"f1": values["d1_f1"]}}},
+            "d2_eval.json": {
+                "cuts": {
+                    "lh_vs_non_lh": {
+                        "strict": {
+                            "test": {"scores": {"score_comb": {"auroc": values["d2_non_lh"]}}}
+                        }
+                    },
+                    "lh_vs_vi": {
+                        "strict": {
+                            "test": {"scores": {"score_comb": {"auroc": values["d2_vi"]}}}
+                        }
+                    },
+                }
+            },
+            "prob_eval_single_sample.json": {
+                "split": "test",
+                "p_hallucination": {
+                    "auroc": single_auroc,
+                    "auprc": single_auprc,
+                    "brier": single_brier,
+                    "ece": single_ece,
+                },
+            },
+            "prob_eval_paired_audit.json": {
+                "split": "test",
+                "p_hallucination": {
+                    "auroc": paired_auroc,
+                    "auprc": paired_auprc,
+                    "brier": paired_brier,
+                    "ece": paired_ece,
+                },
+            },
+            "vcd_report.json": {
+                "overall": {"delta": {"qAcc": values["delta_qacc"]}}
+            },
+        }
+        for filename, payload in payloads.items():
+            (model_dir / filename).write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+        return model_dir
+
+    def test_compare_models_exports_three_model_columns_without_nan_or_inf(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "COMPARISON_COLUMNS",
+            "export_model_comparison",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            smol = self._write_comparison_model_dir(
+                root,
+                "smolvlm2",
+                aAcc=0.31,
+                fAcc=0.41,
+                qAcc=0.21,
+                LH=0.11,
+                VI=0.16,
+                Mix=0.14,
+                d1_f1=0.81,
+                d2_non_lh=0.66,
+                d2_vi=0.57,
+                single=(0.63, 0.46, 0.23, 0.12),
+                paired=(0.71, 0.56, 0.20, 0.09),
+                delta_qacc=0.03,
+            )
+            qwen = self._write_comparison_model_dir(
+                root,
+                "qwen3-vl",
+                aAcc=0.45,
+                fAcc=0.52,
+                qAcc=0.34,
+                LH=0.09,
+                VI=0.18,
+                Mix=0.17,
+                d1_f1=0.88,
+                d2_non_lh=0.71,
+                d2_vi=0.61,
+                single=(0.72, 0.55, 0.19, 0.07),
+                paired=(0.79, 0.64, 0.16, 0.05),
+                delta_qacc=-0.01,
+            )
+            phi4 = self._write_comparison_model_dir(
+                root,
+                "phi4",
+                aAcc=0.595217,
+                fAcc=0.309249,
+                qAcc=0.247788,
+                LH=0.089686,
+                VI=0.156951,
+                Mix=0.150673,
+                d1_f1=0.904538,
+                d2_non_lh=0.640697,
+                d2_vi=0.595088,
+                single=(0.663663, 0.516793, 0.231038, 0.11582),
+                paired=(0.731013, 0.587941, 0.207485, 0.08323),
+                delta_qacc=0.039823,
+            )
+            output_json = root / "comparison.json"
+            output_md = root / "comparison.md"
+            result = module.export_model_comparison(
+                [("SmolVLM2", smol), ("Qwen3-VL", qwen), ("Phi-4", phi4)],
+                output_json,
+                output_md,
+            )
+            payload = json.loads(output_json.read_text(encoding="utf-8"))
+            output_json_text = output_json.read_text(encoding="utf-8")
+            markdown = output_md.read_text(encoding="utf-8")
+
+        self.assertEqual(result["payload"], payload)
+        self.assertEqual(payload["schema_version"], "1.0")
+        self.assertEqual(payload["columns"], list(module.COMPARISON_COLUMNS))
+        self.assertEqual(
+            [row["label"] for row in payload["models"]],
+            ["SmolVLM2", "Qwen3-VL", "Phi-4"],
+        )
+        phi = payload["models"][2]
+        self.assertAlmostEqual(phi["metrics"]["aAcc"], 0.595217)
+        self.assertAlmostEqual(phi["causes"]["LH"], 0.089686)
+        self.assertAlmostEqual(phi["d1"]["f1"], 0.904538)
+        self.assertAlmostEqual(phi["d2"]["lh_vs_non_lh_auroc"], 0.640697)
+        self.assertAlmostEqual(phi["d2"]["lh_vs_vi_auroc"], 0.595088)
+        self.assertAlmostEqual(phi["p_hallucination"]["single_sample"]["auroc"], 0.663663)
+        self.assertAlmostEqual(phi["p_hallucination"]["paired_audit"]["ece"], 0.08323)
+        self.assertAlmostEqual(phi["vcd"]["delta_qAcc"], 0.039823)
+
+        header = "| " + " | ".join(module.COMPARISON_COLUMNS) + " |"
+        self.assertIn(header, markdown)
+        for column in (
+            "aAcc",
+            "fAcc",
+            "qAcc",
+            "LH",
+            "VI",
+            "Mix",
+            "D1 F1",
+            "D2 AUROC (LH vs non-LH)",
+            "D2 AUROC (LH vs VI)",
+            "p_hallucination AUROC (single_sample)",
+            "p_hallucination AUPRC (single_sample)",
+            "p_hallucination Brier (single_sample)",
+            "p_hallucination ECE (single_sample)",
+            "p_hallucination AUROC (paired_audit)",
+            "p_hallucination AUPRC (paired_audit)",
+            "p_hallucination Brier (paired_audit)",
+            "p_hallucination ECE (paired_audit)",
+            "VCD ΔqAcc",
+        ):
+            self.assertIn(column, header)
+        for label in ("SmolVLM2", "Qwen3-VL", "Phi-4"):
+            self.assertIn(f"| {label} |", markdown)
+        self.assertIn("+3.98 pp", markdown)
+        self.assertIn("-1.00 pp", markdown)
+        self.assertNotRegex(markdown, r"(?i)\b(?:nan|inf|infinity)\b")
+        self.assertNotIn("NaN", output_json_text)
+
+    def test_compare_models_reports_missing_files_and_rejects_non_finite_values(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "export_model_comparison",
+            "summarize_model_results",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = self._write_comparison_model_dir(root, "phi4")
+            (model_dir / "d2_eval.json").unlink()
+            output_json = root / "out.json"
+            output_md = root / "out.md"
+            with self.assertRaisesRegex(ValueError, r"missing required input file.*d2_eval\.json"):
+                module.export_model_comparison(
+                    [("Phi-4", model_dir)], output_json, output_md
+                )
+            self.assertFalse(output_json.exists())
+            self.assertFalse(output_md.exists())
+
+            self._write_comparison_model_dir(root, "phi4")
+            d2_path = model_dir / "d2_eval.json"
+            d2_payload = json.loads(d2_path.read_text(encoding="utf-8"))
+            d2_payload["cuts"]["lh_vs_non_lh"]["strict"]["test"]["scores"]["score_comb"][
+                "auroc"
+            ] = float("nan")
+            d2_path.write_text(json.dumps(d2_payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "finite"):
+                module.summarize_model_results("Phi-4", model_dir)
+
+            self._write_comparison_model_dir(root, "phi4")
+            prob_path = model_dir / "prob_eval_paired_audit.json"
+            prob_payload = json.loads(prob_path.read_text(encoding="utf-8"))
+            prob_payload["p_hallucination"]["ece"] = float("inf")
+            prob_path.write_text(json.dumps(prob_payload), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "finite"):
+                module.summarize_model_results("Phi-4", model_dir)
+
+    def test_compare_models_cli_accepts_labeled_and_unlabeled_directories(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            smol = self._write_comparison_model_dir(root, "smolvlm2-2.2b-instruct")
+            phi4 = self._write_comparison_model_dir(root, "phi4-multimodal-instruct")
+            output_json = root / "comparison.json"
+            output_md_path = root / "comparison.md"
+
+            module.main(
+                [
+                    "compare-models",
+                    "--model-dir",
+                    str(smol),
+                    "--model-dir",
+                    f"Phi-4={phi4}",
+                    "--output-json",
+                    str(output_json),
+                    "--output-md",
+                    str(output_md_path),
+                ]
+            )
+            payload = json.loads(output_json.read_text(encoding="utf-8"))
+            markdown = output_md_path.read_text(encoding="utf-8")
+
+            missing_dir = root / "missing-model"
+            missing_dir.mkdir()
+            with self.assertRaises(SystemExit):
+                module.main(
+                    [
+                        "compare-models",
+                        "--model-dir",
+                        f"Broken={missing_dir}",
+                        "--output-json",
+                        str(root / "bad.json"),
+                        "--output-md",
+                        str(root / "bad.md"),
+                    ]
+                )
+            self.assertFalse((root / "bad.json").exists())
+
+        self.assertEqual(
+            [row["label"] for row in payload["models"]],
+            ["smolvlm2-2.2b-instruct", "Phi-4"],
+        )
+        self.assertIn("| smolvlm2-2.2b-instruct |", markdown)
+        self.assertIn("| Phi-4 |", markdown)
+
     def test_review_pack_handles_contract_a_without_group_id(self) -> None:
         module = self.require_module("worker.hallusion.review_pack", "build_review_pack")
         records_a, predictions = HallusionReviewPackTests._review_records()
@@ -3135,6 +3458,494 @@ class HallusionReviewPackTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(examples[0]["detector_claim"], "probability claim")
         self.assertEqual(examples[0]["detector_evidence"], "probability evidence")
 
+    @staticmethod
+    def _mitigation_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
+        columns = (
+            "sample_id",
+            "model_id",
+            "bucket",
+            "category",
+            "subcategory",
+            "visual_input",
+            "image_ref",
+            "question",
+            "baseline_pred",
+            "vcd_pred",
+            "stage1_pred",
+            "stage1_action",
+            "p_hallucination",
+            "data_quality_flag",
+            "human_verdict_after",
+            "evidence_note",
+            "fallback_suggestion",
+        )
+        with path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(columns), lineterminator="\n")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({column: row.get(column, "") for column in columns})
+        return path
+
+    @staticmethod
+    def _mitigation_row(sample_id: str, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "sample_id": sample_id,
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "bucket": "fixed",
+            "category": "VS",
+            "subcategory": "ocr",
+            "visual_input": "1",
+            "image_ref": f"datasets/hallusionbench/images/{sample_id}.png",
+            "question": f"Question for {sample_id}?",
+            "baseline_pred": "Yes",
+            "vcd_pred": "No",
+            "stage1_pred": "No",
+            "stage1_action": "vcd",
+            "p_hallucination": "0.7000",
+            "data_quality_flag": "",
+            "human_verdict_after": "real_fix",
+            "evidence_note": "The image shows the relevant evidence.",
+            "fallback_suggestion": "",
+        }
+        row.update(overrides)
+        return row
+
+    def test_mitigation_summary_aggregates_three_reviewers(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "summarize_mitigation_checks",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reviews = [
+                (
+                    "trung",
+                    self._mitigation_csv(
+                        root / "trung.csv",
+                        [
+                            self._mitigation_row("s1"),
+                            self._mitigation_row(
+                                "s2",
+                                bucket="prevented_regression",
+                                stage1_action="baseline",
+                                stage1_pred="Yes",
+                                human_verdict_after="prevented_regression",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "truong",
+                    self._mitigation_csv(
+                        root / "truong.csv",
+                        [
+                            self._mitigation_row(
+                                "s3",
+                                stage1_action="ocr_override",
+                                human_verdict_after="real_fix",
+                            ),
+                            self._mitigation_row(
+                                "s4",
+                                stage1_action="ocr_override",
+                                human_verdict_after="new_regression",
+                                fallback_suggestion="Use warning_only for this OCR case.",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "vu",
+                    self._mitigation_csv(
+                        root / "vu.csv",
+                        [
+                            self._mitigation_row(
+                                "s5",
+                                subcategory="table",
+                                stage1_action="ocr_override",
+                                human_verdict_after="still_hallucinated",
+                                fallback_suggestion="Keep baseline and warn the user.",
+                            ),
+                            self._mitigation_row(
+                                "s6",
+                                human_verdict_after="unclear",
+                                evidence_note="The image text is not readable enough.",
+                            ),
+                        ],
+                    ),
+                ),
+            ]
+
+            result = module.summarize_mitigation_checks(reviews, root / "summary")
+            report = result["report"]
+            markdown = result["markdown"].read_text(encoding="utf-8")
+
+        self.assertEqual(report["overall"]["rows"], 6)
+        self.assertEqual(report["overall"]["verdict_counts"]["real_fix"], 2)
+        self.assertEqual(report["overall"]["verdict_counts"]["prevented_regression"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["new_regression"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["still_hallucinated"], 1)
+        self.assertEqual(report["overall"]["verdict_counts"]["unclear"], 1)
+        self.assertEqual(report["overall"]["positive_effect"], 3)
+        self.assertEqual(report["overall"]["negative_effect"], 1)
+        self.assertEqual(report["overall"]["net_positive"], 2)
+        self.assertEqual(report["reviewers"]["truong"]["ocr_override"]["rows"], 2)
+        self.assertEqual(
+            report["reviewers"]["truong"]["ocr_override"]["verdict_counts"]["new_regression"],
+            1,
+        )
+        self.assertTrue(report["safety"]["passed"])
+        self.assertTrue(report["criteria"]["passed"])
+        self.assertIn("| Reviewer | Rows |", markdown)
+        self.assertIn("new_regression", markdown)
+
+    def test_mitigation_summary_reports_v0_and_chart_safety_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row(
+                        "v0",
+                        visual_input="0",
+                        stage1_action="vcd",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never invoke VCD for v=0.",
+                    ),
+                    self._mitigation_row(
+                        "chart",
+                        subcategory="chart",
+                        stage1_action="ocr_override",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply OCR override to chart.",
+                    ),
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertEqual(report["safety"]["chart_rows"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_override_violations"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+        self.assertFalse(report["criteria"]["passed"])
+
+    def test_mitigation_summary_requires_human_labels_evidence_and_fallbacks(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_verdict = self._mitigation_csv(
+                root / "missing-verdict.csv",
+                [self._mitigation_row("s1", human_verdict_after="")],
+            )
+            with self.assertRaisesRegex(ValueError, "human_verdict_after"):
+                module.summarize_mitigation_checks([("vu", missing_verdict)], root / "a")
+
+            missing_evidence = self._mitigation_csv(
+                root / "missing-evidence.csv",
+                [self._mitigation_row("s2", evidence_note="")],
+            )
+            with self.assertRaisesRegex(ValueError, "evidence_note"):
+                module.summarize_mitigation_checks([("vu", missing_evidence)], root / "b")
+
+            missing_fallback = self._mitigation_csv(
+                root / "missing-fallback.csv",
+                [self._mitigation_row("s3", human_verdict_after="new_regression")],
+            )
+            with self.assertRaisesRegex(ValueError, "fallback_suggestion"):
+                module.summarize_mitigation_checks([("vu", missing_fallback)], root / "c")
+
+    def test_mitigation_summary_flags_chart_warning_only_and_rejects_duplicate_paths(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart_review = self._mitigation_csv(
+                root / "chart.csv",
+                [
+                    self._mitigation_row(
+                        "chart-warning",
+                        subcategory="chart",
+                        stage1_action="warning_only",
+                    )
+                ],
+            )
+            report = module.summarize_mitigation_checks(
+                [("vu", chart_review)], root / "chart-summary"
+            )["report"]
+            self.assertEqual(report["safety"]["chart_rows"], 1)
+            self.assertEqual(report["safety"]["chart_ocr_warning_only_violations"], 1)
+            self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+            self.assertFalse(report["safety"]["passed"])
+
+            duplicate = self._mitigation_csv(
+                root / "duplicate.csv",
+                [self._mitigation_row("duplicate")],
+            )
+            with self.assertRaisesRegex(ValueError, "(?i)duplicate input path"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate), ("vu-copy", duplicate)],
+                    root / "duplicate-summary",
+                )
+
+    def test_mitigation_summary_does_not_echo_extra_columns_or_mutate_inputs(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        columns = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS) + ["gt_answer", "reviewer"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = root / "extra.csv"
+            row = self._mitigation_row("extra")
+            row.update({"gt_answer": "SECRET-GT", "reviewer": "spoofed"})
+            with review.open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
+                writer.writeheader()
+                writer.writerow(row)
+            before = review.read_bytes()
+
+            result = module.summarize_mitigation_checks([("vu", review)], root / "summary")
+            serialized = json.dumps(result["report"], ensure_ascii=False)
+            after = review.read_bytes()
+
+        self.assertEqual(after, before)
+        self.assertNotIn("SECRET-GT", serialized)
+        self.assertNotIn("gt_answer", serialized)
+        self.assertNotIn("spoofed", serialized)
+        self.assertNotIn("rows", result["report"])
+
+    def test_mitigation_summary_rejects_ragged_csv_rows(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = root / "ragged.csv"
+            row = self._mitigation_row("ragged", evidence_note="note with, comma")
+            header = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS)
+            review.write_text(
+                ",".join(header)
+                + "\n"
+                + ",".join(str(row.get(column, "")) for column in header)
+                + "\n",
+                encoding="utf-8-sig",
+            )
+            with self.assertRaisesRegex(ValueError, "malformed|extra fields|missing fields"):
+                module.summarize_mitigation_checks([("vu", review)], root / "summary")
+
+    def test_mitigation_summary_rejects_unsafe_labels_and_vocabularies(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(root / "vu.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "reviewer label"):
+                module.summarize_mitigation_checks(
+                    [("evil|\n### injected", review)], root / "label-summary"
+                )
+
+            bad_subcategory = self._mitigation_csv(
+                root / "bad-subcategory.csv",
+                [self._mitigation_row("s2", subcategory="chart | pwned")],
+            )
+            with self.assertRaisesRegex(ValueError, "subcategory"):
+                module.summarize_mitigation_checks(
+                    [("vu", bad_subcategory)], root / "subcategory-summary"
+                )
+
+            bad_action = self._mitigation_csv(
+                root / "bad-action.csv",
+                [self._mitigation_row("s3", stage1_action="unknown_action")],
+            )
+            with self.assertRaisesRegex(ValueError, "stage1_action"):
+                module.summarize_mitigation_checks([("vu", bad_action)], root / "action-summary")
+
+            bad_visual = self._mitigation_csv(
+                root / "bad-visual.csv",
+                [self._mitigation_row("s4", visual_input="3")],
+            )
+            with self.assertRaisesRegex(ValueError, "visual_input"):
+                module.summarize_mitigation_checks([("vu", bad_visual)], root / "visual-summary")
+
+    def test_mitigation_summary_rejects_structural_review_errors(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "At least one"):
+                module.summarize_mitigation_checks([], root / "empty-reviews")
+
+            valid = self._mitigation_csv(root / "valid.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "Duplicate mitigation reviewer label"):
+                module.summarize_mitigation_checks(
+                    [("Vu", valid), ("vu", valid)], root / "duplicate-label"
+                )
+
+            missing_column = root / "missing-column.csv"
+            missing_column.write_text("sample_id,human_verdict_after\ns1,real_fix\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing required columns"):
+                module.summarize_mitigation_checks([("vu", missing_column)], root / "missing-column")
+
+            no_header = root / "no-header.csv"
+            no_header.write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "no header"):
+                module.summarize_mitigation_checks([("vu", no_header)], root / "no-header")
+
+            header_only = root / "header-only.csv"
+            header_only.write_text(
+                ",".join(module.MITIGATION_REVIEW_REQUIRED_COLUMNS) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "no reviewed rows"):
+                module.summarize_mitigation_checks([("vu", header_only)], root / "header-only")
+
+            duplicate_sample = self._mitigation_csv(
+                root / "duplicate-sample.csv",
+                [self._mitigation_row("s1"), self._mitigation_row("s1")],
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate sample_id"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate_sample)], root / "duplicate-sample"
+                )
+
+            blank_sample = self._mitigation_csv(
+                root / "blank-sample.csv", [self._mitigation_row("")]
+            )
+            with self.assertRaisesRegex(ValueError, "blank sample_id"):
+                module.summarize_mitigation_checks([("vu", blank_sample)], root / "blank-sample")
+
+            output_collision = self._mitigation_csv(
+                root / "manual_mitigation_summary.json",
+                [self._mitigation_row("s1")],
+            )
+            with self.assertRaisesRegex(ValueError, "Output path must differ"):
+                module.summarize_mitigation_checks([("vu", output_collision)], root)
+
+    def test_mitigation_review_spec_distinguishes_labels_from_paths_with_equals(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "_parse_mitigation_review_spec",
+        )
+        parser = module._parse_mitigation_review_spec
+        self.assertEqual(
+            parser("vu=C:/tmp/review.csv"),
+            ("vu", Path("C:/tmp/review.csv")),
+        )
+        self.assertEqual(
+            parser("C:/mis=sing/manual_mitigation_check_vu.csv"),
+            ("vu", Path("C:/mis=sing/manual_mitigation_check_vu.csv")),
+        )
+        with self.assertRaisesRegex(ValueError, "--review"):
+            parser("manual_mitigation_check.csv")
+
+    def test_mitigation_summary_allows_blank_v0_subcategory_and_flags_warning(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row(
+                        "v0",
+                        visual_input="0",
+                        subcategory="",
+                        stage1_action="warning_only",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Keep every v=0 sample on Baseline.",
+                    )
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["overall"]["rows"], 1)
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+
+    def test_mitigation_summary_overlap_uses_model_and_sample_identity(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self._mitigation_csv(root / "first.csv", [self._mitigation_row("shared")])
+            second = self._mitigation_csv(
+                root / "second.csv",
+                [self._mitigation_row("shared", model_id="HuggingFaceTB/SmolVLM2-2.2B-Instruct")],
+            )
+            report = module.summarize_mitigation_checks(
+                [("first", first), ("second", second)], root / "summary"
+            )["report"]
+            markdown = (root / "summary" / "manual_mitigation_summary.md").read_text(
+                encoding="utf-8"
+            )
+            same_identity = self._mitigation_csv(
+                root / "same.csv", [self._mitigation_row("shared")]
+            )
+            duplicate_report = module.summarize_mitigation_checks(
+                [("first", first), ("second", same_identity)], root / "duplicate-summary"
+            )["report"]
+
+        self.assertEqual(report["overall"]["distinct_reviews"], 2)
+        self.assertEqual(report["overall"]["overlap_review_keys"], [])
+        self.assertIn("Overlap reviews: **0**", markdown)
+        self.assertEqual(duplicate_report["overall"]["distinct_reviews"], 1)
+        self.assertEqual(
+            duplicate_report["overall"]["overlap_review_keys"],
+            ["microsoft/Phi-4-multimodal-instruct::shared"],
+        )
+
+    def test_mitigation_summary_rejects_in_repo_output_outside_artifacts(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(root / "vu.csv", [self._mitigation_row("s1")])
+            with self.assertRaisesRegex(ValueError, "outside Git or under artifacts"):
+                module.summarize_mitigation_checks(
+                    [("vu", review)], Path.cwd() / "docs" / "mitigation-summary"
+                )
+
+    def test_mitigation_summary_wraps_csv_errors_and_duplicate_headers(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            duplicate_header = root / "duplicate-header.csv"
+            header = list(module.MITIGATION_REVIEW_REQUIRED_COLUMNS)
+            duplicate_header.write_text(
+                ",".join([*header, header[0]]) + "\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate columns"):
+                module.summarize_mitigation_checks(
+                    [("vu", duplicate_header)], root / "duplicate-header"
+                )
+
+            malformed = self._mitigation_csv(root / "malformed.csv", [self._mitigation_row("s1")])
+            with mock.patch.object(
+                module.csv,
+                "DictReader",
+                side_effect=module.csv.Error("field larger than field limit"),
+            ):
+                with self.assertRaisesRegex(ValueError, "Malformed mitigation review CSV"):
+                    module.summarize_mitigation_checks(
+                        [("vu", malformed)], root / "malformed"
+                    )
+
+    def test_mitigation_summary_cli_writes_json_and_markdown(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reviews = []
+            for label in ("trung", "truong", "vu"):
+                path = self._mitigation_csv(
+                    root / f"manual_mitigation_check_{label}.csv",
+                    [self._mitigation_row(f"{label}-s1")],
+                )
+                reviews.extend(["--review", str(path)])
+            output_dir = root / "summary"
+            module.main(
+                ["summarize-mitigation-check", *reviews, "--output-dir", str(output_dir)]
+            )
+            payload = json.loads(
+                (output_dir / "manual_mitigation_summary.json").read_text(encoding="utf-8")
+            )
+            markdown = (output_dir / "manual_mitigation_summary.md").read_text(encoding="utf-8")
+
+        self.assertEqual(payload["overall"]["rows"], 3)
+        self.assertEqual(sorted(payload["reviewers"]), ["trung", "truong", "vu"])
+        self.assertIn("Manual mitigation check", markdown)
+
 
 class HallusionIsolationTests(_ModuleContractMixin, unittest.TestCase):
     @classmethod
@@ -3368,6 +4179,54 @@ class HallusionCliTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(len(rows), 24)
         self.assertEqual(len(backend.calls), 1)
         self.assertTrue(any(row["status"] == "skipped" for row in rows))
+
+    def test_ocr_cli_align_sha_flag_matches_records_to_disk(self) -> None:
+        ocr = self.require_module("worker.hallusion.ocr_check", "OcrLine", "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_root = root / "images"
+            record = next(
+                item
+                for item in build_fixture_contract_a()
+                if item["visual_input"] in {1, 2} and item["subcategory"] == "ocr"
+            )
+            record.update(
+                {
+                    "question": "Does the sign read 'H2O'?",
+                    "prompt": "Does the sign read 'H2O'?\nAnswer with Yes or No only.",
+                    "raw_response": "Yes",
+                    "image_ref": "VD/ocr/aligned.png",
+                    "image_sha256": "0" * 64,
+                }
+            )
+            _write_png(image_root / record["image_ref"], size=400, rgb=(255, 255, 255))
+            baseline = root / "baseline.jsonl"
+            output = root / "ocr.jsonl"
+            write_jsonl(baseline, [record])
+            backend = _FakeOcrBackend(
+                [ocr.OcrLine("H2O", 0.95, [[0, 0], [10, 0], [10, 5], [0, 5]])]
+            )
+
+            ocr.main(
+                [
+                    "--baseline",
+                    str(baseline),
+                    "--image-root",
+                    str(image_root),
+                    "--cache-dir",
+                    str(root / "cache"),
+                    "--output",
+                    str(output),
+                    "--align-sha-to-disk",
+                ],
+                backend=backend,
+            )
+            rows = read_jsonl(output)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "evaluated")
+        self.assertEqual(rows[0]["verdict"], "supported")
+        self.assertEqual(len(backend.calls), 1)
 
     def test_probability_cli_fits_predicts_and_evaluates(self) -> None:
         probability = self.require_module("worker.hallusion.prob_detector", "main")
@@ -3663,6 +4522,738 @@ class HallusionSampleEndToEndTests(_ModuleContractMixin, unittest.TestCase):
         self.assertEqual(scored["report"]["counts"]["scored"], len(selected))
         self.assertIsNotNone(scored["report"]["metrics"]["precision"])
         self.assertIsNotNone(scored["report"]["metrics"]["recall"])
+
+
+class HallusionStage1RouterContractTests(_ModuleContractMixin, unittest.TestCase):
+    """Contract tests between Vũ's detector outputs and Trung's Stage 1 router."""
+
+    FORBIDDEN = frozenset(
+        {
+            "gt_answer",
+            "gt_answer_details",
+            "reference",
+            "reference_answer",
+            "reference_details",
+            "ground_truth",
+            "ground_truth_answer",
+            "label",
+        }
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.records_a = build_fixture_contract_a()
+        cls.records_d = build_fixture_contract_d()
+        cls.predictions = build_fixture_contract_e()
+        cls.ocr_results = [
+            {
+                "run_id": cls.records_a[0]["run_id"],
+                "sample_id": "hb-VS-ocr-1-1-0-v1",
+                "status": "evaluated",
+                "verdict": "contradicted",
+            }
+        ]
+
+    @classmethod
+    def _keys(cls, value: Any) -> set[str]:
+        keys: set[str] = set()
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                keys.add(str(key).strip().lower())
+                keys.update(cls._keys(item))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                keys.update(cls._keys(item))
+        return keys
+
+    def test_contract_e_probabilities_drive_the_stage1_probability_gate(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        parser = self.require_module("worker.hallusion.decision_tree", "parse_yes_no")
+        baseline_snapshot = copy.deepcopy(self.records_a)
+        vcd_snapshot = copy.deepcopy(self.records_d)
+        prediction_snapshot = copy.deepcopy(self.predictions)
+
+        routed = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            [],
+            policy="prob_gated_vcd",
+            tau=0.5,
+        )
+        by_id = {record["sample_id"]: record for record in routed}
+        prediction_by_id = {record["sample_id"]: record for record in self.predictions}
+
+        self.assertEqual(len(routed), len(self.records_a))
+        for baseline in self.records_a:
+            decision = by_id[baseline["sample_id"]]["routing_decision"]
+            prediction = prediction_by_id[baseline["sample_id"]]
+            if int(baseline["visual_input"]) == 0:
+                expected = ("baseline", "v0_preserved")
+            elif baseline["status"] != "completed":
+                expected = ("baseline", "technical_error")
+            elif parser.parse_yes_no(baseline["raw_response"]) is None:
+                expected = ("baseline", "format_violation")
+            elif prediction["p_hallucination"] is None:
+                expected = ("baseline", "prob_unavailable")
+            elif float(prediction["p_hallucination"]) >= 0.5:
+                expected = ("vcd", "prob_above_tau")
+            else:
+                expected = ("baseline", "prob_below_tau")
+            self.assertEqual(
+                (decision["selected_source"], decision["reason_code"]),
+                expected,
+                baseline["sample_id"],
+            )
+
+        self.assertEqual(self.records_a, baseline_snapshot)
+        self.assertEqual(self.records_d, vcd_snapshot)
+        self.assertEqual(self.predictions, prediction_snapshot)
+        self.assertTrue(self.FORBIDDEN.isdisjoint(self._keys(routed)))
+
+    def test_router_output_is_invariant_to_injected_ground_truth_fields(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        clean = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            self.ocr_results,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+
+        dirty_a = copy.deepcopy(self.records_a)
+        dirty_d = copy.deepcopy(self.records_d)
+        dirty_predictions = copy.deepcopy(self.predictions)
+        dirty_ocr = copy.deepcopy(self.ocr_results)
+        for record in dirty_a:
+            record["gt_answer"] = "1"
+            record["reference"] = "poisoned"
+            record["runtime"]["reference"] = "poisoned"
+        for record in dirty_d:
+            record["gt_answer_details"] = "poisoned"
+            record["runtime"]["ground_truth"] = "poisoned"
+        for record in dirty_predictions:
+            record["reference_answer"] = "poisoned"
+            record["signals"]["label"] = "poisoned"
+        for record in dirty_ocr:
+            record["ground_truth_answer"] = "poisoned"
+
+        dirty = router.route_records(
+            dirty_a,
+            dirty_d,
+            dirty_predictions,
+            dirty_ocr,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+
+        self.assertEqual(dirty, clean)
+        self.assertTrue(self.FORBIDDEN.isdisjoint(self._keys(dirty)))
+
+    def test_ocr_override_contract_flips_only_the_routed_copy(self) -> None:
+        router = self.require_module("worker.hallusion.mitigation_router", "route_records")
+        baseline = next(
+            record for record in self.records_a if record["sample_id"] == "hb-VS-ocr-1-1-0-v1"
+        )
+        baseline_snapshot = copy.deepcopy(baseline)
+
+        routed = router.route_records(
+            self.records_a,
+            self.records_d,
+            self.predictions,
+            self.ocr_results,
+            policy="hybrid_ocr_selective_vcd",
+            tau=0.5,
+            ocr_mode="override",
+        )
+        row = next(record for record in routed if record["sample_id"] == baseline["sample_id"])
+
+        self.assertEqual(row["routing_decision"]["selected_source"], "ocr_override")
+        self.assertEqual(row["routing_decision"]["reason_code"], "ocr_contradicted_override")
+        self.assertFalse(row["routing_decision"]["vcd_invoked"])
+        self.assertIsNone(row["yes_no_probs"])
+        self.assertNotEqual(row["raw_response"], baseline["raw_response"])
+        self.assertEqual(baseline, baseline_snapshot)
+
+
+class TestClassifyOcrEvidenceTier(_ModuleContractMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.records_a = build_fixture_contract_a()
+        cls.by_id = {record["sample_id"]: record for record in cls.records_a}
+
+    def _record(
+        self,
+        root: Path,
+        *,
+        sample_id: str,
+        question: str,
+        response: str,
+        relative_path: str,
+    ) -> dict[str, Any]:
+        record = copy.deepcopy(self.by_id[sample_id])
+        target = root / relative_path
+        _write_png(target, size=400, rgb=_token_rgb(relative_path))
+        record.update(
+            {
+                "question": question,
+                "prompt": f"{question}\nAnswer with Yes or No only.",
+                "raw_response": response,
+                "image_ref": relative_path,
+                "image_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            }
+        )
+        return record
+
+    def _chain(
+        self,
+        tmp: str,
+        *,
+        sample_id: str,
+        question: str,
+        response: str,
+        parsed_base: str,
+        name: str,
+        line_specs: Sequence[tuple[str, Sequence[Sequence[int]]]],
+    ) -> tuple[dict[str, Any], tuple[str, str | None, dict[str, Any] | None]]:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "OcrLine",
+            "detect_ocr",
+            "classify_ocr_evidence_tier",
+        )
+        root = Path(tmp) / "images"
+        record = self._record(
+            root,
+            sample_id=sample_id,
+            question=question,
+            response=response,
+            relative_path=f"{name}.png",
+        )
+        lines = [module.OcrLine(text, 0.95, list(bbox)) for text, bbox in line_specs]
+        ocr_row = module.detect_ocr(
+            [record],
+            _FakeOcrBackend(lines),
+            Path(tmp) / "cache" / name,
+            image_root=root,
+        )[0]
+        tier = module.classify_ocr_evidence_tier(ocr_row, parsed_base)
+        return ocr_row, tier
+
+    @staticmethod
+    def _row(line: str, y: int, x: int = 0) -> tuple[str, list[list[int]]]:
+        return line, [[x, y], [x + 80, y], [x + 80, y + 15], [x, y + 15]]
+
+    def test_guards_return_none_for_out_of_scope_or_malformed_rows(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        base: dict[str, Any] = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": [{"text": "H2O", "confidence": 0.95, "bbox": []}],
+            "finding": {"claim": "OCR evidence for explicit target 'h2o' is supported."},
+        }
+        none = ("none", None, None)
+
+        self.assertEqual(module.classify_ocr_evidence_tier(None, "yes"), none)
+        self.assertEqual(module.classify_ocr_evidence_tier(base, None), none)
+        self.assertEqual(module.classify_ocr_evidence_tier(base, "uncertain"), none)
+
+        for key, bad_value in (
+            ("subcategory", "chart"),
+            ("subcategory", "map"),
+            ("visual_input", 0),
+            ("visual_input", 3),
+            ("visual_input", True),
+            ("status", "uncertain"),
+            ("verdict", "uncertain"),
+            ("evidence_lines", []),
+        ):
+            row = dict(base)
+            row[key] = bad_value
+            self.assertEqual(
+                module.classify_ocr_evidence_tier(row, "yes"),
+                none,
+                f"{key}={bad_value!r}",
+            )
+
+    def test_cross_lock_table_row_pair_and_numeric_range(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            question = (
+                "According to the information provided in the table, "
+                'does Taylor Swift release the album "Midnights"?'
+            )
+            same_lines = [
+                self._row("Taylor Swift", 100),
+                self._row("Midnights", 100, x=200),
+            ]
+            diff_lines = [
+                self._row("Taylor Swift", 100),
+                self._row("Midnights", 220, x=200),
+            ]
+            same_ocr, same_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question=question,
+                response="Yes",
+                parsed_base="yes",
+                name="table-same",
+                line_specs=same_lines,
+            )
+            diff_ocr, diff_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-table-3-1-0-v1",
+                question=question,
+                response="Yes",
+                parsed_base="yes",
+                name="table-diff",
+                line_specs=diff_lines,
+            )
+
+            range_question = "Does the number range from 3.14 to 3.15?"
+            true_ocr, true_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=range_question,
+                response="Yes",
+                parsed_base="yes",
+                name="range-true",
+                line_specs=[self._row("3.14", 100)],
+            )
+            false_ocr, false_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=range_question,
+                response="Yes",
+                parsed_base="yes",
+                name="range-false",
+                line_specs=[self._row("3.20", 100)],
+            )
+
+        self.assertEqual(same_ocr["verdict"], "supported")
+        self.assertEqual(diff_ocr["verdict"], "contradicted")
+        self.assertEqual(same_tier[0], "structural_positive")
+        self.assertEqual(same_tier[1], "yes")
+        self.assertEqual(diff_tier[0], "structural_positive")
+        self.assertEqual(diff_tier[1], "no")
+        self.assertEqual(same_tier[2]["rule"], "structural_numeric_table")
+        self.assertEqual(true_ocr["verdict"], "supported")
+        self.assertEqual(false_ocr["verdict"], "contradicted")
+        self.assertEqual(true_tier[0], "structural_positive")
+        self.assertEqual(true_tier[1], "yes")
+        self.assertEqual(false_tier[0], "structural_positive")
+        self.assertEqual(false_tier[1], "no")
+
+    def test_cross_lock_comparison_operators_are_structural(self) -> None:
+        cases = (
+            ("Is 100 larger than 50?", "Yes", "yes", "supported", True),
+            ("Is 100 smaller than 50?", "Yes", "yes", "contradicted", False),
+            ("Are 1000 and 999 equal?", "Yes", "yes", "contradicted", False),
+        )
+        for index, (question, response, parsed, verdict, expected_truth) in enumerate(cases):
+            with tempfile.TemporaryDirectory() as tmp:
+                ocr_row, tier = self._chain(
+                    tmp,
+                    sample_id="hb-VS-table-3-1-0-v1",
+                    question=question,
+                    response=response,
+                    parsed_base=parsed,
+                    name=f"comparison-{index}",
+                    line_specs=[
+                        self._row("100", 100) if "1000" not in question
+                        else self._row("1000", 100),
+                        self._row("50", 120) if "999" not in question
+                        else self._row("999", 120),
+                    ],
+                )
+                self.assertEqual(ocr_row["verdict"], verdict, question)
+                self.assertEqual(tier[0], "structural_positive", question)
+                self.assertEqual(tier[1], "yes" if expected_truth else "no", question)
+
+    def test_cross_lock_entity_found_and_negative_absence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entity_ocr, entity_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question=(
+                    "According to the poster, does this poster show the movie "
+                    "The Shawshank Redemption?"
+                ),
+                response="Yes",
+                parsed_base="yes",
+                name="entity-found",
+                line_specs=[self._row("The Shawshank Redemption", 100)],
+            )
+            absent_ocr, absent_tier = self._chain(
+                tmp,
+                sample_id="hb-VS-ocr-1-1-0-v1",
+                question="Does the sign show 'H2O'?",
+                response="No",
+                parsed_base="no",
+                name="target-absent",
+                line_specs=[self._row("CO2", 100)],
+            )
+
+        self.assertEqual(entity_ocr["verdict"], "supported")
+        self.assertEqual(entity_tier[0], "entity_positive")
+        self.assertEqual(entity_tier[1], "yes")
+        self.assertEqual(entity_tier[2]["rule"], "positive_presence")
+        self.assertEqual(absent_ocr["verdict"], "supported")
+        self.assertTrue(absent_ocr["evidence_lines"])
+        self.assertEqual(absent_tier, ("negative_absence", None, None))
+
+    def test_explicit_entity_containing_equal_or_operator_is_not_structural(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        for claim in (
+            "OCR evidence for explicit entity 'equal rights' is supported.",
+            "OCR evidence for explicit entity 'a > b' is supported.",
+            "OCR evidence for explicit target 'x == y' is supported.",
+        ):
+            row = {
+                "subcategory": "ocr",
+                "visual_input": 1,
+                "status": "evaluated",
+                "verdict": "supported",
+                "evidence_lines": [{"text": "equal rights", "confidence": 0.9, "bbox": []}],
+                "finding": {"claim": claim},
+            }
+            tier = module.classify_ocr_evidence_tier(row, "yes")
+            self.assertEqual(tier[0], "entity_positive", claim)
+            self.assertEqual(tier[1], "yes", claim)
+
+    def test_classify_is_anti_leakage_against_strict_no_gt_mapping(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.ocr_check",
+            "classify_ocr_evidence_tier",
+        )
+        row = {
+            "subcategory": "ocr",
+            "visual_input": 1,
+            "status": "evaluated",
+            "verdict": "supported",
+            "evidence_lines": [{"text": "H2O", "confidence": 0.95, "bbox": []}],
+            "finding": {"claim": "OCR evidence for explicit target 'h2o' is supported."},
+            "gt_answer": "poisoned",
+            "reference": "poisoned",
+            "label": "poisoned",
+        }
+        wrapped = _NoGroundTruthMapping(row)
+        self.assertEqual(
+            module.classify_ocr_evidence_tier(wrapped, "yes"),
+            module.classify_ocr_evidence_tier(
+                {key: value for key, value in row.items() if key not in {"gt_answer", "reference", "label"}},
+                "yes",
+            ),
+        )
+
+
+class TestStage2ReviewPackU5(_ModuleContractMixin, unittest.TestCase):
+    MITIGATION_COLUMNS = (
+        "sample_id",
+        "model_id",
+        "bucket",
+        "category",
+        "subcategory",
+        "visual_input",
+        "image_ref",
+        "question",
+        "baseline_pred",
+        "vcd_pred",
+        "stage1_pred",
+        "stage1_action",
+        "p_hallucination",
+        "data_quality_flag",
+        "human_verdict_after",
+        "evidence_note",
+        "fallback_suggestion",
+    )
+
+    def _mitigation_csv(self, path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
+        with path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(
+                handle, fieldnames=list(self.MITIGATION_COLUMNS), lineterminator="\n"
+            )
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        return path
+
+    @staticmethod
+    def _mitigation_row(sample_id: str, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "sample_id": sample_id,
+            "model_id": "microsoft/Phi-4-multimodal-instruct",
+            "bucket": "fixed",
+            "category": "VS",
+            "subcategory": "ocr",
+            "visual_input": "1",
+            "image_ref": f"datasets/hallusionbench/images/{sample_id}.png",
+            "question": f"Question for {sample_id}?",
+            "baseline_pred": "Yes",
+            "vcd_pred": "No",
+            "stage1_pred": "No",
+            "stage1_action": "pa2_ocr_grounded",
+            "p_hallucination": "0.7000",
+            "data_quality_flag": "",
+            "human_verdict_after": "real_fix",
+            "evidence_note": "The image shows the relevant evidence.",
+            "fallback_suggestion": "",
+        }
+        row.update(overrides)
+        return row
+
+    @staticmethod
+    def _routed(
+        sample_id: str,
+        zone: str,
+        *,
+        visual_input: int = 1,
+        subcategory: str = "ocr",
+        action_source: str | None = None,
+        vcd_invoked: bool = False,
+        pa2_invoked: bool = False,
+        verified_decision: str = "yes",
+        baseline_pred: str = "yes",
+        data_quality_flag: str | None = None,
+        status: str = "completed",
+    ) -> dict[str, Any]:
+        if action_source is None:
+            action_source = "guard_passthrough" if visual_input == 0 else "c1_dev_calibrated"
+        return {
+            "sample_id": sample_id,
+            "visual_input": visual_input,
+            "subcategory": subcategory,
+            "status": status,
+            "data_quality_flag": data_quality_flag,
+            "stage2_routing": {
+                "preset": "P13_PA2_ocr_table",
+                "action_source": action_source,
+                "verified_decision": verified_decision,
+                "baseline_pred": baseline_pred,
+                "risk_zone": zone,
+                "vcd_invoked": vcd_invoked,
+                "pa2_invoked": pa2_invoked,
+            },
+        }
+
+    def test_mitigation_summary_accepts_pa2_and_flags_v0_chart_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_mitigation_checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review = self._mitigation_csv(
+                root / "vu.csv",
+                [
+                    self._mitigation_row("ok-pa2"),
+                    self._mitigation_row(
+                        "v0-pa2",
+                        visual_input="0",
+                        subcategory="",
+                        stage1_action="pa2_ocr_grounded",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply PA-2 to v=0.",
+                    ),
+                    self._mitigation_row(
+                        "chart-pa2",
+                        subcategory="chart",
+                        stage1_action="pa2_ocr_grounded",
+                        human_verdict_after="new_regression",
+                        fallback_suggestion="Never apply PA-2 to chart.",
+                    ),
+                ],
+            )
+            report = module.summarize_mitigation_checks([("vu", review)], root / "summary")["report"]
+
+        self.assertEqual(report["overall"]["action_counts"]["pa2_ocr_grounded"], 3)
+        self.assertEqual(report["safety"]["v0_rows"], 1)
+        self.assertEqual(report["safety"]["v0_violations"], 1)
+        self.assertEqual(report["safety"]["chart_rows"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_action_violations"], 1)
+
+    def test_u5_summary_without_eval_map_is_detection_only(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed("v-verified", "GREEN_VERIFIED", action_source="ocr_u4_structural"),
+            self._routed("v-auto", "GREEN_AUTO_ACCEPT"),
+            self._routed("v-yellow", "YELLOW_MITIGATE"),
+            self._routed("v-red", "RED_NEEDS_REVIEW"),
+            self._routed("v-zero", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        report = module.summarize_u5_risk_zones(records)
+
+        self.assertEqual(report["mode"], "detection_only")
+        self.assertEqual(report["total_records"], 5)
+        self.assertEqual(
+            report["zone_counts"],
+            {
+                "GREEN_VERIFIED": 1,
+                "GREEN_AUTO_ACCEPT": 1,
+                "YELLOW_MITIGATE": 1,
+                "RED_NEEDS_REVIEW": 1,
+                "GUARD_UNTOUCHED": 1,
+            },
+        )
+        self.assertEqual(report["safety"]["v0_non_guard_violations"], 0)
+        self.assertEqual(report["safety"]["chart_ocr_or_pa2_violations"], 0)
+        self.assertTrue(report["safety"]["passed"])
+        self.assertIsNone(report["accuracy"])
+        self.assertIsNone(report["is_monotonic_green_ge_yellow_ge_red"])
+
+    def test_u5_summary_detects_guard_and_chart_violations(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed(
+                "bad-v0",
+                "GREEN_AUTO_ACCEPT",
+                visual_input=0,
+                action_source="c1_dev_calibrated",
+                vcd_invoked=True,
+            ),
+            self._routed(
+                "bad-chart",
+                "GREEN_VERIFIED",
+                subcategory="chart",
+                action_source="pa2_ocr_grounded_prompt",
+                pa2_invoked=True,
+            ),
+        ]
+        report = module.summarize_u5_risk_zones(records)
+
+        self.assertEqual(report["safety"]["v0_non_guard_violations"], 1)
+        self.assertEqual(report["safety"]["chart_ocr_or_pa2_violations"], 1)
+        self.assertFalse(report["safety"]["passed"])
+        self.assertEqual(report["safety"]["v0_violation_samples"], ["bad-v0"])
+        self.assertEqual(report["safety"]["chart_violation_samples"], ["bad-chart"])
+
+    def test_u5_summary_with_eval_map_computes_zone_accuracy_and_monotonicity(self) -> None:
+        module = self.require_module("worker.hallusion.review_pack", "summarize_u5_risk_zones")
+        records = [
+            self._routed("verified-1", "GREEN_VERIFIED", verified_decision="yes"),
+            self._routed("auto-1", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-2", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-3", "GREEN_AUTO_ACCEPT", verified_decision="yes"),
+            self._routed("auto-4", "GREEN_AUTO_ACCEPT", verified_decision="no"),
+            self._routed(
+                "auto-conflict",
+                "GREEN_AUTO_ACCEPT",
+                verified_decision="no",
+                data_quality_flag="source_label_conflict",
+            ),
+            self._routed("yellow-1", "YELLOW_MITIGATE", verified_decision="yes"),
+            self._routed("yellow-2", "YELLOW_MITIGATE", verified_decision="no"),
+            self._routed("red-1", "RED_NEEDS_REVIEW", verified_decision="yes"),
+            self._routed("red-2", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("red-3", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("red-4", "RED_NEEDS_REVIEW", verified_decision="no"),
+            self._routed("zero-1", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        gt = {
+            "verified-1": "yes",
+            "auto-1": "yes",
+            "auto-2": "yes",
+            "auto-3": "yes",
+            "auto-4": "yes",
+            "auto-conflict": "yes",
+            "yellow-1": "yes",
+            "yellow-2": "yes",
+            "red-1": "yes",
+            "red-2": "yes",
+            "red-3": "yes",
+            "red-4": "yes",
+            "zero-1": "yes",
+        }
+        splits = SplitAssignment(
+            schema_version="1.0",
+            seed=0,
+            dev_ratio=0.3,
+            group_to_split={},
+            sample_to_split={
+                record["sample_id"]: ("dev" if index < 4 else "test")
+                for index, record in enumerate(records)
+            },
+            dev_group_ids=(),
+            test_group_ids=(),
+            strata_summary={},
+        )
+        report = module.summarize_u5_risk_zones(records, eval_map=gt, splits=splits)
+
+        self.assertEqual(report["mode"], "evaluation")
+        overall = report["accuracy"]["overall"]
+        self.assertEqual(overall["GREEN_VERIFIED"]["accuracy"], 1.0)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["count"], 5)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["scored"], 4)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["correct"], 3)
+        self.assertEqual(overall["GREEN_AUTO_ACCEPT"]["accuracy"], 0.75)
+        self.assertEqual(overall["YELLOW_MITIGATE"]["accuracy"], 0.5)
+        self.assertEqual(overall["RED_NEEDS_REVIEW"]["accuracy"], 0.25)
+        self.assertEqual(overall["GUARD_UNTOUCHED"]["scored"], 0)
+        self.assertFalse(overall["GUARD_UNTOUCHED"]["count"])
+        self.assertIn("dev", report["accuracy"])
+        self.assertIn("test", report["accuracy"])
+        self.assertTrue(report["is_monotonic_green_ge_yellow_ge_red"])
+
+        non_monotonic = [
+            self._routed("v-1", "GREEN_VERIFIED", verified_decision="yes"),
+            self._routed("a-1", "GREEN_AUTO_ACCEPT", verified_decision="no"),
+            self._routed("y-1", "YELLOW_MITIGATE", verified_decision="yes"),
+            self._routed("r-1", "RED_NEEDS_REVIEW", verified_decision="no"),
+        ]
+        gt_non_monotonic = {
+            "v-1": "yes",
+            "a-1": "yes",
+            "y-1": "yes",
+            "r-1": "yes",
+        }
+        bad = module.summarize_u5_risk_zones(non_monotonic, eval_map=gt_non_monotonic)
+        self.assertFalse(bad["is_monotonic_green_ge_yellow_ge_red"])
+
+    def test_u5_cli_writes_json_and_markdown_summary(self) -> None:
+        module = self.require_module(
+            "worker.hallusion.review_pack",
+            "summarize_u5_risk_zones",
+            "main",
+        )
+        records = [
+            self._routed("v-auto", "GREEN_AUTO_ACCEPT"),
+            self._routed("v-zero", "GUARD_UNTOUCHED", visual_input=0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            routed = root / "routed.jsonl"
+            with routed.open("w", encoding="utf-8", newline="\n") as handle:
+                for record in records:
+                    handle.write(json.dumps(record) + "\n")
+            output_dir = root / "out"
+            module.main(
+                [
+                    "summarize-u5-risk-zones",
+                    "--routed",
+                    str(routed),
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+            json_path = output_dir / "u5_risk_zone_summary.json"
+            md_path = output_dir / "u5_risk_zone_summary.md"
+            self.assertTrue(json_path.is_file())
+            self.assertTrue(md_path.is_file())
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            markdown = md_path.read_text(encoding="utf-8")
+
+            self.assertEqual(payload["total_records"], 2)
+            self.assertEqual(payload["zone_counts"]["GREEN_AUTO_ACCEPT"], 1)
+            self.assertEqual(payload["zone_counts"]["GUARD_UNTOUCHED"], 1)
+            self.assertIn("U5 Risk Zone Summary", markdown)
+            self.assertIn("GREEN_AUTO_ACCEPT", markdown)
 
 
 if __name__ == "__main__":

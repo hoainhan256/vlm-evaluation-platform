@@ -139,8 +139,9 @@ export function App({
   }, [runId, caseId, filter]);
 
   const selected = cases.find((item) => item.sample_id === caseId) ?? null;
-  const canPreview = run?.source === 'worker' && run.run_id.startsWith('web-') &&
-    run.samples.some((sample) => sample.image_ref);
+  const canPreview = run?.source === 'worker'
+    && (run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-'))
+    && run.samples.some((sample) => sample.image_ref);
   const canDetect = runs?.some((item) => item.run_id === run?.run_id && item.can_detect);
   const archRuns = (runs ?? []).filter((item) => !archFilter || (item.architecture ?? classifyRunArchitecture(item)).group === archFilter);
   const modelOptions = new Map(archRuns.map(({ model }) => [model.id, model.label]));
@@ -222,8 +223,12 @@ export function App({
               </span>
               <select id="detect-arch-filter" value={archFilter} onChange={(event) => changeSelection(event.target.value, '', '')}>
                 <option value="">Tất cả ({runs.length})</option>
-                <option value="tri-jury">Kiến trúc Tri-Jury v1 ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
-                <option value="legacy">Hệ thống cũ ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group !== 'tri-jury').length})</option>
+                <option value="tri-jury">Kiến trúc Tri-Jury v1 · MMHal ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
+                <option value="hallusion">Bộ phát hiện HallusionBench ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion').length})</option>
+                <option value="legacy">Hệ thống cũ ({runs.filter((item) => {
+                  const group = (item.architecture ?? classifyRunArchitecture(item)).group;
+                  return group !== 'tri-jury' && group !== 'hallusion';
+                }).length})</option>
               </select>
             </div>
             <label className="run-select">
@@ -247,7 +252,7 @@ export function App({
             {runArchitecture && (
               <div className={`run-arch-strip is-${runArchitecture.tone}`}>
                 <span className={`arch-badge is-${runArchitecture.tone}`}>
-                  <UiIcon name={runArchitecture.group === 'tri-jury' ? 'shield' : 'layers'} size={16} />
+                  <UiIcon name={runArchitecture.group === 'tri-jury' ? 'shield' : runArchitecture.group === 'hallusion' ? 'scanEye' : 'layers'} size={16} />
                   {runArchitecture.badge}
                 </span>
                 <span className="run-arch-note">{runArchitecture.note}</span>
@@ -317,8 +322,12 @@ export function App({
                 </div>
               </section>
             )}
-            {detectMode && <DetectionSummary cases={cases}
-              errors={detection?.runId === run.run_id ? detection.errors : []} onInspect={inspectFinding} />}
+            {detectMode && <DetectionSummary
+              cases={cases}
+              errors={detection?.runId === run.run_id ? detection.errors : []}
+              hallusionSummary={detection?.runId === run.run_id ? detection.hallusionSummary : null}
+              onInspect={inspectFinding}
+            />}
 
             <div className={`workspace${detectMode ? '' : ' results-workspace'}`}>
               <CaseList

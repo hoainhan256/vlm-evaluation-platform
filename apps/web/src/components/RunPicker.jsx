@@ -9,7 +9,11 @@ function optionText(item) {
 
 export function RunPicker({ runs, value, onChange }) {
   const triJuryRuns = runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury');
-  const legacyRuns = runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group !== 'tri-jury');
+  const hallusionRuns = runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion');
+  const legacyRuns = runs.filter((item) => {
+    const group = (item.architecture ?? classifyRunArchitecture(item)).group;
+    return group !== 'tri-jury' && group !== 'hallusion';
+  });
 
   return (
     <div className="run-select">
@@ -21,6 +25,13 @@ export function RunPicker({ runs, value, onChange }) {
         {triJuryRuns.length > 0 && (
           <optgroup label={`Kiến trúc Tri-Jury v1 · MMHal (${triJuryRuns.length})`}>
             {triJuryRuns.map((item) => (
+              <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
+            ))}
+          </optgroup>
+        )}
+        {hallusionRuns.length > 0 && (
+          <optgroup label={`Bộ phát hiện HallusionBench · D1+D2+OCR+U5 (${hallusionRuns.length})`}>
+            {hallusionRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}
           </optgroup>

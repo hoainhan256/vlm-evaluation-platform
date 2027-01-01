@@ -122,6 +122,25 @@ export const TOOLTIPS = {
     ],
   },
 
+  hallusionBackend: {
+    label: 'Chế độ phát hiện HallusionBench',
+    title: 'Chọn single_sample hay paired_audit trên HallusionBench?',
+    summary: 'Cả hai chế độ đều chạy hoàn toàn không dùng đáp án chuẩn (0% GT leakage) và bảo toàn các mẫu chỉ văn bản v=0.',
+    options: [
+      {
+        name: 'Xác suất đơn lẻ (single_sample)',
+        tag: 'D2 + OCR v2 · Thực tế',
+        when: 'Chấm xác suất ảo giác p_hallucination cho từng câu trả lời độc lập mà không cần biết ảnh đối chứng đi cặp. Phù hợp nhất với ngữ cảnh suy luận thực tế.',
+      },
+      {
+        name: 'Kiểm toán cặp ảnh (paired_audit)',
+        tag: 'D1 + D2 + OCR v2 · Đầy đủ nhất',
+        when: 'Kết hợp thêm kiểm tra tính bất biến giữa ảnh gốc và ảnh biến đổi (v=1/v=2) để phát hiện mô hình trả lời y hệt bất chấp ảnh đã thay đổi.',
+      },
+    ],
+    tip: 'Hai chế độ lưu vào 2 file sidecar riêng nên bạn có thể chuyển xem song song ở thanh Lịch sử kết quả Detect.',
+  },
+
   mmhalBackend: {
     label: 'Giám khảo phân xử (Tri-Jury v1)',
     title: 'Chọn giám khảo phân xử cho Tri-Jury v1',
@@ -257,28 +276,38 @@ export const TOOLTIPS = {
   runPicker: {
     label: 'Lượt chạy',
     title: 'Chọn lượt benchmark đã lưu',
-    summary: 'Danh sách được chia sẵn thành 2 nhóm: Kiến trúc Tri-Jury v1 (MMHal-Bench) và Hệ thống cũ (POPE, HOPE, MMMU-Pro...).',
+    summary: 'Danh sách được chia sẵn thành 3 nhóm: Kiến trúc Tri-Jury v1 (MMHal-Bench), Bộ phát hiện HallusionBench (D1+D2+OCR+U5) và Hệ thống cũ.',
     options: [
       {
         name: 'Nhóm Kiến trúc Tri-Jury v1 (MMHal)',
-        tag: 'Kiến trúc mới',
-        when: 'Các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch kèm hộp tọa độ GroundingDINO. Nhãn trong ngoặc vuông cho biết đã chạy bao nhiêu mẫu (API hay Cục bộ).',
+        tag: 'Câu hỏi mở',
+        when: 'Các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch kèm hộp tọa độ GroundingDINO. Hỗ trợ chạy GPU cục bộ, GPU Cloud (Kaggle/Colab) và Mô hình API.',
+      },
+      {
+        name: 'Nhóm Bộ phát hiện HallusionBench',
+        tag: 'D1 + D2 + OCR + U5',
+        when: 'Các lượt HallusionBench (cả lượt tạo trên web lẫn lượt hb-web-* trên đĩa) dùng bộ phát hiện xác suất không lộ đáp án chuẩn (0% GT leakage).',
       },
       {
         name: 'Nhóm Hệ thống cũ (tasks-v1)',
-        when: 'Các lượt benchmark nhị phân/trắc nghiệm (POPE, HOPE, MMMU-Pro) hoặc dữ liệu mẫu dùng cơ chế đối chiếu nhãn cũ.',
+        when: 'Các lượt benchmark nhị phân/trắc nghiệm khác (POPE, HOPE, MMMU-Pro) hoặc dữ liệu mẫu dùng cơ chế đối chiếu nhãn cũ.',
       },
     ],
   },
 
   architectureFilter: {
     label: 'Phân loại kiến trúc phát hiện',
-    title: 'Phân biệt Kiến trúc Tri-Jury v1 và Hệ thống cũ',
+    title: 'Phân biệt các hệ thống Detector trong cùng nền tảng',
     options: [
       {
-        name: 'Kiến trúc Tri-Jury v1',
-        tag: 'Mới · MMHal-Bench',
-        when: 'Lọc riêng các lượt MMHal-Bench hỗ trợ hoặc đã chạy Hội đồng 3 họ đoản mạch (Qwen3-VL-4B + InternVL3.5-8B + DINO + Gemma-4/Gemini).',
+        name: 'Kiến trúc Tri-Jury v1 (MMHal)',
+        tag: 'Câu hỏi mở',
+        when: 'Lọc riêng các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch (Qwen3-VL-4B + InternVL3.5-8B + DINO + Gemma-4 / Cloud GPU / API).',
+      },
+      {
+        name: 'Bộ phát hiện HallusionBench',
+        tag: 'D1 + D2 + OCR + U5',
+        when: 'Lọc riêng các lượt HallusionBench chạy bộ phát hiện xác suất single_sample / paired_audit kèm đối chứng cặp ảnh, OCR v2 và phân vùng U5.',
       },
       {
         name: 'Hệ thống cũ',
