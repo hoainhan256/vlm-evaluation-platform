@@ -2659,5 +2659,455 @@ class TestStage2CodeReviewFixes(unittest.TestCase):
                 run_hallusion_detection(bundle, backend="single_sample", artifacts_dir=art_dir)
 
 
+class TestStage3ACoreMitigation(unittest.TestCase):
+    def test_c1_bal_fitter_balances_imbalanced_dev_and_handles_empty(self) -> None:
+        from worker.hallusion.mitigation_router import _fit_best_bias, _fit_bias_c1_bal
+
+        self.assertEqual(_fit_bias_c1_bal([]), 0.0)
+
+        # Imbalanced dataset: 12 "no" rows around margin 0.2..1.6, 4 "yes" rows around margin 0.8..1.2.
+        # Raw accuracy fitter pushes b >= 1.75 (predicts all No -> TPR=0.0, TNR=1.0, aAcc=0.75, BalAcc=0.50).
+        # C1-Bal maximizes BalAcc(b) - 0.005*b^2 -> picks b around 0.75 (TPR=1.0, TNR>0.5, BalAcc>0.75).
+        pairs = (
+            [(0.10, "no"), (0.20, "no"), (0.30, "no"), (0.40, "no"), (0.50, "no"), (0.60, "no")]
+            + [(0.90, "no"), (1.00, "no"), (1.10, "no"), (1.20, "no"), (1.30, "no"), (1.40, "no")]
+            + [(0.85, "yes"), (0.95, "yes"), (1.05, "yes"), (1.15, "yes")]
+        )
+        b_raw = _fit_best_bias(pairs)
+        b_bal = _fit_bias_c1_bal(pairs)
+        self.assertGreaterEqual(b_raw, 1.50)
+        self.assertAlmostEqual(b_bal, 0.75, places=2)
+
+    def test_eb_pa2_shrinkage_formula_with_kappa_60(self) -> None:
+        from worker.hallusion.mitigation_router import EB_KAPPA_PA2, _shrink_pa2_bias_eb
+
+        self.assertEqual(EB_KAPPA_PA2, 60.0)
+        # At n == kappa == 60, shrunk estimate is exact midpoint of MLE and prior b_base.
+        self.assertAlmostEqual(_shrink_pa2_bias_eb(2.50, 1.00, n_pa2=60), 1.75, places=6)
+        # At n == 0, shrinks completely to b_base.
+        self.assertAlmostEqual(_shrink_pa2_bias_eb(2.50, 1.00, n_pa2=0), 1.00, places=6)
+        # At n == 180, weight on MLE is 180 / 240 = 0.75.
+        self.assertAlmostEqual(_shrink_pa2_bias_eb(2.50, 0.50, n_pa2=180), 2.00, places=6)
+
+    def test_stage3_vcd_margin_clamp_prevents_pm100_blowup(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import build_fixture_contract_a, build_fixture_contract_d
+        from worker.hallusion.mitigation_router import (
+            STAGE3_VCD_MARGIN_CLAMP,
+            route_stage3_records,
+        )
+
+        self.assertEqual(STAGE3_VCD_MARGIN_CLAMP, 8.0)
+        base = deepcopy(build_fixture_contract_a())
+        vcd = deepcopy(build_fixture_contract_d())
+        target = next(
+            r for r in base
+            if r["visual_input"] > 0 and r["subcategory"] not in {"ocr", "table"} and r["status"] == "completed"
+        )
+        target["raw_response"] = "Yes"
+        target["yes_no_probs"]["margin"] = 1.00  # m_cal = 1.00 - 0.50 = +0.50 (inside delta=1.5)
+        for v in vcd:
+            if v["sample_id"] == target["sample_id"]:
+                v["raw_response"] = "No"
+                v["yes_no_probs"]["margin"] = -100.0  # legacy VCD beta=0.1 LOG_PROB_FLOOR blowup
+                v["yes_no_probs"]["logit_yes"] = -100.0
+                v["yes_no_probs"]["logit_no"] = 0.0
+
+        params = {"b0": 0.0, "b_base": 0.50, "b_vcd": 0.0, "delta": 1.5, "b_pa2": 0.50}
+        routed = {
+            r["sample_id"]: r
+            for r in route_stage3_records(base, params, preset="S3_C1Bal_O_pos", vcd_records=vcd)
+        }
+        s3 = routed[target["sample_id"]]["stage2_routing"]
+        self.assertTrue(s3["vcd_invoked"])
+        # Clamped: 0.5 * (+0.50) + 0.5 * (-8.0 - 0.0) = -3.75 (NOT -49.75!)
+        self.assertAlmostEqual(s3["cal_score"], -3.75, places=6)
+        self.assertEqual(s3["verified_decision"], "no")
+
+    def test_stage3_format_violation_recovery_visual_only_and_low_mass_red_guard(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import build_fixture_contract_a
+        from worker.hallusion.mitigation_router import route_stage2_records, route_stage3_records
+
+        base = deepcopy(build_fixture_contract_a())
+        vis_rows = [
+            r for r in base
+            if r["visual_input"] > 0 and r["subcategory"] not in {"ocr", "table"} and r["status"] == "completed"
+        ]
+        v_hi, v_low = vis_rows[0], vis_rows[1]
+        v0_row = next(r for r in base if r["visual_input"] == 0 and r["status"] == "completed")
+
+        # (a) Visual format_violation with healthy prob mass -> recovered and GREEN_AUTO_ACCEPT
+        v_hi["raw_response"] = "I cannot be sure whether it is yes or no."
+        v_hi["yes_no_probs"] = {
+            "p_yes": 0.924142, "p_no": 0.075858,
+            "p_yes_raw": 0.80, "p_no_raw": 0.06,
+            "logit_yes": 2.50, "logit_no": 0.0, "margin": 2.50,
+        }
+        # (b) Visual format_violation with tiny prob mass (< 0.10) -> recovered decision BUT forced RED_NEEDS_REVIEW
+        v_low["raw_response"] = "Maybe something else entirely."
+        v_low["yes_no_probs"] = {
+            "p_yes": 0.924142, "p_no": 0.075858,
+            "p_yes_raw": 0.04, "p_no_raw": 0.01,
+            "logit_yes": 2.50, "logit_no": 0.0, "margin": 2.50,
+        }
+        # (c) v=0 format_violation -> NEVER recovered, strictly GUARD_UNTOUCHED
+        v0_row["raw_response"] = "Uncertain text only answer."
+        v0_row["yes_no_probs"] = {
+            "p_yes": 0.924142, "p_no": 0.075858,
+            "p_yes_raw": 0.80, "p_no_raw": 0.06,
+            "logit_yes": 2.50, "logit_no": 0.0, "margin": 2.50,
+        }
+
+        params = {"b0": 0.0, "b_base": 0.0, "b_vcd": 0.0, "delta": 0.0, "b_pa2": 0.0}
+        s3_map = {r["sample_id"]: r for r in route_stage3_records(base, params, preset="S3_C1Bal_O_pos")}
+        s2_map = {r["sample_id"]: r for r in route_stage2_records(base, params, preset="P13_Esel_O_pos")}
+
+        # Stage 3 recovers v_hi cleanly
+        r_hi = s3_map[v_hi["sample_id"]]
+        self.assertEqual(r_hi["raw_response"], "Yes")
+        self.assertEqual(r_hi["stage2_routing"]["action_source"], "format_violation_logit_recovery")
+        self.assertEqual(r_hi["stage2_routing"]["verified_decision"], "yes")
+        self.assertEqual(r_hi["stage2_routing"]["risk_zone"], "GREEN_AUTO_ACCEPT")
+        self.assertTrue(r_hi["stage2_routing"]["recovered_format_violation"])
+
+        # Stage 3 recovers v_low decision but forces RED_NEEDS_REVIEW due to low raw prob mass
+        r_low = s3_map[v_low["sample_id"]]
+        self.assertEqual(r_low["raw_response"], "Yes")
+        self.assertEqual(r_low["stage2_routing"]["verified_decision"], "yes")
+        self.assertEqual(r_low["stage2_routing"]["risk_zone"], "RED_NEEDS_REVIEW")
+        self.assertEqual(r_low["stage2_routing"]["guard_reason"], "format_violation_low_prob_mass")
+        self.assertTrue(r_low["stage2_routing"]["recovered_format_violation"])
+
+        # Stage 3 NEVER touches v=0 format_violation
+        r_v0 = s3_map[v0_row["sample_id"]]
+        self.assertEqual(r_v0["raw_response"], "Uncertain text only answer.")
+        self.assertEqual(r_v0["stage2_routing"]["action_source"], "guard_passthrough")
+        self.assertIsNone(r_v0["stage2_routing"]["verified_decision"])
+        self.assertEqual(r_v0["stage2_routing"]["risk_zone"], "GUARD_UNTOUCHED")
+
+        # Stage 2 legacy preset MUST stay untouched (does NOT recover v_hi or v_low)
+        self.assertIsNone(s2_map[v_hi["sample_id"]]["stage2_routing"]["verified_decision"])
+        self.assertEqual(s2_map[v_hi["sample_id"]]["stage2_routing"]["guard_reason"], "format_violation")
+
+    def test_stage3_report_invariants_aurc_zero_leakage_and_stage2_parity(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.mitigation_router import (
+            STAGE3_PRESETS,
+            build_stage2_mitigation_report,
+            build_stage3_mitigation_report,
+            route_stage3_records,
+        )
+        from worker.hallusion.schemas import _assert_no_forbidden_keys
+        from worker.hallusion.splits import build_group_splits
+
+        self.assertEqual(STAGE3_PRESETS, ("S3_C1Bal_O_pos", "S3_FastVCD_PA2"))
+        base = deepcopy(build_fixture_contract_a())
+        vcd = deepcopy(build_fixture_contract_d())
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+
+        rep2_before = build_stage2_mitigation_report(base, gt_map, splits, vcd_records=vcd, include_dev_oof=True)
+        rep3 = build_stage3_mitigation_report(base, gt_map, splits, vcd_records=vcd, include_dev_oof=True)
+        rep2_after = build_stage2_mitigation_report(base, gt_map, splits, vcd_records=vcd, include_dev_oof=True)
+
+        # Stage 2 legacy report is 100% unchanged
+        self.assertEqual(rep2_before, rep2_after)
+        self.assertEqual(rep3["stage"], "stage3a_core")
+        self.assertEqual(rep3["default_preset"], "S3_C1Bal_O_pos")
+        self.assertEqual(rep3["opt_in_preset"], "S3_FastVCD_PA2")
+        for preset in STAGE3_PRESETS:
+            for split_name in ("dev", "test", "full_honest"):
+                sl = rep3["presets"][preset][split_name]
+                self.assertEqual(sl["v0_violations"], 0)
+                self.assertEqual(sl["chart_ocr_or_pa2_violations"], 0)
+                self.assertGreaterEqual(sl["aurc"], 0.0)
+                self.assertLessEqual(sl["aurc"], 1.0)
+                self.assertGreaterEqual(sl["e_aurc"], 0.0)
+                self.assertLessEqual(sl["e_aurc"], sl["aurc"] + 1e-9)
+                self.assertIn("yes_rate", sl)
+
+            routed = route_stage3_records(base, rep3["dev_params"], preset=preset, vcd_records=vcd)
+            for row in routed:
+                _assert_no_forbidden_keys(row, f"stage3_routed[{row['sample_id']}]")
+
+    def test_stage3_cli_end_to_end_outputs_json_md_and_routed_jsonl(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_dataset_rows,
+        )
+        from worker.hallusion.mitigation_router import main
+        from worker.hallusion.schemas import _assert_no_forbidden_keys, read_jsonl, write_jsonl
+        from worker.hallusion.splits import build_group_splits, save_splits_json
+
+        base = build_fixture_contract_a()
+        vcd = build_fixture_contract_d()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_base = write_jsonl(tmp_dir / "base.jsonl", base)
+            p_vcd = write_jsonl(tmp_dir / "vcd.jsonl", vcd)
+            p_ds = tmp_dir / "hb.json"
+            p_ds.write_text(json.dumps(build_fixture_dataset_rows()), encoding="utf-8")
+            p_splits = save_splits_json(splits, tmp_dir / "splits.json")
+            out_json = tmp_dir / "s3.json"
+            out_md = tmp_dir / "s3.md"
+            out_routed = tmp_dir / "routed_s3.jsonl"
+            main([
+                "--stage3",
+                "--baseline", str(p_base),
+                "--vcd", str(p_vcd),
+                "--dataset", str(p_ds),
+                "--splits", str(p_splits),
+                "--output-json", str(out_json),
+                "--output-md", str(out_md),
+                "--routed-out", str(out_routed),
+                "--preset", "S3_FastVCD_PA2",
+            ])
+            rep = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(rep["stage"], "stage3a_core")
+            md = out_md.read_text(encoding="utf-8")
+            self.assertIn("S3_C1Bal_O_pos", md)
+            self.assertIn("S3_FastVCD_PA2", md)
+            self.assertIn("AURC", md)
+            routed_rows = read_jsonl(out_routed)
+            self.assertEqual(len(routed_rows), len(base))
+            for r in routed_rows:
+                _assert_no_forbidden_keys(r, f"cli_s3[{r['sample_id']}]")
+
+    def test_stage3_fmt_recovery_transitions_mcnemar_zero_gpu_and_fail_closed_mass(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.mitigation_router import (
+            _evaluate_stage3_slice,
+            _mcnemar_exact_two_sided,
+            route_stage3_records,
+        )
+        from worker.hallusion.decision_tree import classify_contract_a
+        from worker.hallusion.splits import build_group_splits
+
+        base = deepcopy(build_fixture_contract_a())
+        vcd = deepcopy(build_fixture_contract_d())
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+
+        # Normalize all completed visual rows so baseline predictions match calibrated margins (0 flips except format_violation).
+        for r in base:
+            if r["visual_input"] > 0 and r["status"] == "completed":
+                r["raw_response"] = "Yes"
+                r["yes_no_probs"] = {
+                    "p_yes": 0.99, "p_no": 0.01, "p_yes_raw": 0.95, "p_no_raw": 0.01,
+                    "logit_yes": 4.0, "logit_no": 0.0, "margin": 4.0,
+                }
+        vis_rows = [r for r in base if r["visual_input"] > 0 and r["status"] == "completed"]
+        # Turn 2 visual rows into format_violation: one recovers correctly (0->1), one recovers wrong (0->0).
+        r_good, r_bad = vis_rows[0], vis_rows[1]
+        gt_good = str(gt_map[r_good["sample_id"]]).strip().lower()
+        gt_bad = str(gt_map[r_bad["sample_id"]]).strip().lower()
+        # Pick margin sign matching gt_good and opposite gt_bad; put |margin| <= delta=1.5 to verify VCD is NOT invoked!
+        m_good = 0.8 if gt_good in {"1", "yes"} else -0.8
+        m_bad = -0.8 if gt_bad in {"1", "yes"} else 0.8
+        r_good["raw_response"] = "Unclear text answer"
+        r_good["yes_no_probs"] = {
+            "p_yes": 0.69, "p_no": 0.31, "p_yes_raw": 0.50, "p_no_raw": 0.25,
+            "logit_yes": m_good, "logit_no": 0.0, "margin": m_good,
+        }
+        # Missing p_yes_raw/p_no_raw on r_bad -> must fail closed to RED_NEEDS_REVIEW
+        r_bad["raw_response"] = "Maybe yes maybe no"
+        r_bad["yes_no_probs"] = {"p_yes": 0.69, "p_no": 0.31, "margin": m_bad}
+        # Also create 1 failed technical_error and 1 missing-margin format_violation -> neither recovered.
+        r_fail, r_nomargin = vis_rows[2], vis_rows[3]
+        r_fail["status"] = "failed"
+        r_fail["error"] = "oom"
+        r_fail["raw_response"] = None
+        r_fail["yes_no_probs"] = None
+        r_nomargin["raw_response"] = "Cannot decide"
+        r_nomargin["yes_no_probs"] = None
+
+        params = {"b0": 0.0, "b_base": 0.0, "b_vcd": 0.0, "delta": 1.5, "b_pa2": 0.0}
+        routed = route_stage3_records(base, params, preset="S3_FastVCD_PA2", vcd_records=vcd)
+        by_id = {r["sample_id"]: r for r in routed}
+
+        # Recovered format_violation must NEVER invoke VCD or PA-2 (0-GPU guarantee) and must clear yes_no_probs.
+        self.assertEqual(by_id[r_good["sample_id"]]["stage2_routing"]["action_source"], "format_violation_logit_recovery")
+        self.assertFalse(by_id[r_good["sample_id"]]["stage2_routing"]["vcd_invoked"])
+        self.assertFalse(by_id[r_good["sample_id"]]["stage2_routing"]["pa2_invoked"])
+        self.assertIsNone(by_id[r_good["sample_id"]]["yes_no_probs"])
+
+        # Missing raw prob mass on recovered format_violation fails closed to RED_NEEDS_REVIEW.
+        self.assertEqual(by_id[r_bad["sample_id"]]["stage2_routing"]["risk_zone"], "RED_NEEDS_REVIEW")
+        self.assertEqual(by_id[r_bad["sample_id"]]["stage2_routing"]["guard_reason"], "format_violation_low_prob_mass")
+        self.assertIsNone(by_id[r_bad["sample_id"]]["yes_no_probs"])
+
+        # Technical error and missing-margin format_violation stay unrecovered.
+        self.assertIsNone(by_id[r_fail["sample_id"]]["stage2_routing"]["verified_decision"])
+        self.assertEqual(by_id[r_fail["sample_id"]]["stage2_routing"]["guard_reason"], "technical_error")
+        self.assertIsNone(by_id[r_nomargin["sample_id"]]["stage2_routing"]["verified_decision"])
+        self.assertEqual(by_id[r_nomargin["sample_id"]]["stage2_routing"]["guard_reason"], "format_violation")
+
+        # Critical #1: recovered wrong format_violation is (0->0), NOT broken (1->0)!
+        base_causes, _ = classify_contract_a(base, gt_map, split_assignment=splits, strict_contract_a=False)
+        ev = _evaluate_stage3_slice(routed, base_causes, gt_map, splits, vcd_by_id={}, pa2_by_id={})
+        self.assertEqual(ev["fixed"], 1)
+        self.assertEqual(ev["broken"], 0)
+        self.assertEqual(ev["net"], 1)
+        self.assertEqual(ev["mcnemar_p"], _mcnemar_exact_two_sided(1, 0))
+        self.assertEqual(ev["recovered_format_correct"], 1)
+        self.assertEqual(ev["recovered_format_wrong"], 1)
+
+    def test_stage3_aurc_tie_invariance_and_low_mass_guard_ranking(self) -> None:
+        from worker.hallusion.mitigation_router import _compute_aurc_metrics
+
+        rows = [
+            {"sample_id": "s1", "visual_input": 1, "stage2_routing": {"risk_zone": "GREEN_VERIFIED", "cal_score": None, "guard_reason": None}},
+            {"sample_id": "s2", "visual_input": 1, "stage2_routing": {"risk_zone": "GREEN_AUTO_ACCEPT", "cal_score": 2.0, "guard_reason": None}},
+            {"sample_id": "s3", "visual_input": 1, "stage2_routing": {"risk_zone": "GREEN_AUTO_ACCEPT", "cal_score": 2.0, "guard_reason": None}},
+            {"sample_id": "s4", "visual_input": 1, "stage2_routing": {"risk_zone": "RED_NEEDS_REVIEW", "cal_score": 9.0, "guard_reason": "format_violation_low_prob_mass"}},
+        ]
+        causes = {
+            "s1": {"is_technical_error": False, "is_format_violation": False, "is_correct": True},
+            "s2": {"is_technical_error": False, "is_format_violation": False, "is_correct": True},
+            "s3": {"is_technical_error": False, "is_format_violation": False, "is_correct": False},
+            "s4": {"is_technical_error": False, "is_format_violation": False, "is_correct": False},
+        }
+        aurc_fwd, e_fwd = _compute_aurc_metrics(rows, causes)
+        aurc_rev, e_rev = _compute_aurc_metrics(list(reversed(rows)), causes)
+        # Must be strictly permutation-invariant on tied scores (s2 & s3 both at 2.0).
+        self.assertEqual(aurc_fwd, aurc_rev)
+        self.assertEqual(e_fwd, e_rev)
+        # Expected ordering: s1 (inf, err=0), {s2, s3} (tie 2.0, mean err=0.5 each), s4 (low_mass -> -1.0, err=1).
+        # Cumulative errors: [0, 0.5, 1.0, 2.0] -> risks: [0/1, 0.5/2, 1.0/3, 2.0/4] = [0.0, 0.25, 0.333333, 0.5]
+        # AURC = (0 + 0.25 + 1/3 + 0.5) / 4 = 0.270833
+        self.assertAlmostEqual(aurc_fwd, (0.0 + 0.25 + 1.0 / 3.0 + 0.5) / 4.0, places=5)
+
+    def test_stage3_pa2_eb_ocr_routing_dev_only_no_test_gt_and_numeric_validation(self) -> None:
+        from copy import deepcopy
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_ground_truth_map,
+        )
+        from worker.hallusion.mitigation_router import (
+            _clamp_vcd_margin,
+            _fit_bias_c1_bal,
+            _shrink_pa2_bias_eb,
+            build_stage3_mitigation_report,
+            render_stage3_mitigation_markdown,
+            route_stage3_records,
+        )
+        from worker.hallusion.splits import build_group_splits
+
+        base = deepcopy(build_fixture_contract_a())
+        gt_map = build_fixture_ground_truth_map()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+
+        # Build canonical PA-2 rows for visual ocr/table samples
+        pa2_rows = []
+        for r in base:
+            if r["visual_input"] > 0 and r["subcategory"] in {"ocr", "table"} and r["status"] == "completed":
+                p = deepcopy(r)
+                p["mode"] = "pa2_ocr_grounded"
+                p["ocr_lines_count"] = 2
+                p["ocr_tags"] = ["BODY", "BODY"]
+                p["yes_no_probs"]["margin"] = 1.25
+                p["yes_no_probs"]["logit_yes"] = 1.25
+                p["yes_no_probs"]["logit_no"] = 0.0
+                pa2_rows.append(p)
+
+        # eval_test=False MUST work even when Test ground-truth labels are completely omitted (proves 0% Test peek).
+        dev_only_gt = {sid: gt_map[sid] for sid in gt_map if splits.split_for_sample(sid) == "dev"}
+        rep_dev = build_stage3_mitigation_report(
+            base, dev_only_gt, splits, pa2_records=pa2_rows, include_dev_oof=False, eval_test=False
+        )
+        self.assertFalse(rep_dev["eval_test"])
+        self.assertNotIn("test", rep_dev["presets"]["S3_FastVCD_PA2"])
+        self.assertIn("dev", rep_dev["presets"]["S3_FastVCD_PA2"])
+        self.assertTrue(rep_dev["dev_params"]["pa2_dev_available"])
+        self.assertGreater(rep_dev["presets"]["S3_FastVCD_PA2"]["dev"]["pa2_invoked_count"], 0)
+        # Markdown for --dev-only --no-oof MUST still render an In-Sample Dev table (not header-only).
+        md_dev = render_stage3_mitigation_markdown(rep_dev)
+        self.assertIn("S3_FastVCD_PA2", md_dev)
+        self.assertIn("| `S3_C1Bal_O_pos` |", md_dev)
+
+        # Numeric validation guards
+        with self.assertRaises(ValueError):
+            _clamp_vcd_margin(1.0, limit=0.0)
+        with self.assertRaises(ValueError):
+            _clamp_vcd_margin(1.0, limit=float("nan"))
+        with self.assertRaises(ValueError):
+            _clamp_vcd_margin(True, limit=8.0)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            _shrink_pa2_bias_eb(1.0, 0.5, n_pa2=10, kappa=-1.0)
+        with self.assertRaises(ValueError):
+            _fit_bias_c1_bal([(1.0, "yes")], reg_lambda=-0.01)
+        with self.assertRaises(ValueError):
+            route_stage3_records(base, {"b_base": float("nan"), "b_vcd": 0.0, "delta": 0.0, "b_pa2": 0.0})
+        with self.assertRaises(ValueError):
+            route_stage3_records(base, {"b_base": True, "b_vcd": 0.0, "delta": 0.0, "b_pa2": 0.0})
+
+    def test_stage3_cli_validation_guards_dev_only_and_export_ids(self) -> None:
+        from worker.hallusion.fixtures import (
+            build_fixture_contract_a,
+            build_fixture_contract_d,
+            build_fixture_dataset_rows,
+        )
+        from worker.hallusion.mitigation_router import main
+        from worker.hallusion.schemas import write_jsonl
+        from worker.hallusion.splits import build_group_splits, save_splits_json
+
+        base = build_fixture_contract_a()
+        vcd = build_fixture_contract_d()
+        splits = build_group_splits(base, dev_ratio=0.30, seed=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_base = write_jsonl(tmp_dir / "base.jsonl", base)
+            p_vcd = write_jsonl(tmp_dir / "vcd.jsonl", vcd)
+            p_ds = tmp_dir / "hb.json"
+            p_ds.write_text(json.dumps(build_fixture_dataset_rows()), encoding="utf-8")
+            p_splits = save_splits_json(splits, tmp_dir / "splits.json")
+
+            # --stage2 --dev-only must error (never silently evaluate Frozen Test)
+            with self.assertRaises(SystemExit) as ctx_s2_dev:
+                main([
+                    "--stage2", "--dev-only",
+                    "--baseline", str(p_base), "--dataset", str(p_ds),
+                    "--splits", str(p_splits), "--output-json", str(tmp_dir / "bad1.json"),
+                ])
+            self.assertNotEqual(ctx_s2_dev.exception.code, 0)
+
+            # --stage2 --stage3 must error
+            with self.assertRaises(SystemExit) as ctx_both:
+                main([
+                    "--stage2", "--stage3",
+                    "--baseline", str(p_base), "--dataset", str(p_ds),
+                    "--splits", str(p_splits), "--output-json", str(tmp_dir / "bad2.json"),
+                ])
+            self.assertNotEqual(ctx_both.exception.code, 0)
+
+            # --stage3 --export-selective-vcd-ids MUST write the JSON file (not silently ignore it)
+            out_ids = tmp_dir / "s3_cand_ids.json"
+            main([
+                "--stage3", "--dev-only", "--no-oof",
+                "--baseline", str(p_base), "--vcd", str(p_vcd),
+                "--dataset", str(p_ds), "--splits", str(p_splits),
+                "--output-json", str(tmp_dir / "s3_dev.json"),
+                "--output-md", str(tmp_dir / "s3_dev.md"),
+                "--export-selective-vcd-ids", str(out_ids),
+            ])
+            self.assertTrue(out_ids.is_file())
+            cand_ids = json.loads(out_ids.read_text(encoding="utf-8"))
+            self.assertIsInstance(cand_ids, list)
+            self.assertIn("| `S3_C1Bal_O_pos` |", (tmp_dir / "s3_dev.md").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
