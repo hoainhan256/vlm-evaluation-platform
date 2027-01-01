@@ -227,18 +227,19 @@ class CloudGpuWorkerLoopbackTests(unittest.TestCase):
 
 
 class KaggleRestOneClickTests(unittest.TestCase):
-    def test_auth_header_supports_basic_and_kgat_bearer(self) -> None:
-        self.assertTrue(kaggle_client._auth_header("alice", "secret123").startswith("Basic "))
+    def test_auth_header_supports_basic_kgat_and_oauth_bearer(self) -> None:
+        self.assertTrue(kaggle_client._auth_header("alice", "0123456789abcdef0123456789abcdef").startswith("Basic "))
         self.assertEqual(kaggle_client._auth_header("alice", "KGAT_abc999"), "Bearer KGAT_abc999")
+        self.assertEqual(kaggle_client._auth_header("alice", "CfDJ8_oauth_token_example"), "Bearer CfDJ8_oauth_token_example")
 
     def test_verify_kaggle_credentials_success_and_401(self) -> None:
         def ok_http(method, url, headers, body, timeout):
-            self.assertEqual(method, "GET")
-            self.assertIn("/kernels/list", url)
+            self.assertEqual(method, "POST")
+            self.assertTrue(url.endswith("/ListKernels"))
             self.assertTrue(headers["Authorization"].startswith("Basic "))
-            return 200, b"[]"
+            return 200, b'{"kernels":[]}'
 
-        res = kaggle_client.verify_kaggle_credentials("alice", "key-ok", http_call=ok_http)
+        res = kaggle_client.verify_kaggle_credentials("alice", "0123456789abcdef0123456789abcdef", http_call=ok_http)
         self.assertEqual(res, {"ok": True, "username": "alice"})
 
         def bad_http(method, url, headers, body, timeout):
@@ -250,22 +251,22 @@ class KaggleRestOneClickTests(unittest.TestCase):
 
     def test_push_and_collect_respects_gpu_shape_and_gcs_signed_download(self) -> None:
         calls: list[tuple[str, str, dict, dict | None]] = []
-        status_seq = ["queued", "running", "complete"]
+        status_seq = ["QUEUED", "RUNNING", "COMPLETE"]
 
         def mock_http(method, url, headers, body, timeout):
             parsed_body = json.loads(body.decode("utf-8")) if body else None
             calls.append((method, url, dict(headers), parsed_body))
-            if url.endswith("/kernels/push"):
+            if url.endswith("/SaveKernel"):
                 self.assertEqual(parsed_body["machineShape"], "NvidiaTeslaP100")
-                self.assertEqual(parsed_body["accelerator"], "NvidiaTeslaP100")
+                self.assertNotIn("accelerator", parsed_body)
                 self.assertTrue(parsed_body["enableGpu"])
                 self.assertTrue(parsed_body["enableInternet"])
                 self.assertTrue(parsed_body["isPrivate"])
                 return 200, json.dumps({"versionNumber": 1}).encode("utf-8")
-            if "/kernels/status?" in url:
-                st = status_seq.pop(0) if status_seq else "complete"
+            if url.endswith("/GetKernelSessionStatus"):
+                st = status_seq.pop(0) if status_seq else "COMPLETE"
                 return 200, json.dumps({"status": st}).encode("utf-8")
-            if "/kernels/output?" in url:
+            if url.endswith("/ListKernelSessionOutput"):
                 return 200, json.dumps({
                     "files": [{"fileName": "vlm-result.json", "url": "https://storage.googleapis.com/kaggle-signed/vlm-result.json?sig=1"}]
                 }).encode("utf-8")
@@ -288,35 +289,55 @@ class KaggleRestOneClickTests(unittest.TestCase):
             [("s0", "How many cats?", "Three cats.", _sample_image())],
             gpu_type="NvidiaTeslaP100",
             username="alice",
-            key="secret-kaggle-key",
+            key="secret-kaggle-key-should-never-leak",
             poll_sec=0.0,
             http_call=mock_http,
         )
         self.assertIn("s0", res)
         self.assertEqual(res["s0"]["audit"]["reason"], "Kaggle P100")
         # Ensure API key was NEVER embedded into pushed notebook text
-        push_call = next(c for c in calls if c[1].endswith("/kernels/push"))
-        self.assertNotIn("secret-kaggle-key", push_call[3]["text"])
+        push_call = next(c for c in calls if c[1].endswith("/SaveKernel"))
+        self.assertNotIn("secret-kaggle-key-should-never-leak", push_call[3]["text"])
 
-    def test_run_judge_and_infer_on_kaggle_cpu_mode_disables_gpu(self) -> None:
+    def test_run_tri_jury_judge_and_infer_on_kaggle_single_kernel(self) -> None:
         def mock_http(method, url, headers, body, timeout):
-            if url.endswith("/kernels/push"):
+            if url.endswith("/SaveKernel"):
                 parsed = json.loads(body.decode("utf-8"))
-                self.assertFalse(parsed["enableGpu"])
-                self.assertNotIn("machineShape", parsed)
+                if "vlm-trijury-" in parsed["slug"]:
+                    self.assertTrue(parsed["enableGpu"])
+                    self.assertEqual(parsed["machineShape"], "NvidiaTeslaT4")
+                else:
+                    self.assertFalse(parsed["enableGpu"])
+                    self.assertNotIn("machineShape", parsed)
                 return 200, b'{"versionNumber": 1}'
-            if "/kernels/status?" in url:
-                return 200, b'{"status": "complete"}'
-            if "/kernels/output?" in url:
+            if url.endswith("/GetKernelSessionStatus"):
+                return 200, b'{"status": "COMPLETE"}'
+            if url.endswith("/ListKernelSessionOutput"):
                 return 200, b'{"files":[{"fileName":"vlm-result.json","url":"https://www.kaggle.com/api/v1/dl/vlm-result.json"}]}'
             if "/dl/vlm-result.json" in url:
                 self.assertIn("Authorization", headers)
                 return 200, json.dumps({
+                    "results": {
+                        "mmhal-000": {
+                            "audit": {"method": "mmhal-tri-jury-v1", "main": "wrong", "jury": {"final_flag": True, "route": "tie_break_flag"}},
+                            "findings": _contradicted_finding("mmhal-tri-jury-v1"),
+                        }
+                    },
                     "judge": "Kaggle CPU",
                     "scores": [{"sample_id": "mmhal-000", "score": 6, "explanation": "Great."}],
                     "outputs": [{"sample_id": "s1", "status": "completed", "response": "Yes", "error": None}],
                 }).encode("utf-8")
             raise AssertionError(f"Unexpected URL: {url}")
+
+        tj_out = kaggle_client.run_tri_jury_on_kaggle(
+            [("mmhal-000", "Q", "A", _sample_image())],
+            gpu_type="NvidiaTeslaT4",
+            username="bob",
+            key="CfDJ8_oauth_test",
+            poll_sec=0.0,
+            http_call=mock_http,
+        )
+        self.assertTrue(tj_out["mmhal-000"]["audit"]["jury"]["final_flag"])
 
         j_out = kaggle_client.run_judge_mmhal_on_kaggle(
             [{"sample_id": "mmhal-000", "question": "Q", "reference": "R", "response": "A", "image_content": ["cat"]}],

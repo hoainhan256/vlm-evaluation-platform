@@ -17,9 +17,10 @@ class Reader:
 
         opts = dict(cache_dir=os.getenv("VLM_HF_CACHE_DIR"), revision=MODELS[READER])
         self.processor = AutoProcessor.from_pretrained(READER, **opts)
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            opts.update(device_map={"": 0}, dtype=torch.bfloat16, quantization_config=BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16))
+        if torch.cuda.is_available():
+            dt = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            opts.update(device_map={"": 0}, dtype=dt, quantization_config=BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dt))
         else:
             opts.update(dtype=torch.float32)
         self.model = AutoModelForImageTextToText.from_pretrained(READER, **opts).eval()

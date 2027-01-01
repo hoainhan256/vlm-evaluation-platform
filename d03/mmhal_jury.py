@@ -828,6 +828,38 @@ def verify_batch(
 
     owned = models is None
     mgr = models or Models()
+
+    # Fast single-kernel Kaggle path when all 3 Tri-Jury slots run on Kaggle 1-Click
+    if (
+        mgr._cloud_dispatch is None
+        and mgr.slot_modes == {"v10": "cloud", "internvl": "cloud", "gemma4": "cloud"}
+        and str(mgr.cloud_config.get("platform") or "kaggle_api").strip().lower() == "kaggle_api"
+    ):
+        try:
+            remote_out = kaggle_client.run_tri_jury_on_kaggle(
+                batch,
+                gpu_type=str(mgr.cloud_config.get("gpu") or kaggle_client.DEFAULT_GPU_SHAPE),
+                username=mgr.cloud_config.get("username") or None,
+                key=mgr.cloud_config.get("key") or None,
+            )
+            combined: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+            for idx, (iid, _q, _a, img) in enumerate(batch, 1):
+                if on_progress:
+                    on_progress("gemma4", idx, len(batch), iid)
+                entry = remote_out.get(iid) or {}
+                aud = dict(entry.get("audit") or {})
+                fnd = [dict(f, detector_id=mgr.method_id) for f in (entry.get("findings") or [])]
+                aud["method"] = mgr.method_id
+                jury_meta = dict(aud.get("jury") or {})
+                jury_meta["slot_modes"] = dict(mgr.slot_modes)
+                jury_meta["slot_labels"] = dict(mgr.slot_labels)
+                aud["jury"] = jury_meta
+                combined[iid] = (aud, fnd)
+            return combined
+        finally:
+            if owned:
+                mgr.close()
+
     v10_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
     iv_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
     g4_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}

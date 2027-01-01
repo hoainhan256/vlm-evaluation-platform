@@ -5,11 +5,30 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeKaggleGpu } from '../../../shared/tasks.mjs';
 
-const KAGGLE_API_BASE = 'https://www.kaggle.com/api/v1';
+const KAGGLE_RPC_BASE = 'https://api.kaggle.com/v1/kernels.KernelsApiService';
 const KAGGLE_USER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const LEGACY_HEX_RE = /^[0-9a-f]{32}$/i;
 
 export function kaggleConfigFilePath() {
   return join(homedir(), '.kaggle', 'kaggle.json');
+}
+
+export function kaggleOAuthFilePath() {
+  return join(homedir(), '.kaggle', 'credentials.json');
+}
+
+export function readLocalOAuthFile() {
+  try {
+    const file = kaggleOAuthFilePath();
+    if (!existsSync(file)) return null;
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const username = String(parsed?.username || '').trim();
+    const key = String(parsed?.access_token || '').trim();
+    if (username && key) return { username, key };
+  } catch {
+    // Ignore unreadable ~/.kaggle/credentials.json
+  }
+  return null;
 }
 
 export function readLocalKaggleFile() {
@@ -30,6 +49,14 @@ export function resolveKaggleCredentials({ username = '', key = '', env = proces
   let user = String(username || env.VLM_KAGGLE_USERNAME || env.KAGGLE_USERNAME || '').trim();
   let secret = String(key || env.VLM_KAGGLE_KEY || env.KAGGLE_KEY || env.KAGGLE_API_TOKEN || '').trim();
   let source = user && secret ? (username || key ? 'request' : 'env') : null;
+  if (!user || !secret) {
+    const oauth = readLocalOAuthFile();
+    if (oauth) {
+      if (!user) user = oauth.username;
+      if (!secret) secret = oauth.key;
+      source = source || 'credentials_json';
+    }
+  }
   if (!user || !secret) {
     const local = readLocalKaggleFile();
     if (local) {
@@ -65,8 +92,11 @@ export async function saveKaggleCredentials({ username, key }) {
 }
 
 export function kaggleAuthHeader(username, key) {
-  if (String(key).startsWith('KGAT_')) return `Bearer ${key}`;
-  return `Basic ${Buffer.from(`${username}:${key}`, 'utf8').toString('base64')}`;
+  const secret = String(key || '');
+  if (secret.startsWith('KGAT_') || secret.startsWith('CfDJ') || (secret.length > 48 && !LEGACY_HEX_RE.test(secret))) {
+    return `Bearer ${secret}`;
+  }
+  return `Basic ${Buffer.from(`${username}:${secret}`, 'utf8').toString('base64')}`;
 }
 
 export async function verifyKaggleCredentials({
@@ -86,16 +116,18 @@ export async function verifyKaggleCredentials({
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    const response = await fetchImpl(`${KAGGLE_API_BASE}/kernels/list?mine=true&pageSize=1`, {
-      method: 'GET',
+    const response = await fetchImpl(`${KAGGLE_RPC_BASE}/ListKernels`, {
+      method: 'POST',
       headers: {
         Authorization: kaggleAuthHeader(creds.username, creds.key),
+        'Content-Type': 'application/json',
         Accept: 'application/json',
       },
+      body: JSON.stringify({ group: 'PROFILE', pageSize: 1 }),
       signal: controller.signal,
     });
     if (response.status === 401 || response.status === 403) {
-      const err = new Error('Kaggle Username hoặc API Key không đúng (HTTP 401/403). Tạo lại token tại kaggle.com/settings.');
+      const err = new Error('Kaggle Username hoặc API Key/Token không đúng hoặc đã hết hạn (HTTP 401/403).');
       err.status = 401;
       throw err;
     }
@@ -137,7 +169,7 @@ export async function runHubNotebookOnKaggleRest({
 }) {
   const creds = resolveKaggleCredentials({ username, key, env });
   if (!creds.configured) {
-    throw new Error('Thiếu Kaggle Username & API Key. Nhập trên giao diện web hoặc lưu file ~/.kaggle/kaggle.json.');
+    throw new Error('Thiếu Kaggle Username & API Key/OAuth. Nhập trên web hoặc đăng nhập Kaggle.');
   }
   const shape = normalizeKaggleGpu(gpuType, 'NvidiaTeslaT4');
   const enableGpu = shape !== 'None';
@@ -157,7 +189,7 @@ export async function runHubNotebookOnKaggleRest({
       isPrivate: true,
       enableGpu,
       enableInternet: true,
-      ...(enableGpu ? { machineShape: shape, accelerator: shape } : {}),
+      ...(enableGpu ? { machineShape: shape } : {}),
       datasetDataSources: [],
       competitionDataSources: [],
       kernelDataSources: [],
@@ -165,7 +197,7 @@ export async function runHubNotebookOnKaggleRest({
       categoryIds: [],
     };
     await setRemote({ notebook: fullSlug, version: null, gpu: shape, transport: 'kaggle_rest' });
-    const pushRes = await fetchImpl(`${KAGGLE_API_BASE}/kernels/push`, {
+    const pushRes = await fetchImpl(`${KAGGLE_RPC_BASE}/SaveKernel`, {
       method: 'POST',
       headers: { Authorization: auth, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(pushPayload),
@@ -188,9 +220,8 @@ export async function runHubNotebookOnKaggleRest({
 
   let phase = 'kaggle_waiting_status';
   await setPhase(phase);
-  const qs = new URLSearchParams({ userName: owner, kernelSlug }).toString();
-  const statusUrl = `${KAGGLE_API_BASE}/kernels/status?${qs}`;
-  const outputUrl = `${KAGGLE_API_BASE}/kernels/output?${qs}`;
+  const statusUrl = `${KAGGLE_RPC_BASE}/GetKernelSessionStatus`;
+  const outputUrl = `${KAGGLE_RPC_BASE}/ListKernelSessionOutput`;
   const deadline = Date.now() + timeoutMs;
   let failures = 0;
 
@@ -200,8 +231,9 @@ export async function runHubNotebookOnKaggleRest({
     let failureMessage = '';
     try {
       const res = await fetchImpl(statusUrl, {
-        method: 'GET',
-        headers: { Authorization: auth, Accept: 'application/json' },
+        method: 'POST',
+        headers: { Authorization: auth, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ userName: owner, kernelSlug }),
         signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -212,7 +244,7 @@ export async function runHubNotebookOnKaggleRest({
     } catch {
       failures += 1;
       if (failures >= 5) {
-        throw new Error('Không đọc được trạng thái Kaggle REST API. Kiểm tra lại kết nối và tài khoản Kaggle.');
+        throw new Error('Không đọc được trạng thái Kaggle API. Kiểm tra lại kết nối và tài khoản Kaggle.');
       }
     }
     const nextPhase = ['queued', 'pending'].includes(state) ? 'kaggle_queued'
@@ -221,7 +253,7 @@ export async function runHubNotebookOnKaggleRest({
       phase = nextPhase;
       await setPhase(phase);
     }
-    if (['error', 'failed', 'cancelled', 'canceled', 'cancelacknowledged'].includes(state)) {
+    if (['error', 'failed', 'cancelled', 'canceled', 'cancelacknowledged', 'cancel_acknowledged'].includes(state)) {
       throw new Error(
         `Notebook Kaggle thất bại${failureMessage ? `: ${failureMessage}` : '. Kiểm tra quota GPU 30h/tuần và xác minh số điện thoại Kaggle.'}`,
       );
@@ -229,8 +261,9 @@ export async function runHubNotebookOnKaggleRest({
     if (['complete', 'completed', 'succeeded'].includes(state)) {
       await setPhase('kaggle_downloading');
       const outRes = await fetchImpl(outputUrl, {
-        method: 'GET',
-        headers: { Authorization: auth, Accept: 'application/json' },
+        method: 'POST',
+        headers: { Authorization: auth, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ userName: owner, kernelSlug, pageSize: 100 }),
         signal,
       });
       if (!outRes.ok) throw new Error(`Không lấy được danh sách tệp kết quả từ Kaggle (HTTP ${outRes.status}).`);
@@ -263,5 +296,5 @@ export async function runHubNotebookOnKaggleRest({
     }
     await sleep(pollMs, undefined, { signal });
   }
-  throw new Error('Hết thời gian chờ Kaggle REST API.');
+  throw new Error('Hết thời gian chờ Kaggle API.');
 }

@@ -235,7 +235,13 @@ export function CloudGpuPanel({
                 <UiIcon name="check" size={16} />
                 <span>
                   Đã lưu sẵn tài khoản Kaggle: <strong>{savedKaggleUser}</strong>
-                  {status?.kaggle_source === 'kaggle_json' ? ' (từ ~/.kaggle/kaggle.json)' : status?.kaggle_source === 'env' ? ' (từ .env)' : ''}
+                  {status?.kaggle_source === 'credentials_json'
+                    ? ' (đã đăng nhập sẵn qua ~/.kaggle/credentials.json)'
+                    : status?.kaggle_source === 'kaggle_json'
+                      ? ' (từ ~/.kaggle/kaggle.json)'
+                      : status?.kaggle_source === 'env'
+                        ? ' (từ .env)'
+                        : ''}
                   {' — '}Chỉ cần chọn loại GPU ở trên rồi bấm chạy ngay bằng 1 nút! (Hoặc nhập tài khoản khác bên dưới nếu muốn đổi.)
                 </span>
               </div>

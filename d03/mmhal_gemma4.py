@@ -623,12 +623,19 @@ class Models:
         if hasattr(self.processor, "image_processor") and soft_tokens:
             self.processor.image_processor.max_soft_tokens = int(soft_tokens)
 
+        self.compute_dtype = (
+            torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+            else (torch.float16 if torch.cuda.is_available() else torch.float32)
+        )
+        dt = self.compute_dtype
+
         class _FastCPUEmbedding(nn.Module):
             def __init__(
                 self,
                 weight_cpu: torch.Tensor,
                 padding_idx: int | None = None,
                 out_device: str = "cuda:0",
+                out_dtype: torch.dtype = torch.bfloat16,
                 embed_scale: float | None = None,
             ):
                 super().__init__()
@@ -639,12 +646,13 @@ class Models:
                 )
                 self.padding_idx = padding_idx
                 self.out_device = out_device
+                self.out_dtype = out_dtype
                 self.embed_scale = embed_scale
                 self.num_embeddings, self.embedding_dim = self.weight.shape
 
             def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
                 out = F.embedding(input_ids.to("cpu"), self.weight, self.padding_idx).to(
-                    self.out_device, non_blocking=True
+                    self.out_device, dtype=self.out_dtype, non_blocking=True
                 )
                 if self.embed_scale is not None:
                     out = out * self.embed_scale
@@ -653,7 +661,7 @@ class Models:
         class _FastCPULMHead(nn.Module):
             """Exact unquantized bfloat16 CPU lm_head for logits_to_keep=1 (zero NF4 corruption + frees 546 MiB VRAM)."""
 
-            def __init__(self, weight_cpu: torch.Tensor, out_device: str = "cuda:0"):
+            def __init__(self, weight_cpu: torch.Tensor, out_device: str = "cuda:0", out_dtype: torch.dtype = torch.bfloat16):
                 super().__init__()
                 self.register_buffer(
                     "weight",
@@ -661,18 +669,19 @@ class Models:
                     persistent=False,
                 )
                 self.out_device = out_device
+                self.out_dtype = out_dtype
 
             def forward(self, x: torch.Tensor) -> torch.Tensor:
                 out = F.linear(x.to("cpu", dtype=torch.bfloat16), self.weight)
-                return out.to(self.out_device, non_blocking=True)
+                return out.to(self.out_device, dtype=self.out_dtype, non_blocking=True)
 
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        if torch.cuda.is_available():
             torch.set_num_threads(max(4, min(8, os.cpu_count() or 8)))
             qcfg = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
-                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_compute_dtype=dt,
                 llm_int8_enable_fp32_cpu_offload=True,
             )
             dmap = {
@@ -688,7 +697,7 @@ class Models:
                 load_target,
                 config=cfg,
                 device_map=dmap,
-                dtype=torch.bfloat16,
+                dtype=dt,
                 quantization_config=qcfg,
                 attn_implementation="sdpa",
                 low_cpu_mem_usage=True,
@@ -710,13 +719,13 @@ class Models:
             )
             remove_hook_from_module(emb)
             self.model.model.language_model.embed_tokens = _FastCPULMHead_emb = _FastCPUEmbedding(
-                w_emb, padding_idx=getattr(emb, "padding_idx", None), out_device="cuda:0", embed_scale=scale_val
+                w_emb, padding_idx=getattr(emb, "padding_idx", None), out_device="cuda:0", out_dtype=dt, embed_scale=scale_val
             )
 
             # Share exact unquantized bfloat16 CPU tensor with tied _FastCPULMHead (0 extra RAM, 0 MiB VRAM, exact logits!)
             lm = self.model.lm_head
             remove_hook_from_module(lm)
-            self.model.lm_head = _FastCPULMHead(_FastCPULMHead_emb.weight, out_device="cuda:0")
+            self.model.lm_head = _FastCPULMHead(_FastCPULMHead_emb.weight, out_device="cuda:0", out_dtype=dt)
             del emb, lm, w_emb
             gc.collect()
             torch.cuda.empty_cache()
@@ -808,7 +817,7 @@ class Models:
             for k, v in list(inputs.items()):
                 if self.torch.is_tensor(v):
                     if k == "pixel_values":
-                        inputs[k] = v.to("cuda:0", dtype=self.torch.bfloat16)
+                        inputs[k] = v.to("cuda:0", dtype=self.compute_dtype)
                     else:
                         inputs[k] = v.to("cuda:0")
 

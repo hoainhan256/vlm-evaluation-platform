@@ -458,11 +458,16 @@ class Models:
                 **vlm_shared,
             )
 
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        self.compute_dtype = (
+            torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+            else (torch.float16 if torch.cuda.is_available() else torch.float32)
+        )
+        if torch.cuda.is_available():
             from accelerate.hooks import remove_hook_from_module
             import bitsandbytes as bnb
             import torch.nn as nn
             import torch.nn.functional as F
+            dt = self.compute_dtype
 
             class _FastCPUEmbedding(nn.Module):
                 def __init__(
@@ -471,6 +476,7 @@ class Models:
                     padding_idx: int | None = None,
                     embed_scale: float | None = None,
                     out_device: str = "cuda:0",
+                    out_dtype: torch.dtype = torch.bfloat16,
                 ):
                     super().__init__()
                     self.register_buffer(
@@ -481,13 +487,14 @@ class Models:
                     self.padding_idx = padding_idx
                     self.embed_scale = embed_scale
                     self.out_device = out_device
+                    self.out_dtype = out_dtype
                     self.num_embeddings, self.embedding_dim = self.weight.shape
 
                 def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
                     out = F.embedding(input_ids.to("cpu"), self.weight, self.padding_idx)
                     if self.embed_scale is not None:
                         out = out * self.embed_scale
-                    return out.to(self.out_device, non_blocking=True)
+                    return out.to(self.out_device, dtype=self.out_dtype, non_blocking=True)
 
             if self.backend == "gemma3":
                 # Zero-spill 12B load: keep 1.92 GiB embed_tokens on CPU + NF4-quantized 480 MiB lm_head on CUDA (~6.0 GiB base!)
@@ -504,7 +511,7 @@ class Models:
                     self.repo_id,
                     config=cfg,
                     device_map=dmap,
-                    dtype=torch.bfloat16,
+                    dtype=dt,
                     attn_implementation="sdpa",
                     low_cpu_mem_usage=True,
                     **vlm_shared,
@@ -520,10 +527,10 @@ class Models:
                 remove_hook_from_module(emb)
                 remove_hook_from_module(self.model.lm_head)
                 self.model.model.language_model.embed_tokens = _FastCPUEmbedding(
-                    w_cpu, padding_idx=emb.padding_idx, embed_scale=embed_scale, out_device="cuda:0"
+                    w_cpu, padding_idx=emb.padding_idx, embed_scale=embed_scale, out_device="cuda:0", out_dtype=dt
                 )
                 lm_q = bnb.nn.Linear4bit(
-                    w_cpu.shape[1], w_cpu.shape[0], bias=False, compute_dtype=torch.bfloat16, quant_type="nf4", compress_statistics=True
+                    w_cpu.shape[1], w_cpu.shape[0], bias=False, compute_dtype=dt, quant_type="nf4", compress_statistics=True
                 )
                 lm_q.weight = bnb.nn.Params4bit(w_cpu.clone(), requires_grad=False, quant_type="nf4", compress_statistics=True)
                 self.model.lm_head = lm_q.to("cuda:0")
@@ -535,7 +542,7 @@ class Models:
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
-                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_compute_dtype=dt,
                     llm_int8_enable_fp32_cpu_offload=True,
                 )
                 if self.backend == "internvl":
@@ -563,7 +570,7 @@ class Models:
                     self.repo_id,
                     config=cfg,
                     device_map=dmap,
-                    dtype=torch.bfloat16,
+                    dtype=dt,
                     quantization_config=qcfg,
                     attn_implementation="sdpa",
                     low_cpu_mem_usage=True,
@@ -575,7 +582,7 @@ class Models:
                     w_cpu = hook.weights_map["weight"]
                     remove_hook_from_module(emb)
                     self.model.model.language_model.embed_tokens = _FastCPUEmbedding(
-                        w_cpu, padding_idx=emb.padding_idx, out_device="cuda:0"
+                        w_cpu, padding_idx=emb.padding_idx, out_device="cuda:0", out_dtype=dt
                     )
                     torch.cuda.empty_cache()
         else:
@@ -679,7 +686,7 @@ class Models:
             for k, v in list(inputs.items()):
                 if self.torch.is_tensor(v):
                     if k == "pixel_values":
-                        inputs[k] = v.to("cuda:0", dtype=self.torch.bfloat16)
+                        inputs[k] = v.to("cuda:0", dtype=self.compute_dtype)
                     else:
                         inputs[k] = v.to("cuda:0")
 

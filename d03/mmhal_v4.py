@@ -45,9 +45,10 @@ class Models:
         name, revision = next(iter(MODELS.items()))
         args = dict(revision=revision, cache_dir=os.getenv("VLM_HF_CACHE_DIR"))
         self.processor = AutoProcessor.from_pretrained(name, **args)
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            args.update(device_map={"": 0}, dtype=torch.bfloat16, quantization_config=BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16))
+        if torch.cuda.is_available():
+            dt = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            args.update(device_map={"": 0}, dtype=dt, quantization_config=BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dt))
         else:
             args.update(dtype=torch.float32)
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(name, **args).eval()

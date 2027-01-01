@@ -164,8 +164,8 @@ test('kaggle 1-click verify endpoint, pilot-detect kaggle_api secret isolation, 
   const seenAuth = [];
   const hubFetch = async (url, init) => {
     seenAuth.push({ url: String(url), auth: init?.headers?.Authorization });
-    if (String(url).includes('/kernels/list')) {
-      return Response.json([]);
+    if (String(url).endsWith('/ListKernels')) {
+      return Response.json({ kernels: [] });
     }
     return Response.json({ ok: false }, { status: 404 });
   };
@@ -248,14 +248,14 @@ test('kaggle 1-click verify endpoint, pilot-detect kaggle_api secret isolation, 
     let pushedBody = null;
     const restFetch = async (url, init) => {
       const s = String(url);
-      if (s.endsWith('/kernels/push')) {
+      if (s.endsWith('/SaveKernel')) {
         pushedBody = JSON.parse(init.body);
         return Response.json({ versionNumber: 2 });
       }
-      if (s.includes('/kernels/status?')) {
-        return Response.json({ status: 'complete' });
+      if (s.endsWith('/GetKernelSessionStatus')) {
+        return Response.json({ status: 'COMPLETE' });
       }
-      if (s.includes('/kernels/output?')) {
+      if (s.endsWith('/ListKernelSessionOutput')) {
         return Response.json({
           files: [{ fileName: 'benchmark-result.json', url: 'https://storage.googleapis.com/signed/benchmark-result.json' }],
         });
