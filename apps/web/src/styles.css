@@ -913,7 +913,81 @@ body { margin: 0; }
   border-color: #0284c7;
   background: #e0f2fe;
 }
+.app-shell .colab-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border: 1px solid #f59e0b;
+  border-radius: 10px;
+  background: linear-gradient(120deg, #fff7ed 0%, #fef3c7 100%);
+  color: #92400e;
+  font-size: .8rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+.app-shell .colab-open-btn:hover {
+  border-color: #d97706;
+  background: #fde68a;
+  color: #78350f;
+}
+.app-shell .kaggle-saved-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border: 1px solid #86efac;
+  border-left: 4px solid #16a34a;
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #14532d;
+  font-size: .83rem;
+}
+.app-shell .kaggle-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.app-shell .kaggle-actions-row button,
+.app-shell .kaggle-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.app-shell .kaggle-file-btn {
+  padding: 7px 13px;
+  border: 1px solid #7dd3fc;
+  border-radius: 10px;
+  background: #fff;
+  color: #0369a1;
+  font-size: .82rem;
+  font-weight: 650;
+}
+.app-shell .kaggle-file-btn:hover {
+  border-color: #0284c7;
+  background: #e0f2fe;
+}
+.app-shell .kaggle-save-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: .82rem;
+  color: #0c4a6e;
+  cursor: pointer;
+  user-select: none;
+}
+.app-shell .kaggle-save-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #0284c7;
+}
 .app-shell .cloud-gpu-panel .detect-api-grid {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   align-items: end;
 }
 .app-shell .cloud-ping-row {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../src/app.js';
 import { buildCloudNotebook } from '../src/cloud-gpu.js';
+import { runHubNotebookOnKaggleRest } from '../src/kaggle-api.js';
 import { createPilotDetector } from '../src/pilot-detect.js';
 import { fixtureStore } from '../src/store.js';
 
@@ -156,5 +157,137 @@ test('pilot-detect passes per-slot Local/Cloud/API modes cleanly without leaking
     assert.deepEqual(saved.slot_modes, { v10: 'cloud', internvl: 'cloud', gemma4: 'api' });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('kaggle 1-click verify endpoint, pilot-detect kaggle_api secret isolation, and hub REST runner', async (t) => {
+  const seenAuth = [];
+  const hubFetch = async (url, init) => {
+    seenAuth.push({ url: String(url), auth: init?.headers?.Authorization });
+    if (String(url).includes('/kernels/list')) {
+      return Response.json([]);
+    }
+    return Response.json({ ok: false }, { status: 404 });
+  };
+  const app = createApp(fixtureStore(), null, { hubFetch });
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const statusRes = await fetch(`${base}/api/cloud-gpu/status`);
+  const statusJson = await statusRes.json();
+  assert.equal(typeof statusJson.kaggle_api_configured, 'boolean');
+  assert.ok(Array.isArray(statusJson.kaggle_gpu_options));
+  assert.ok(statusJson.colab_direct_url.includes('colab.research.google.com'));
+
+  const verifyRes = await fetch(`${base}/api/cloud-gpu/kaggle/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'demo_user', key: 'KGAT_verify_token_123', save: false }),
+  });
+  assert.equal(verifyRes.status, 200);
+  const verifyJson = await verifyRes.json();
+  assert.equal(verifyJson.ok, true);
+  assert.equal(verifyJson.username, 'demo_user');
+  assert.equal(verifyJson.saved, false);
+  assert.equal(seenAuth[0].auth, 'Bearer KGAT_verify_token_123');
+
+  // Verify pilot-detect passes --cloud-platform kaggle_api & --cloud-gpu without leaking kaggle_key
+  const root = await mkdtemp(join(tmpdir(), 'kaggle-detect-'));
+  const hubDir = await mkdtemp(join(tmpdir(), 'kaggle-hub-'));
+  try {
+    const run = {
+      run_id: 'r-kaggle',
+      source: 'worker',
+      dataset: { id: 'mmhal' },
+      model: { id: 'smolvlm2' },
+      samples: [sample('mmhal-000', 'What color?', 'Blue.')],
+    };
+    const bytes = Buffer.from(JSON.stringify(run));
+    await mkdir(join(root, 'r-kaggle'));
+    await writeFile(join(root, 'r-kaggle', 'run-bundle.json'), bytes);
+
+    const calls = [];
+    const detector = createPilotDetector({
+      root,
+      invoke: async (args, opts) => {
+        calls.push({ args, extraEnv: opts?.extraEnv });
+        return JSON.stringify({
+          detector_id: 'mmhal-tri-jury-cloud-v1',
+          model_id: 'v10:kaggle-t4',
+          model_revision: 'kaggle-t4',
+          missing_inference_sample_ids: [],
+          rows: [{ sample_id: 'mmhal-000', audit: { main: 'correct' }, findings: [] }],
+        });
+      },
+    });
+    const secretKey = 'kaggle-super-secret-999';
+    const fp = createHash('sha256').update(bytes).digest('hex');
+    await detector.execute({ run, bytes, fingerprint: fp }, ['mmhal-000'], {
+      backend: 'tri-jury-cloud',
+      slot_modes: { v10: 'cloud', internvl: 'cloud', gemma4: 'cloud' },
+      cloud_platform: 'kaggle_api',
+      cloud_gpu: 'NvidiaTeslaP100',
+      kaggle_username: 'demo_user',
+      kaggle_key: secretKey,
+    });
+    const argStr = calls[0].args.join(' ');
+    assert.ok(argStr.includes('--cloud-platform kaggle_api'));
+    assert.ok(argStr.includes('--cloud-gpu NvidiaTeslaP100'));
+    assert.ok(!argStr.includes(secretKey), 'Kaggle key must NEVER appear in CLI args');
+    assert.equal(calls[0].extraEnv.VLM_KAGGLE_USERNAME, 'demo_user');
+    assert.equal(calls[0].extraEnv.VLM_KAGGLE_KEY, secretKey);
+
+    const sidecarRaw = await readFile(join(root, 'r-kaggle', 'd04-mmhal-tri-jury-cloud-v1.json'), 'utf8');
+    assert.ok(!sidecarRaw.includes(secretKey), 'Kaggle key must NEVER be persisted in sidecar');
+
+    // Verify runHubNotebookOnKaggleRest pushes GPU shape and downloads output cleanly
+    const phases = [];
+    const remotes = [];
+    let pushedBody = null;
+    const restFetch = async (url, init) => {
+      const s = String(url);
+      if (s.endsWith('/kernels/push')) {
+        pushedBody = JSON.parse(init.body);
+        return Response.json({ versionNumber: 2 });
+      }
+      if (s.includes('/kernels/status?')) {
+        return Response.json({ status: 'complete' });
+      }
+      if (s.includes('/kernels/output?')) {
+        return Response.json({
+          files: [{ fileName: 'benchmark-result.json', url: 'https://storage.googleapis.com/signed/benchmark-result.json' }],
+        });
+      }
+      if (s.includes('storage.googleapis.com')) {
+        assert.equal(init.headers?.Authorization, undefined, 'Signed GCS download must omit Kaggle Authorization header');
+        return Response.json({ run_id: 'web-test123', status: 'completed', samples: [] });
+      }
+      return Response.json({}, { status: 404 });
+    };
+    const outPath = await runHubNotebookOnKaggleRest({
+      job: { run_id: 'web-test123456', kaggle_run: null },
+      notebookObj: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+      directory: hubDir,
+      gpuType: 'NvidiaTeslaT4',
+      username: 'demo_user',
+      key: secretKey,
+      setPhase: async (p) => phases.push(p),
+      setRemote: async (r) => remotes.push(r),
+      fetchImpl: restFetch,
+      pollMs: 1,
+    });
+    assert.equal(pushedBody.machineShape, 'NvidiaTeslaT4');
+    assert.equal(pushedBody.enableGpu, true);
+    assert.equal(pushedBody.isPrivate, true);
+    assert.ok(phases.includes('kaggle_submitting'));
+    assert.ok(phases.includes('kaggle_downloading'));
+    assert.equal(remotes.at(-1).version, 2);
+    const downloaded = JSON.parse(await readFile(outPath, 'utf8'));
+    assert.equal(downloaded.status, 'completed');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
   }
 });

@@ -121,7 +121,11 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [execution, setExecution] = useState('local');
-  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudPlatform, setCloudPlatform] = useState('kaggle_api');
+  const [cloudGpu, setCloudGpu] = useState('NvidiaTeslaT4');
+  const [kaggleUsername, setKaggleUsername] = useState('');
+  const [kaggleKey, setKaggleKey] = useState('');
+  const [kaggleVerified, setKaggleVerified] = useState(false);
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudToken, setCloudToken] = useState('');
   const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
@@ -131,6 +135,11 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const [count, setCount] = useState('1');
   const [startRow, setStartRow] = useState('1');
   const [availability, setAvailability] = useState(null);
+
+  function refreshAvailability() {
+    backend.getHubExecution().then((value) => { if (value) setAvailability(value); }).catch(() => {});
+  }
+
   useEffect(() => {
     let active = true;
     backend.getHubExecution().then((value) => { if (active) setAvailability(value); })
@@ -151,11 +160,18 @@ export function HuggingFaceSources({ backend, onCreated }) {
       : `Giới hạn hệ thống là ${configuredLimit?.toLocaleString('vi-VN')} mẫu mỗi lượt.`;
   const phiLocalUnavailable = result?.model.adapter === 'phi4' && execution === 'local' && !availability?.phi4_local;
   const effectiveCloudUrl = (cloudUrl || availability?.cloud_url_default || '').trim();
+  const kaggleApiReady = Boolean(availability?.kaggle_api_configured)
+    || kaggleVerified
+    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
   const executionReady = execution === 'local'
     ? Boolean(availability?.local)
     : execution === 'cloud'
-      ? (cloudPlatform === 'kaggle_cli' ? Boolean(availability?.kaggle) : Boolean(availability?.cloud && effectiveCloudUrl))
+      ? (cloudPlatform === 'kaggle_api'
+        ? Boolean(availability?.kaggle_api !== false && kaggleApiReady)
+        : cloudPlatform === 'kaggle_cli'
+          ? Boolean(availability?.kaggle)
+          : Boolean(availability?.cloud && effectiveCloudUrl))
       : Boolean(availability?.api && apiBaseUrl.trim() && apiModel.trim() && (apiKey.trim() || availability?.api_key_configured));
 
   function onProviderChange(nextProvider) {
@@ -244,10 +260,18 @@ export function HuggingFaceSources({ backend, onCreated }) {
     // Keep the checked revisions visible if job creation returns a recoverable error.
     setBusy('Đang tạo lượt chạy…');
     setError('');
-    const resolvedExec = execution === 'cloud' && cloudPlatform === 'kaggle_cli' ? 'kaggle' : execution;
+    const resolvedExec = execution === 'cloud'
+      ? (cloudPlatform === 'kaggle_cli' ? 'kaggle' : cloudPlatform === 'kaggle_api' ? 'kaggle_api' : 'cloud')
+      : execution;
     backend.createHubJob({
       model, dataset, ...split, protocol, columns: mapping, execution: resolvedExec, count: Number(count), offset,
       model_revision: verified.model.revision, dataset_revision: verified.dataset.revision,
+      ...(resolvedExec === 'kaggle_api' ? {
+        cloud_platform: 'kaggle_api',
+        cloud_gpu: cloudGpu,
+        ...(kaggleUsername.trim() ? { kaggle_username: kaggleUsername.trim() } : {}),
+        ...(kaggleKey.trim() ? { kaggle_key: kaggleKey.trim() } : {}),
+      } : {}),
       ...(resolvedExec === 'cloud' ? {
         cloud_platform: cloudPlatform,
         cloud_url: effectiveCloudUrl,
@@ -369,6 +393,12 @@ export function HuggingFaceSources({ backend, onCreated }) {
               idPrefix="hub-infer"
               platform={cloudPlatform}
               onPlatformChange={setCloudPlatform}
+              gpu={cloudGpu}
+              onGpuChange={setCloudGpu}
+              kaggleUsername={kaggleUsername}
+              onKaggleUsernameChange={setKaggleUsername}
+              kaggleKey={kaggleKey}
+              onKaggleKeyChange={setKaggleKey}
               url={cloudUrl}
               onUrlChange={setCloudUrl}
               token={cloudToken}
@@ -377,6 +407,8 @@ export function HuggingFaceSources({ backend, onCreated }) {
               disabled={Boolean(busy)}
               allowKaggleCli
               kaggleCliReady={Boolean(availability?.kaggle)}
+              onKaggleVerified={() => setKaggleVerified(true)}
+              onStatusRefresh={refreshAvailability}
             />
           )}
           {execution === 'api' && (

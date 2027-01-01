@@ -47,7 +47,11 @@ export function MMHalJudging({ backend, run, onSaved }) {
   const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
   const [apiKey, setApiKey] = useState('');
   const [localModel, setLocalModel] = useState(MMHAL_LOCAL_JUDGES[0].id);
-  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudPlatform, setCloudPlatform] = useState('kaggle_api');
+  const [cloudGpu, setCloudGpu] = useState('NvidiaTeslaT4');
+  const [kaggleUsername, setKaggleUsername] = useState('');
+  const [kaggleKey, setKaggleKey] = useState('');
+  const [kaggleVerified, setKaggleVerified] = useState(false);
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudToken, setCloudToken] = useState('');
   const [submittingAuto, setSubmittingAuto] = useState(false);
@@ -96,7 +100,12 @@ export function MMHalJudging({ backend, run, onSaved }) {
     && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || apiKeyConfigured)
   );
-  const cloudReady = mode !== 'cloud' || Boolean(effectiveCloudUrl);
+  const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
+    || kaggleVerified
+    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+  const cloudReady = mode !== 'cloud' || (
+    cloudPlatform === 'kaggle_api' ? kaggleApiReady : Boolean(effectiveCloudUrl)
+  );
   const readyToStart = apiReady && cloudReady;
 
   function onProviderChange(nextProvider) {
@@ -123,13 +132,22 @@ export function MMHalJudging({ backend, run, onSaved }) {
           ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
         }
         : mode === 'cloud'
-          ? {
-            mode: 'cloud',
-            local_model: localModel,
-            cloud_platform: cloudPlatform,
-            ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
-            ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
-          }
+          ? (cloudPlatform === 'kaggle_api'
+            ? {
+              mode: 'cloud',
+              local_model: localModel,
+              cloud_platform: 'kaggle_api',
+              cloud_gpu: cloudGpu,
+              ...(kaggleUsername.trim() ? { kaggle_username: kaggleUsername.trim() } : {}),
+              ...(kaggleKey.trim() ? { kaggle_key: kaggleKey.trim() } : {}),
+            }
+            : {
+              mode: 'cloud',
+              local_model: localModel,
+              cloud_platform: cloudPlatform,
+              ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
+              ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+            })
           : {
             mode: 'local',
             local_model: localModel,
@@ -167,6 +185,8 @@ export function MMHalJudging({ backend, run, onSaved }) {
       const started = await requestResumeTask('judge', run.run_id, {
         apiKey: apiKey.trim() || undefined,
         cloudToken: cloudToken.trim() || undefined,
+        kaggleUsername: kaggleUsername.trim() || undefined,
+        kaggleKey: kaggleKey.trim() || undefined,
       });
       setPendingJobId(started.job_id);
       statusPoll.refresh();
@@ -313,6 +333,12 @@ export function MMHalJudging({ backend, run, onSaved }) {
                   idPrefix="b06-judge"
                   platform={cloudPlatform}
                   onPlatformChange={setCloudPlatform}
+                  gpu={cloudGpu}
+                  onGpuChange={setCloudGpu}
+                  kaggleUsername={kaggleUsername}
+                  onKaggleUsernameChange={setKaggleUsername}
+                  kaggleKey={kaggleKey}
+                  onKaggleKeyChange={setKaggleKey}
                   url={cloudUrl}
                   onUrlChange={setCloudUrl}
                   token={cloudToken}
@@ -320,6 +346,8 @@ export function MMHalJudging({ backend, run, onSaved }) {
                   status={cloudStatus}
                   disabled={busy}
                   allowKaggleCli={false}
+                  onKaggleVerified={() => setKaggleVerified(true)}
+                  onStatusRefresh={statusPoll.refresh}
                 />
               )}
             </>
@@ -332,7 +360,7 @@ export function MMHalJudging({ backend, run, onSaved }) {
                 : mode === 'api'
                   ? 'Chấm điểm bằng giám khảo API'
                   : mode === 'cloud'
-                    ? 'Chấm điểm trên GPU Cloud (Colab/Kaggle)'
+                    ? (cloudPlatform === 'kaggle_api' ? 'Chấm điểm 1-Click trên Kaggle' : 'Chấm điểm trên GPU Cloud (Colab/Kaggle)')
                     : 'Chấm điểm bằng GPU cục bộ'}
             </button>
             {autoRunning && (
@@ -359,7 +387,9 @@ export function MMHalJudging({ backend, run, onSaved }) {
 
           {mode === 'cloud' && !cloudReady && (
             <p className="notice detect-status">
-              Nhập <strong>Cloud GPU Worker URL</strong> (từ Google Colab / Kaggle Notebook) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để chấm điểm trên GPU Cloud.
+              {cloudPlatform === 'kaggle_api'
+                ? <>Chọn file <code>kaggle.json</code> (hoặc nhập <strong>Kaggle Username &amp; API Key</strong>) 1 lần để chấm điểm 1-Click trên Kaggle.</>
+                : <>Nhập <strong>Cloud GPU Worker URL</strong> (từ Google Colab / Kaggle Notebook) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để chấm điểm trên GPU Cloud.</>}
             </p>
           )}
           {mode === 'api' && !apiReady && (

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from d03 import cloud_client
+from d03 import kaggle_client
 from d03 import mmhal_api as api_det
 from d03.mmhal_jury import (
     METHOD,
@@ -296,9 +297,9 @@ def detect_mmhal(
                     _, _, model_id_str, model_rev_str, _ = _resolve_mmhal_backend(
                         mmhal_backend, cfg, resolved_slot_modes, cloud_config, slot_api_models,
                     )
-            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError, cloud_client.CloudWorkerError) as error:
+            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError, cloud_client.CloudWorkerError, kaggle_client.KaggleApiError) as error:
                 load_failed = True
-                if isinstance(error, (api_det.APIRequestError, cloud_client.CloudWorkerError)):
+                if isinstance(error, (api_det.APIRequestError, cloud_client.CloudWorkerError, kaggle_client.KaggleApiError)):
                     msg = str(error)
                 else:
                     msg = (
@@ -338,13 +339,22 @@ def detect_mmhal(
                 errors[sid] = "Không đọc được ảnh của mẫu."
         try:
             if vis_batch and visual_mode == "cloud":
-                remote = cloud_client.remote_detect_slot(
-                    "tasks_visual",
-                    vis_batch,
-                    base_url=(cloud_config or {}).get("url") or None,
-                    platform=str((cloud_config or {}).get("platform") or "colab"),
-                    tasks=tasks,
-                )
+                cplat = str((cloud_config or {}).get("platform") or "kaggle_api").strip().lower()
+                if cplat == "kaggle_api":
+                    remote = kaggle_client.run_detect_slot_on_kaggle(
+                        "tasks_visual",
+                        vis_batch,
+                        gpu_type=str((cloud_config or {}).get("gpu") or kaggle_client.DEFAULT_GPU_SHAPE),
+                        tasks=tasks,
+                    )
+                else:
+                    remote = cloud_client.remote_detect_slot(
+                        "tasks_visual",
+                        vis_batch,
+                        base_url=(cloud_config or {}).get("url") or None,
+                        platform=cplat,
+                        tasks=tasks,
+                    )
                 for sid, _, _, _ in vis_batch:
                     entry = remote.get(sid) or {}
                     if entry.get("error"):
@@ -366,7 +376,7 @@ def detect_mmhal(
                         precomputed[sid] = _contract_findings(fnd, method)
                     except Exception as err:
                         errors[sid] = str(err)
-        except (cloud_client.CloudWorkerError, api_det.APIRequestError, RuntimeError, ValueError) as err:
+        except (cloud_client.CloudWorkerError, kaggle_client.KaggleApiError, api_det.APIRequestError, RuntimeError, ValueError) as err:
             for sid, _, _, _ in vis_batch:
                 if sid not in precomputed and sid not in errors:
                     errors[sid] = str(err)
@@ -478,7 +488,8 @@ def main() -> None:
     parser.add_argument("--slot2-api-model", default="")
     parser.add_argument("--slot3-api-model", default="")
     parser.add_argument("--visual-mode", default="local", choices=("local", "cloud", "api"))
-    parser.add_argument("--cloud-platform", default="colab", choices=("colab", "kaggle_live", "kaggle_cli"))
+    parser.add_argument("--cloud-platform", default="kaggle_api", choices=("kaggle_api", "colab", "kaggle_live", "kaggle_cli"))
+    parser.add_argument("--cloud-gpu", default="NvidiaTeslaT4", choices=("NvidiaTeslaT4", "NvidiaTeslaP100", "None"))
     parser.add_argument("--cloud-url", default="")
     parser.add_argument("--api-provider", default=api_det.DEFAULT_PROVIDER)
     parser.add_argument("--api-base-url", default="")
@@ -559,6 +570,7 @@ def main() -> None:
             cloud_config = (
                 {
                     "platform": args.cloud_platform,
+                    "gpu": args.cloud_gpu,
                     "url": args.cloud_url or os.getenv("VLM_CLOUD_GPU_URL", ""),
                 }
                 if uses_cloud

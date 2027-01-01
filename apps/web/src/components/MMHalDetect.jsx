@@ -41,8 +41,18 @@ function matchingPresetId(slotModes) {
   return found ? found.id : 'custom';
 }
 
-function slotSummaryLabel(slotModes, cloudPlatform, apiModel) {
-  const cloudTag = String(cloudPlatform || '').startsWith('kaggle') ? 'Kaggle' : 'Colab';
+function kaggleGpuShort(gpu) {
+  if (gpu === 'NvidiaTeslaP100') return 'P100';
+  if (gpu === 'None') return 'CPU';
+  return 'T4 x2';
+}
+
+function slotSummaryLabel(slotModes, cloudPlatform, cloudGpu, apiModel) {
+  const cloudTag = cloudPlatform === 'kaggle_api'
+    ? `Kaggle ${kaggleGpuShort(cloudGpu)}`
+    : String(cloudPlatform || '').startsWith('kaggle')
+      ? 'Kaggle'
+      : 'Colab';
   const modeText = (mode) => (mode === 'cloud' ? `Cloud (${cloudTag})` : mode === 'api' ? `API (${apiModel})` : 'GPU cục bộ');
   if (slotModes.v10 === slotModes.internvl && slotModes.internvl === slotModes.gemma4) {
     return `Cả 3 bước: ${modeText(slotModes.v10)}`;
@@ -61,7 +71,11 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [slotApiModels, setSlotApiModels] = useState({ v10: '', internvl: '', gemma4: '' });
   const [visualMode, setVisualMode] = useState('local');
 
-  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudPlatform, setCloudPlatform] = useState('kaggle_api');
+  const [cloudGpu, setCloudGpu] = useState('NvidiaTeslaT4');
+  const [kaggleUsername, setKaggleUsername] = useState('');
+  const [kaggleKey, setKaggleKey] = useState('');
+  const [kaggleVerified, setKaggleVerified] = useState(false);
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudToken, setCloudToken] = useState('');
 
@@ -89,7 +103,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     slot3_mode: slotModes.gemma4,
     ...(usesCloud ? {
       cloud_platform: cloudPlatform,
-      ...(cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
+      ...(cloudPlatform === 'kaggle_api' ? { cloud_gpu: cloudGpu } : {}),
+      ...(cloudPlatform !== 'kaggle_api' && cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
     } : {}),
     ...(usesApi ? {
       api_provider: apiProvider,
@@ -101,7 +116,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     visual_mode: visualMode,
     ...(visualMode === 'cloud' ? {
       cloud_platform: cloudPlatform,
-      ...(cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
+      ...(cloudPlatform === 'kaggle_api' ? { cloud_gpu: cloudGpu } : {}),
+      ...(cloudPlatform !== 'kaggle_api' && cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
     } : {}),
     ...(visualMode === 'api' ? {
       api_provider: apiProvider,
@@ -135,9 +151,16 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
   const apiReady = !usesApi || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
-  const cloudReady = !usesCloud || (cloudPlatform === 'kaggle_cli'
-    ? Boolean(cloudStatus?.kaggle_cli_configured)
-    : Boolean(effectiveCloudUrl));
+  const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
+    || kaggleVerified
+    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
+  const cloudReady = !usesCloud || (
+    cloudPlatform === 'kaggle_api'
+      ? kaggleApiReady
+      : cloudPlatform === 'kaggle_cli'
+        ? Boolean(cloudStatus?.kaggle_cli_configured)
+        : Boolean(effectiveCloudUrl)
+  );
   const configReady = apiReady && cloudReady;
 
   useEffect(() => {
@@ -157,6 +180,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       }
       if (!mmhal && cfg.visual_mode) setVisualMode(cfg.visual_mode);
       if (cfg.cloud_platform) setCloudPlatform(cfg.cloud_platform);
+      if (cfg.cloud_gpu) setCloudGpu(cfg.cloud_gpu);
       if (cfg.cloud_url) setCloudUrl(cfg.cloud_url);
       if (cfg.api_provider) setApiProvider(cfg.api_provider);
       if (cfg.api_base_url) setApiBaseUrl(cfg.api_base_url);
@@ -215,6 +239,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       await requestResumeTask('detect', job.job_id, {
         apiKey: apiKey.trim() || undefined,
         cloudToken: cloudToken.trim() || undefined,
+        kaggleUsername: kaggleUsername.trim() || undefined,
+        kaggleKey: kaggleKey.trim() || undefined,
       });
       setPendingJob(job.job_id);
       refresh();
@@ -237,11 +263,20 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
         ...(mmhal && apiSlotCount > 1 ? { slot_api_models: slotApiModels } : {}),
       } : {};
-      const cloudPart = usesCloud ? {
-        cloud_platform: cloudPlatform,
-        ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
-        ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
-      } : {};
+      const cloudPart = usesCloud ? (
+        cloudPlatform === 'kaggle_api'
+          ? {
+            cloud_platform: 'kaggle_api',
+            cloud_gpu: cloudGpu,
+            ...(kaggleUsername.trim() ? { kaggle_username: kaggleUsername.trim() } : {}),
+            ...(kaggleKey.trim() ? { kaggle_key: kaggleKey.trim() } : {}),
+          }
+          : {
+            cloud_platform: cloudPlatform,
+            ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
+            ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+          }
+      ) : {};
       const payload = mmhal
         ? { ...selection, backend, slot_modes: slotModes, ...cloudPart, ...apiPart }
         : (visual > 0 && visualMode !== 'local'
@@ -291,7 +326,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             </div>
             <p className="detect-mode-hint">
               <UiIcon name={usesCloud ? 'cloud' : usesApi ? 'sparkles' : 'shield'} size={16} />
-              <span>{slotSummaryLabel(slotModes, cloudPlatform, apiModel)}</span>
+              <span>{slotSummaryLabel(slotModes, cloudPlatform, cloudGpu, apiModel)}</span>
             </p>
           </div>
 
@@ -368,6 +403,12 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           idPrefix="detect"
           platform={cloudPlatform}
           onPlatformChange={setCloudPlatform}
+          gpu={cloudGpu}
+          onGpuChange={setCloudGpu}
+          kaggleUsername={kaggleUsername}
+          onKaggleUsernameChange={setKaggleUsername}
+          kaggleKey={kaggleKey}
+          onKaggleKeyChange={setKaggleKey}
           url={cloudUrl}
           onUrlChange={setCloudUrl}
           token={cloudToken}
@@ -376,6 +417,8 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           disabled={busy}
           allowKaggleCli={false}
           kaggleCliReady={Boolean(cloudStatus?.kaggle_cli_configured)}
+          onKaggleVerified={() => setKaggleVerified(true)}
+          onStatusRefresh={refresh}
         />
       )}
 
@@ -467,7 +510,9 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
       {usesCloud && !cloudReady && (
         <p className="notice detect-status">
-          Nhập <strong>Cloud GPU Worker URL</strong> (sao chép từ Notebook Google Colab / Kaggle) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để bắt đầu chạy GPU Cloud.
+          {cloudPlatform === 'kaggle_api'
+            ? <>Chọn file <code>kaggle.json</code> (hoặc nhập <strong>Kaggle Username &amp; API Key</strong>) 1 lần để chạy Kaggle 1-Click tự động.</>
+            : <>Nhập <strong>Cloud GPU Worker URL</strong> (sao chép từ Google Colab / Kaggle Notebook) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để bắt đầu chạy GPU Cloud.</>}
         </p>
       )}
       {usesApi && !apiReady && (
@@ -513,13 +558,17 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             const jobSlots = mmhal
               ? normalizeSlotModes(job.detect_config?.slot_modes, job.detect_config?.backend || 'tri-jury')
               : null;
-            const batchHint = jobSlots && !slotModesUse(jobSlots, 'local') ? 12 : 4;
+            const jobCloudPlatform = job.detect_config?.cloud_platform || cloudPlatform;
+            const jobCloudGpu = job.detect_config?.cloud_gpu || cloudGpu;
+            const batchHint = jobSlots && !slotModesUse(jobSlots, 'local')
+              ? (jobCloudPlatform === 'kaggle_api' && slotModesUse(jobSlots, 'cloud') ? 24 : 12)
+              : 4;
             return (
               <>
                 <p>
                   Đã xử lý <strong>{done}/{total}</strong> mẫu ({indeterminate ? 'đang xử lý lô 1' : `${pct}%`})
                   {jobSlots
-                    ? ` · ${slotSummaryLabel(jobSlots, job.detect_config?.cloud_platform || cloudPlatform, job.detect_config?.api_model || apiModel)}`
+                    ? ` · ${slotSummaryLabel(jobSlots, jobCloudPlatform, jobCloudGpu, job.detect_config?.api_model || apiModel)}`
                     : ''}.
                 </p>
                 {indeterminate && mmhal && (

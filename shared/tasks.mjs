@@ -111,27 +111,55 @@ export const EXECUTION_MODES = [
   },
 ];
 
+export const KAGGLE_GPU_OPTIONS = [
+  {
+    id: 'NvidiaTeslaT4',
+    label: 'NVIDIA Tesla T4 x2 (30 GB VRAM · Miễn phí · Khuyên dùng)',
+    short: 'Tesla T4 x2 (30 GB)',
+    enable_gpu: true,
+  },
+  {
+    id: 'NvidiaTeslaP100',
+    label: 'NVIDIA Tesla P100 (16 GB VRAM · Miễn phí)',
+    short: 'Tesla P100 (16 GB)',
+    enable_gpu: true,
+  },
+  {
+    id: 'None',
+    label: 'CPU Cloud Kaggle (Không tốn quota GPU 30h/tuần)',
+    short: 'CPU Cloud',
+    enable_gpu: false,
+  },
+];
+
 export const CLOUD_PLATFORMS = [
   {
+    id: 'kaggle_api',
+    label: 'Kaggle 1-Click Tự động (Chọn GPU trên web · Không copy-dán · Khuyên dùng)',
+    short: 'Kaggle 1-Click',
+    transport: 'kaggle_rest',
+    description: 'Chỉ nhập Kaggle Username + API Key (hoặc chọn file kaggle.json) 1 lần, chọn loại GPU T4 x2 / P100 ngay trên web rồi bấm chạy — hệ thống tự đẩy bài và tự tải kết quả về.',
+  },
+  {
     id: 'colab',
-    label: 'Google Colab · Live GPU Worker (Tunnel URL)',
+    label: 'Google Colab (Mở thẳng Colab + Live GPU Tunnel)',
     short: 'Google Colab',
     transport: 'remote_worker',
-    description: 'Mở notebook .ipynb trên Google Colab (chọn GPU T4/L4/A100), dán URL tunnel và Token để web gọi trực tiếp từng lô.',
+    description: 'Bấm 1 nút mở thẳng notebook trên Google Colab đã đăng nhập sẵn (chọn GPU T4/L4/A100), chạy cell để nối về web.',
   },
   {
     id: 'kaggle_live',
-    label: 'Kaggle Notebook · Live GPU Worker (Tunnel URL)',
+    label: 'Kaggle Notebook · Live GPU Tunnel (Giữ GPU nóng nhiều lô)',
     short: 'Kaggle Live GPU',
     transport: 'remote_worker',
-    description: 'Chạy notebook .ipynb trên Kaggle GPU T4x2/P100 có bật Internet, dán URL tunnel và Token để xử lý trực tiếp theo lô.',
+    description: 'Chạy notebook trên Kaggle GPU T4x2/P100 có bật Internet và nối trực tiếp qua Tunnel URL khi muốn giữ model nóng liên tục.',
   },
   {
     id: 'kaggle_cli',
-    label: 'Kaggle Tự động (Kaggle CLI Push & Collect)',
+    label: 'Kaggle CLI cục bộ (nếu đã cài lệnh kaggle)',
     short: 'Kaggle CLI',
     transport: 'kaggle_cli',
-    description: 'Backend tự đẩy notebook private lên Kaggle GPU qua Kaggle CLI, chờ hoàn tất và tải kết quả về (cần VLM_KAGGLE_USERNAME).',
+    description: 'Dùng lệnh kaggle CLI cục bộ nếu máy chủ đã cấu hình sẵn.',
   },
 ];
 
@@ -193,8 +221,12 @@ export function normalizeExecutionMode(value, fallback = 'local') {
   return ['local', 'cloud', 'api'].includes(value) ? value : fallback;
 }
 
-export function normalizeCloudPlatform(value, fallback = 'colab') {
-  return ['colab', 'kaggle_live', 'kaggle_cli'].includes(value) ? value : fallback;
+export function normalizeCloudPlatform(value, fallback = 'kaggle_api') {
+  return ['kaggle_api', 'colab', 'kaggle_live', 'kaggle_cli'].includes(value) ? value : fallback;
+}
+
+export function normalizeKaggleGpu(value, fallback = 'NvidiaTeslaT4') {
+  return ['NvidiaTeslaT4', 'NvidiaTeslaP100', 'None'].includes(value) ? value : fallback;
 }
 
 export function normalizeSlotModes(slotModes, backend = 'tri-jury') {

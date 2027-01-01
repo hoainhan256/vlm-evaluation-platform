@@ -42,7 +42,10 @@ export function getActivityPhaseLabel(task) {
     return 'Đang chấm điểm theo rubric 0–6…';
   }
   if (task.phase === 'kaggle_queued') return 'Đang chờ GPU Kaggle…';
-  if (task.phase === 'cloud_inference') return 'Đang suy luận trên GPU Cloud (Colab/Kaggle)…';
+  if (task.phase === 'kaggle_pushing') return 'Đang đẩy bài lên Kaggle GPU…';
+  if (task.phase === 'kaggle_running') return 'Đang chạy trên GPU Kaggle…';
+  if (task.phase === 'kaggle_collecting') return 'Đang tải kết quả từ Kaggle về web…';
+  if (task.phase === 'cloud_inference') return 'Đang suy luận trên GPU Cloud (Kaggle/Colab)…';
   if (task.phase === 'api_inference') return 'Đang suy luận qua Mô hình API…';
   if (task.phase === 'loading_model') return 'Đang nạp mô hình lên GPU…';
   return 'Đang chạy suy luận…';
@@ -94,10 +97,12 @@ export async function requestStopTask(kind, id) {
   return data;
 }
 
-export async function requestResumeTask(kind, id, { apiKey, cloudToken } = {}) {
+export async function requestResumeTask(kind, id, { apiKey, cloudToken, kaggleUsername, kaggleKey } = {}) {
   const body = {
     ...(apiKey ? { api_key: apiKey } : {}),
     ...(cloudToken ? { cloud_token: cloudToken } : {}),
+    ...(kaggleUsername ? { kaggle_username: kaggleUsername } : {}),
+    ...(kaggleKey ? { kaggle_key: kaggleKey } : {}),
   };
   const response = await fetch(getActivityResumeUrl(kind, id), {
     method: 'POST',

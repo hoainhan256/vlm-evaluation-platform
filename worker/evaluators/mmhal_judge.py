@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 from d03 import cloud_client
+from d03 import kaggle_client
 from d03 import mmhal_api as api_det
 from .core import EvaluationError
 from .mmhal import (
@@ -489,7 +490,8 @@ def judge_mmhal_bundle(
     local_model: str = DEFAULT_LOCAL_MODEL,
     cloud_url: str | None = None,
     cloud_token: str | None = None,
-    cloud_platform: str = "colab",
+    cloud_platform: str = "kaggle_api",
+    cloud_gpu: str = "NvidiaTeslaT4",
     progress_file: Path | None = None,
     scorer_fn: Callable[[Mapping[str, Any]], str] | None = None,
     cloud_batch_fn: Callable[[list[dict[str, Any]], str], dict[str, Any]] | None = None,
@@ -547,7 +549,9 @@ def judge_mmhal_bundle(
             valid = ", ".join(LOCAL_JUDGE_CATALOG)
             raise EvaluationError(f"Mô hình GPU Cloud không hợp lệ: {local_key!r}. Chọn một trong: {valid}.")
         meta = LOCAL_JUDGE_CATALOG[local_key]
-        plat_tag = "Kaggle" if str(cloud_platform or "").lower().startswith("kaggle") else "Colab"
+        plat_norm = str(cloud_platform or "kaggle_api").strip().lower()
+        gpu_short = "T4" if "T4" in str(cloud_gpu) else ("P100" if "P100" in str(cloud_gpu) else "CPU")
+        plat_tag = f"Kaggle {gpu_short}" if plat_norm.startswith("kaggle") else "Colab"
         judge_name = f"Cloud:{meta['label']} ({plat_tag})"
         protocol = MMHAL_LOCAL_JUDGE_PROTOCOL
         score_source = "auto_cloud_judge"
@@ -559,7 +563,7 @@ def judge_mmhal_bundle(
             "judge": judge_name,
         })
         scored_entries = []
-        batch_size = 8
+        batch_size = total if plat_norm == "kaggle_api" else 8
         for start in range(0, total, batch_size):
             chunk = completed[start:start + batch_size]
             _write_progress(progress_file, {
@@ -581,6 +585,12 @@ def judge_mmhal_bundle(
             try:
                 if cloud_batch_fn is not None:
                     remote_resp = cloud_batch_fn(payload_samples, local_key)
+                elif plat_norm == "kaggle_api":
+                    remote_resp = kaggle_client.run_judge_mmhal_on_kaggle(
+                        payload_samples,
+                        local_model=local_key,
+                        gpu_type=cloud_gpu,
+                    )
                 else:
                     remote_resp = cloud_client.remote_judge_mmhal(
                         payload_samples,
@@ -589,7 +599,7 @@ def judge_mmhal_bundle(
                         token=cloud_token,
                         platform=cloud_platform,
                     )
-            except cloud_client.CloudWorkerError as exc:
+            except (cloud_client.CloudWorkerError, kaggle_client.KaggleApiError) as exc:
                 raise EvaluationError(str(exc)) from exc
             chunk_scores = remote_resp.get("scores")
             if not isinstance(chunk_scores, list) or len(chunk_scores) != len(chunk):

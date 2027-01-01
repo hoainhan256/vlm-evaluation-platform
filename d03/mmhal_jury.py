@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable
 from PIL import Image
 
 from d03 import cloud_client
+from d03 import kaggle_client
 from d03 import mmhal_api as api_det
 from d03 import mmhal_atom as atom
 from d03 import mmhal_gemma4 as g4
@@ -539,8 +540,10 @@ class Models:
         else:
             self.method_id = METHOD
 
-        cloud_plat = str(self.cloud_config.get("platform") or "colab").strip().lower()
-        cloud_tag = "Kaggle" if cloud_plat.startswith("kaggle") else "Colab"
+        cloud_plat = str(self.cloud_config.get("platform") or "kaggle_api").strip().lower()
+        cloud_gpu = str(self.cloud_config.get("gpu") or "NvidiaTeslaT4").strip()
+        gpu_short = "T4" if "T4" in cloud_gpu else ("P100" if "P100" in cloud_gpu else "CPU")
+        cloud_tag = f"Kaggle {gpu_short}" if cloud_plat.startswith("kaggle") else "Colab"
 
         def _api_model_for(slot: str) -> tuple[str, str]:
             prov = (self.api_config.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
@@ -628,12 +631,21 @@ class Models:
     ) -> dict[str, dict[str, Any]]:
         if self._cloud_dispatch is not None:
             return self._cloud_dispatch(slot, items)
+        plat = str(self.cloud_config.get("platform") or "kaggle_api").strip().lower()
+        if plat == "kaggle_api":
+            return kaggle_client.run_detect_slot_on_kaggle(
+                slot,
+                items,
+                gpu_type=str(self.cloud_config.get("gpu") or kaggle_client.DEFAULT_GPU_SHAPE),
+                username=self.cloud_config.get("username") or None,
+                key=self.cloud_config.get("key") or None,
+            )
         return cloud_client.remote_detect_slot(
             slot,
             items,
             base_url=self.cloud_config.get("url") or None,
             token=self.cloud_config.get("token"),
-            platform=str(self.cloud_config.get("platform") or "colab"),
+            platform=plat,
         )
 
     @staticmethod

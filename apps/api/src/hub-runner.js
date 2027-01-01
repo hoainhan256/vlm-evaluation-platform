@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { validateBundle } from './contracts.js';
+import { runHubNotebookOnKaggleRest } from './kaggle-api.js';
 
 const workerSource = new URL('../../../worker/hub_benchmark.py', import.meta.url);
 const compatibilityFiles = ['worker/__init__.py', 'worker/model_adapters/__init__.py', 'worker/model_adapters/base.py',
@@ -189,11 +190,38 @@ export function buildHubBundle(spec, specBytes, result) {
 
 const writeJson = (file, value) => writeFile(file, JSON.stringify(value) + '\n', { mode: 0o600 });
 
-export function createHubRunner({ root, python, invoke, env, inferenceTimeout, pollMs = 15_000 }) {
+export function createHubRunner({ root, python, invoke, env, inferenceTimeout, pollMs = 15_000, fetchImpl }) {
   const owner = env.VLM_KAGGLE_USERNAME;
   const kaggle = env.VLM_KAGGLE_CLI || 'kaggle';
   const kaggleConfigured = typeof owner === 'string' && /^[a-z0-9_-]+$/i.test(owner);
   const command = (args, timeout = 90_000) => invoke(kaggle, ['kernels', ...args], { timeout });
+
+  async function buildHubNotebookObject(job, specBytes) {
+    const phi = job.runner_config.model.adapter === 'phi4';
+    const dependencies = phi
+      ? ['transformers==4.48.2', 'accelerate==1.3.0', 'peft==0.13.2', 'Pillow>=11,<12',
+        'backoff', 'soundfile', 'scipy', 'datasets>=4,<5', 'huggingface_hub<1.0']
+      : ['transformers==5.23.0', 'accelerate==1.16.0', 'datasets>=4,<5', 'num2words==0.5.14'];
+    const loadFiles = await Promise.all((phi ? compatibilityFiles : []).map(async (file) => {
+      const source = await readFile(new URL(`../../../${file}`, import.meta.url));
+      return `(work / "${file}").write_bytes(base64.b64decode("${source.toString('base64')}"))`;
+    }));
+    const source = await readFile(workerSource);
+    const bootstrap = [
+      'import base64, subprocess, sys',
+      'from pathlib import Path',
+      `subprocess.run([sys.executable, "-m", "pip", "install", "-q", *${JSON.stringify(dependencies)}], check=True)`,
+      'work = Path("/kaggle/working")',
+      ...(phi ? ['(work / "worker/model_adapters").mkdir(parents=True, exist_ok=True)', ...loadFiles] : []),
+      `(work / "hub_benchmark.py").write_bytes(base64.b64decode("${Buffer.from(source).toString('base64')}"))`,
+      `(work / "request.json").write_bytes(base64.b64decode("${specBytes.toString('base64')}"))`,
+      `subprocess.run([sys.executable, str(work / "hub_benchmark.py"), str(work / "request.json"), str(work / "${outputName}")], check=True)`,
+    ].join('\n');
+    return {
+      cells: [{ cell_type: 'code', execution_count: null, id: 'benchmark', metadata: {}, outputs: [], source: bootstrap }],
+      metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' } }, nbformat: 4, nbformat_minor: 5,
+    };
+  }
 
   async function remote(job, specBytes, directory, setPhase, setRemote, signal) {
     const slug = `vlm-${job.run_id.slice(4)}`;
@@ -201,30 +229,7 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
     let version = job.kaggle_run?.version;
     if (!job.kaggle_run) {
       await setPhase('kaggle_submitting');
-      const phi = job.runner_config.model.adapter === 'phi4';
-      const dependencies = phi
-        ? ['transformers==4.48.2', 'accelerate==1.3.0', 'peft==0.13.2', 'Pillow>=11,<12',
-          'backoff', 'soundfile', 'scipy', 'datasets>=4,<5', 'huggingface_hub<1.0']
-        : ['transformers==5.23.0', 'accelerate==1.16.0', 'datasets>=4,<5', 'num2words==0.5.14'];
-      const loadFiles = await Promise.all((phi ? compatibilityFiles : []).map(async (file) => {
-        const source = await readFile(new URL(`../../../${file}`, import.meta.url));
-        return `(work / "${file}").write_bytes(base64.b64decode("${source.toString('base64')}"))`;
-      }));
-      const source = await readFile(workerSource);
-      const bootstrap = [
-        'import base64, subprocess, sys',
-        'from pathlib import Path',
-        `subprocess.run([sys.executable, "-m", "pip", "install", "-q", *${JSON.stringify(dependencies)}], check=True)`,
-        'work = Path("/kaggle/working")',
-        ...(phi ? ['(work / "worker/model_adapters").mkdir(parents=True, exist_ok=True)', ...loadFiles] : []),
-        `(work / "hub_benchmark.py").write_bytes(base64.b64decode("${Buffer.from(source).toString('base64')}"))`,
-        `(work / "request.json").write_bytes(base64.b64decode("${specBytes.toString('base64')}"))`,
-        `subprocess.run([sys.executable, str(work / "hub_benchmark.py"), str(work / "request.json"), str(work / "${outputName}")], check=True)`,
-      ].join('\n');
-      await writeJson(join(directory, 'benchmark.ipynb'), {
-        cells: [{ cell_type: 'code', execution_count: null, id: 'benchmark', metadata: {}, outputs: [], source: bootstrap }],
-        metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' } }, nbformat: 4, nbformat_minor: 5,
-      });
+      await writeJson(join(directory, 'benchmark.ipynb'), await buildHubNotebookObject(job, specBytes));
       await writeJson(join(directory, 'kernel-metadata.json'), {
         id: notebook, title: slug, code_file: 'benchmark.ipynb', language: 'python',
         kernel_type: 'notebook', is_private: true, enable_gpu: true, enable_internet: true,
@@ -309,7 +314,25 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
           if (error.code !== 'ENOENT') throw error;
         }
         await writeFile(specPath, specBytes, { mode: 0o600 });
-        if (spec.execution === 'kaggle') await remote(job, specBytes, directory, setPhase, setRemote, signal);
+        if (spec.execution === 'kaggle_api') {
+          const notebookObj = await buildHubNotebookObject(job, specBytes);
+          await runHubNotebookOnKaggleRest({
+            job,
+            notebookObj,
+            directory,
+            outputName,
+            gpuType: spec.cloud_config?.gpu || 'NvidiaTeslaT4',
+            username: extraEnv?.VLM_KAGGLE_USERNAME || spec.cloud_config?.kaggle_username || '',
+            key: extraEnv?.VLM_KAGGLE_KEY || '',
+            env,
+            setPhase,
+            setRemote,
+            signal,
+            fetchImpl,
+            pollMs,
+            timeoutMs: inferenceTimeout,
+          });
+        } else if (spec.execution === 'kaggle') await remote(job, specBytes, directory, setPhase, setRemote, signal);
         else {
           const phaseName = spec.execution === 'api'
             ? 'api_inference'

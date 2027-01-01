@@ -32,7 +32,8 @@ def main() -> None:
     judge.add_argument("--api-model", default="")
     judge.add_argument("--local-model", default=DEFAULT_LOCAL_MODEL)
     judge.add_argument("--cloud-url", default="")
-    judge.add_argument("--cloud-platform", default="colab")
+    judge.add_argument("--cloud-platform", default="kaggle_api")
+    judge.add_argument("--cloud-gpu", default="NvidiaTeslaT4")
     judge.add_argument("--progress-file", type=Path, default=None)
     judge.add_argument("--output", type=Path, default=None)
     imported = subparsers.add_parser("import-artifacts", help="Re-score the cloned project's POPE/HallusionBench pilot results and audit saved MMHal scores")
@@ -71,6 +72,7 @@ def main() -> None:
                 local_model=args.local_model,
                 cloud_url=args.cloud_url or None,
                 cloud_platform=args.cloud_platform,
+                cloud_gpu=args.cloud_gpu,
                 progress_file=args.progress_file,
             )
             if args.output is not None:

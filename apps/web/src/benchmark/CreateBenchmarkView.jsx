@@ -227,13 +227,16 @@ function collectNotes({ model, dataset, check }) {
   return notes;
 }
 
-function Summary({ model, dataset, check, notes, blockers, submitting, submitError, execution, apiModel, cloudPlatform }) {
+function Summary({ model, dataset, check, notes, blockers, submitting, submitError, execution, apiModel, cloudPlatform, cloudGpu }) {
   const execMeta = EXECUTION_MODES.find((item) => item.id === execution) ?? EXECUTION_MODES[0];
   const displayModel = execution === 'api'
     ? `API · ${apiModel || GEMINI_DEFAULTS.model}`
     : (model ? model.label : 'Chưa chọn');
+  const gpuTag = cloudGpu === 'NvidiaTeslaP100' ? 'P100' : cloudGpu === 'None' ? 'CPU' : 'T4 x2';
   const displayExec = execution === 'cloud'
-    ? `GPU Cloud (${String(cloudPlatform).startsWith('kaggle') ? 'Kaggle' : 'Google Colab'})`
+    ? (cloudPlatform === 'kaggle_api'
+      ? `GPU Cloud · Kaggle 1-Click (${gpuTag})`
+      : `GPU Cloud (${String(cloudPlatform).startsWith('kaggle') ? 'Kaggle' : 'Google Colab'})`)
     : execMeta.label;
   return (
     <aside className="summary" aria-label="Tóm tắt lượt chạy">
@@ -272,7 +275,11 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const [submitError, setSubmitError] = useState('');
   const [source, setSource] = useState(backend.mode === 'http' ? 'hub' : 'preset');
   const [execution, setExecution] = useState('local');
-  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudPlatform, setCloudPlatform] = useState('kaggle_api');
+  const [cloudGpu, setCloudGpu] = useState('NvidiaTeslaT4');
+  const [kaggleUsername, setKaggleUsername] = useState('');
+  const [kaggleKey, setKaggleKey] = useState('');
+  const [kaggleVerified, setKaggleVerified] = useState(false);
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudToken, setCloudToken] = useState('');
   const [cloudStatus, setCloudStatus] = useState(null);
@@ -283,18 +290,21 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const showHub = source === 'hub' && backend.mode === 'http';
 
+  function refreshCloudStatus() {
+    if (backend.mode !== 'http') return;
+    backend.getHubExecution?.().then((info) => {
+      if (!info) return;
+      setCloudStatus(info);
+      setApiKeyConfigured(Boolean(info.api_key_configured));
+    }).catch(() => {});
+  }
+
   useEffect(() => {
     if (backend.mode !== 'http') return undefined;
     let active = true;
     backend.getHubExecution?.().then((info) => {
       if (!active || !info) return;
-      setCloudStatus({
-        cloud_url_configured: Boolean(info.cloud_url_configured),
-        cloud_url_default: info.cloud_url_default || '',
-        cloud_token_configured: Boolean(info.cloud_token_configured),
-        kaggle_cli_configured: Boolean(info.kaggle_cli_configured),
-        kaggle_username: info.kaggle_username || null,
-      });
+      setCloudStatus(info);
       setApiKeyConfigured(Boolean(info.api_key_configured));
     }).catch(() => {});
     return () => { active = false; };
@@ -318,13 +328,22 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const check = useMemo(() => validateScope(scope, dataset?.total ?? 0), [scope, dataset]);
   const notes = useMemo(() => collectNotes({ model, dataset, check }), [model, dataset, check]);
   const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
+  const kaggleApiReady = Boolean(cloudStatus?.kaggle_api_configured)
+    || kaggleVerified
+    || (Boolean(kaggleUsername.trim()) && Boolean(kaggleKey.trim()));
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
 
   const blockers = [];
   if (execution !== 'api' && !model) blockers.push('Chọn một model để tiếp tục.');
   if (!dataset) blockers.push('Chọn một dataset để tiếp tục.');
   if (dataset && !check.ok) blockers.push('Sửa phạm vi mẫu có lỗi ở trên để tiếp tục.');
-  if (execution === 'cloud' && !effectiveCloudUrl) blockers.push('Nhập Cloud GPU Worker URL (Google Colab / Kaggle) để tiếp tục.');
+  if (execution === 'cloud') {
+    if (cloudPlatform === 'kaggle_api' && !kaggleApiReady) {
+      blockers.push('Chọn file kaggle.json (hoặc nhập Kaggle Username & API Key) để chạy Kaggle 1-Click.');
+    } else if (cloudPlatform !== 'kaggle_api' && !effectiveCloudUrl) {
+      blockers.push('Nhập Cloud GPU Worker URL (Google Colab / Kaggle) để tiếp tục.');
+    }
+  }
   if (execution === 'api' && (!apiBaseUrl.trim() || !apiModel.trim() || (!apiKey.trim() && !apiKeyConfigured))) {
     blockers.push('Nhập đủ API Base URL, Model ID và API Key để chạy bằng Mô hình API.');
   }
@@ -353,13 +372,22 @@ export function CreateBenchmarkView({ backend, onCreated }) {
       const payload = execution === 'local'
         ? basePayload
         : execution === 'cloud'
-          ? {
-            ...basePayload,
-            execution: 'cloud',
-            cloud_platform: cloudPlatform,
-            cloud_url: effectiveCloudUrl,
-            ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
-          }
+          ? (cloudPlatform === 'kaggle_api'
+            ? {
+              ...basePayload,
+              execution: 'cloud',
+              cloud_platform: 'kaggle_api',
+              cloud_gpu: cloudGpu,
+              ...(kaggleUsername.trim() ? { kaggle_username: kaggleUsername.trim() } : {}),
+              ...(kaggleKey.trim() ? { kaggle_key: kaggleKey.trim() } : {}),
+            }
+            : {
+              ...basePayload,
+              execution: 'cloud',
+              cloud_platform: cloudPlatform,
+              cloud_url: effectiveCloudUrl,
+              ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+            })
           : {
             ...basePayload,
             execution: 'api',
@@ -429,6 +457,12 @@ export function CreateBenchmarkView({ backend, onCreated }) {
                   idPrefix="preset-infer"
                   platform={cloudPlatform}
                   onPlatformChange={setCloudPlatform}
+                  gpu={cloudGpu}
+                  onGpuChange={setCloudGpu}
+                  kaggleUsername={kaggleUsername}
+                  onKaggleUsernameChange={setKaggleUsername}
+                  kaggleKey={kaggleKey}
+                  onKaggleKeyChange={setKaggleKey}
                   url={cloudUrl}
                   onUrlChange={setCloudUrl}
                   token={cloudToken}
@@ -436,6 +470,8 @@ export function CreateBenchmarkView({ backend, onCreated }) {
                   status={cloudStatus}
                   disabled={submitting}
                   allowKaggleCli={false}
+                  onKaggleVerified={() => setKaggleVerified(true)}
+                  onStatusRefresh={refreshCloudStatus}
                 />
               )}
               {execution === 'api' && (
@@ -479,6 +515,7 @@ export function CreateBenchmarkView({ backend, onCreated }) {
             execution={execution}
             apiModel={apiModel}
             cloudPlatform={cloudPlatform}
+            cloudGpu={cloudGpu}
           />
         </form>
       )}

@@ -4,6 +4,7 @@ import {
   isMMHal,
   normalizeCloudPlatform,
   normalizeExecutionMode,
+  normalizeKaggleGpu,
   normalizeSlotModes,
   runPlan,
   slotModesUse,
@@ -69,7 +70,11 @@ function detectConfigKey(options = {}, isMmhalRun = true) {
     const vmode = normalizeExecutionMode(options.visual_mode, 'local');
     if (vmode === 'local') return null;
     if (vmode === 'cloud') {
-      return ['visual', 'cloud', normalizeCloudPlatform(options.cloud_platform, 'colab'), (options.cloud_url || '').trim()];
+      const plat = normalizeCloudPlatform(options.cloud_platform, 'kaggle_api');
+      return [
+        'visual', 'cloud', plat,
+        plat === 'kaggle_api' ? normalizeKaggleGpu(options.cloud_gpu) : (options.cloud_url || '').trim(),
+      ];
     }
     return [
       'visual',
@@ -103,11 +108,15 @@ function detectConfigKey(options = {}, isMmhalRun = true) {
     ];
   }
   if (!usesApi && !usesCloud) return null;
+  const cloudPlat = usesCloud ? normalizeCloudPlatform(options.cloud_platform, 'kaggle_api') : null;
   return [
     slots.v10,
     slots.internvl,
     slots.gemma4,
-    ...(usesCloud ? [normalizeCloudPlatform(options.cloud_platform, 'colab'), (options.cloud_url || '').trim()] : []),
+    ...(usesCloud ? [
+      cloudPlat,
+      cloudPlat === 'kaggle_api' ? normalizeKaggleGpu(options.cloud_gpu) : (options.cloud_url || '').trim(),
+    ] : []),
     ...(usesApi ? [
       options.api_provider || 'gemini',
       (options.api_base_url || '').trim(),
@@ -305,9 +314,13 @@ export function createPilotDetector({ root, invoke }) {
             if (options.api_key) extraEnv.MMHAL_API_KEY = options.api_key;
           }
           if (usesCloud) {
-            if (options.cloud_platform) extraArgs.push('--cloud-platform', normalizeCloudPlatform(options.cloud_platform, 'colab'));
+            const plat = normalizeCloudPlatform(options.cloud_platform, 'kaggle_api');
+            extraArgs.push('--cloud-platform', plat);
+            if (options.cloud_gpu) extraArgs.push('--cloud-gpu', normalizeKaggleGpu(options.cloud_gpu));
             if (options.cloud_url) extraArgs.push('--cloud-url', options.cloud_url);
             if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
+            if (options.kaggle_username) extraEnv.VLM_KAGGLE_USERNAME = options.kaggle_username;
+            if (options.kaggle_key) extraEnv.VLM_KAGGLE_KEY = options.kaggle_key;
           }
           if (slotModes.v10 === 'local' && slotModes.internvl === 'local' && slotModes.gemma4 !== 'local') {
             const existingPath = sidecar(run, backend);
@@ -325,9 +338,13 @@ export function createPilotDetector({ root, invoke }) {
         } else if (visualMode !== 'local') {
           extraArgs.push('--visual-mode', visualMode);
           if (visualMode === 'cloud') {
-            if (options.cloud_platform) extraArgs.push('--cloud-platform', normalizeCloudPlatform(options.cloud_platform, 'colab'));
+            const plat = normalizeCloudPlatform(options.cloud_platform, 'kaggle_api');
+            extraArgs.push('--cloud-platform', plat);
+            if (options.cloud_gpu) extraArgs.push('--cloud-gpu', normalizeKaggleGpu(options.cloud_gpu));
             if (options.cloud_url) extraArgs.push('--cloud-url', options.cloud_url);
             if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
+            if (options.kaggle_username) extraEnv.VLM_KAGGLE_USERNAME = options.kaggle_username;
+            if (options.kaggle_key) extraEnv.VLM_KAGGLE_KEY = options.kaggle_key;
           } else if (visualMode === 'api') {
             if (options.api_provider) extraArgs.push('--api-provider', options.api_provider);
             if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);

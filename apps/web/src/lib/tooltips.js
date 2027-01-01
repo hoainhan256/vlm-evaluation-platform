@@ -45,23 +45,48 @@ export const TOOLTIPS = {
 
   cloudPlatform: {
     label: 'Nền tảng GPU Cloud',
-    title: 'Cách kết nối Google Colab và Kaggle',
+    title: 'Chọn Kaggle 1-Click hoặc Google Colab',
     options: [
       {
-        name: 'Google Colab · Live GPU Worker',
-        tag: 'Khuyên dùng · Dễ nhất',
-        when: 'Tải file .ipynb, mở trên Colab (bật T4 GPU), chạy 3 cell rồi dán URL tunnel + Token vào web. Hỗ trợ tiến độ từng lô và Ngưng/Tiếp tục.',
+        name: 'Kaggle 1-Click Tự động (REST API)',
+        tag: 'Khuyên dùng · 1 nút bấm',
+        when: 'Chỉ cần chọn file kaggle.json (hoặc nhập Username + API Key) một lần duy nhất, chọn GPU T4 x2 hoặc P100 ngay trên web rồi bấm chạy — tự đẩy bài và tự tải kết quả về mà không cần cài Kaggle CLI hay MongoDB.',
       },
       {
-        name: 'Kaggle Notebook · Live GPU Worker',
+        name: 'Google Colab (Mở thẳng Colab + Live GPU Tunnel)',
+        tag: 'T4 / L4 / A100',
+        when: 'Bấm 1 nút mở thẳng notebook trên Google Colab đã đăng nhập sẵn, chọn GPU rồi chạy cell để nối tunnel về web. Phù hợp khi muốn dùng GPU L4/A100 hoặc giữ model nóng liên tục.',
+      },
+      {
+        name: 'Kaggle Notebook · Live GPU Tunnel',
         tag: '30 giờ GPU/tuần',
-        when: 'Tải file .ipynb mở trên Kaggle Notebook (bật GPU T4 x2 và Internet ON), chạy 3 cell rồi dán URL tunnel + Token vào web.',
-      },
-      {
-        name: 'Kaggle Tự động (Kaggle CLI)',
-        when: 'Backend tự đẩy notebook qua lệnh kaggle kernels push. Yêu cầu MongoDB và VLM_KAGGLE_USERNAME trên máy chủ.',
+        when: 'Mở file .ipynb trên Kaggle Notebook và nối qua Tunnel URL nếu bạn muốn giữ mô hình nạp sẵn trên GPU qua nhiều lượt chạy liên tiếp.',
       },
     ],
+  },
+
+  kaggleGpu: {
+    label: 'Loại GPU Kaggle',
+    title: 'Chọn loại GPU chạy trực tiếp trên Kaggle',
+    summary: 'Backend tự gửi đúng cấu hình phần cứng lên Kaggle API mà bạn không cần mở tab Kaggle để bấm chọn tay.',
+    options: [
+      {
+        name: 'NVIDIA Tesla T4 x2 (30 GB VRAM)',
+        tag: 'Khuyên dùng · Miễn phí',
+        when: 'Có tổng 30 GB VRAM (2 thẻ T4 15 GB), chạy thoải mái cả InternVL3.5-8B, Gemma-4-12B-HD lẫn các model Hugging Face nặng mà không tràn bộ nhớ.',
+      },
+      {
+        name: 'NVIDIA Tesla P100 (16 GB VRAM)',
+        tag: '1 GPU mạnh · Miễn phí',
+        when: 'Phù hợp khi chạy 1 model cỡ 4B–8B (như Qwen3-VL-4B, SmolVLM2) với tốc độ suy luận ổn định trên một thẻ GPU duy nhất.',
+      },
+      {
+        name: 'CPU Cloud Kaggle',
+        tag: 'Không tốn quota 30h GPU',
+        when: 'Dùng khi bạn muốn chạy model rất nhẹ (như Qwen2.5-1.5B) hoặc kiểm tra luồng mà không tiêu hao hạn mức 30 giờ GPU miễn phí mỗi tuần.',
+      },
+    ],
+    tip: 'Lưu ý: Tài khoản Kaggle cần đã xác minh số điện thoại (Phone Verification) để bật hạn mức 30 giờ GPU miễn phí mỗi tuần.',
   },
 
   cloudWorkerUrl: {
@@ -336,9 +361,9 @@ export const TOOLTIPS = {
         when: 'Chạy ngay bằng GPU của máy này. Hợp với model nhẹ (SmolVLM2, Qwen3-VL-4B) hoặc lô ít mẫu.',
       },
       {
-        name: 'GPU Cloud (Google Colab / Kaggle)',
+        name: 'GPU Cloud (Kaggle 1-Click / Google Colab)',
         tag: 'Cho model nặng · 0% GPU máy',
-        when: 'Đẩy sang GPU T4/L4/A100 của Google Colab hoặc Kaggle (qua Live Tunnel URL hoặc Kaggle CLI tự động).',
+        when: 'Chọn GPU Tesla T4 x2 hoặc P100 ngay trên web để chạy tự động 1-Click trên Kaggle (không cần cài CLI/MongoDB), hoặc mở nhanh Google Colab Live GPU.',
       },
       {
         name: 'Mô hình API',

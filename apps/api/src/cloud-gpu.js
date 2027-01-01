@@ -1,8 +1,26 @@
 import express from 'express';
+import { KAGGLE_GPU_OPTIONS } from '../../../shared/tasks.mjs';
+import {
+  resolveKaggleApiStatus,
+  saveKaggleCredentials,
+  verifyKaggleCredentials,
+} from './kaggle-api.js';
 
 const DEFAULT_REPO_URL = 'https://github.com/hiephoa-vlm/vlm-evaluation-platform.git';
 const DEFAULT_BRANCH = 'main';
 const DEFAULT_PORT = 8765;
+
+export function buildColabDirectUrl(env = process.env) {
+  const custom = String(env.VLM_COLAB_NOTEBOOK_URL || '').trim();
+  if (custom) return custom;
+  const repo = String(env.VLM_CLOUD_REPO_URL || DEFAULT_REPO_URL).trim().replace(/\.git$/, '');
+  const branch = String(env.VLM_CLOUD_REPO_BRANCH || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
+  const match = repo.match(/github\.com\/([^/]+)\/([^/]+)$/i);
+  if (match) {
+    return `https://colab.research.google.com/github/${match[1]}/${match[2]}/blob/${branch}/notebooks/vlm-cloud-gpu-colab.ipynb`;
+  }
+  return 'https://colab.research.google.com/#create=true';
+}
 
 export function normalizeCloudUrl(url, env = process.env) {
   const raw = String(url || env.VLM_CLOUD_GPU_URL || '').trim().replace(/\/+$/, '');
@@ -14,12 +32,17 @@ export function resolveCloudStatus(env = process.env) {
   const defaultUrl = normalizeCloudUrl('', env);
   const kaggleOwner = String(env.VLM_KAGGLE_USERNAME || '').trim();
   const kaggleCliConfigured = /^[a-z0-9_-]+$/i.test(kaggleOwner);
+  const kaggleApi = resolveKaggleApiStatus(env);
   return {
     cloud_url_configured: Boolean(defaultUrl),
     cloud_url_default: defaultUrl,
     cloud_token_configured: Boolean(String(env.VLM_CLOUD_GPU_TOKEN || '').trim()),
     kaggle_cli_configured: kaggleCliConfigured,
-    kaggle_username: kaggleCliConfigured ? kaggleOwner : null,
+    kaggle_api_configured: kaggleApi.kaggle_api_configured,
+    kaggle_username: kaggleApi.kaggle_username || (kaggleCliConfigured ? kaggleOwner : null),
+    kaggle_source: kaggleApi.kaggle_source,
+    kaggle_gpu_options: KAGGLE_GPU_OPTIONS,
+    colab_direct_url: buildColabDirectUrl(env),
   };
 }
 
@@ -210,6 +233,25 @@ export function createCloudGpuRouter({ env = process.env, fetchImpl } = {}) {
       });
       response.set('Cache-Control', 'no-store');
       return response.json(info);
+    } catch (error) {
+      return response.status(error.status || 502).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.post('/kaggle/verify', async (request, response) => {
+    const body = request.body ?? {};
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const key = typeof body.key === 'string' ? body.key.trim() : '';
+    const save = Boolean(body.save);
+    try {
+      const verified = await verifyKaggleCredentials({ username, key, env, fetchImpl });
+      let saved = false;
+      if (save && username && key) {
+        await saveKaggleCredentials({ username, key });
+        saved = true;
+      }
+      response.set('Cache-Control', 'no-store');
+      return response.json({ ...verified, saved });
     } catch (error) {
       return response.status(error.status || 502).json({ ok: false, error: error.message });
     }

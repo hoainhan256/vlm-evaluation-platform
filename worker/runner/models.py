@@ -59,13 +59,15 @@ class ModelFactory(Protocol):
 
 
 class CloudRemoteModelAdapter:
-    """Dispatches local preset B03 inference to a Google Colab / Kaggle Live GPU Worker (0% local GPU)."""
+    """Dispatches local preset B03 inference to Kaggle 1-Click REST API or Colab/Kaggle Live GPU Worker."""
 
     def __init__(self, model_id: str, repo: str, revision: str | None = None) -> None:
-        platform = str(os.environ.get("VLM_CLOUD_PLATFORM") or "colab").strip().lower()
+        platform = str(os.environ.get("VLM_CLOUD_PLATFORM") or "kaggle_api").strip().lower()
+        gpu_type = str(os.environ.get("VLM_CLOUD_GPU_TYPE") or "NvidiaTeslaT4").strip()
         self._repo = repo
         self._revision = revision
         self._platform = platform
+        self._gpu_type = gpu_type
         self._cloud_url = os.environ.get("VLM_CLOUD_GPU_URL", "").strip()
         self._identity = ModelIdentity(repo, revision or f"cloud-{platform}", f"cloud-{platform}", "remote-gpu")
 
@@ -74,6 +76,14 @@ class CloudRemoteModelAdapter:
         return self._identity
 
     def load(self) -> None:
+        if self._platform == "kaggle_api":
+            from d03 import kaggle_client
+
+            try:
+                kaggle_client.resolve_kaggle_credentials()
+            except kaggle_client.KaggleApiError as exc:
+                raise ModelAdapterError(str(exc)) from exc
+            return
         from d03 import cloud_client
 
         try:
@@ -82,21 +92,30 @@ class CloudRemoteModelAdapter:
             raise ModelAdapterError(str(exc)) from exc
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
-        from d03 import cloud_client
+        from d03 import cloud_client, kaggle_client
         from worker.api_infer import load_pil_images_from_path
 
         t0 = time.perf_counter()
         imgs = load_pil_images_from_path(request.image_path)
         try:
             b64s = [cloud_client.encode_pil_image(im) for im in imgs]
-            resp = cloud_client.remote_infer_batch(
-                model_id=self._repo,
-                model_revision=self._revision,
-                max_new_tokens=request.max_new_tokens,
-                platform=self._platform,
-                base_url=self._cloud_url or None,
-                items=[{"sample_id": request.sample_id, "question": request.question, "images_b64": b64s}],
-            )
+            if self._platform == "kaggle_api":
+                resp = kaggle_client.run_infer_batch_on_kaggle(
+                    model_id=self._repo,
+                    model_revision=self._revision,
+                    max_new_tokens=request.max_new_tokens,
+                    gpu_type=self._gpu_type,
+                    items=[{"sample_id": request.sample_id, "question": request.question, "images_b64": b64s}],
+                )
+            else:
+                resp = cloud_client.remote_infer_batch(
+                    model_id=self._repo,
+                    model_revision=self._revision,
+                    max_new_tokens=request.max_new_tokens,
+                    platform=self._platform,
+                    base_url=self._cloud_url or None,
+                    items=[{"sample_id": request.sample_id, "question": request.question, "images_b64": b64s}],
+                )
             out_row = (resp.get("outputs") or [{}])[0]
             if out_row.get("status") != "completed" or not str(out_row.get("response") or "").strip():
                 raise ModelInputError(str(out_row.get("error") or "Cloud GPU returned empty output"))
@@ -108,7 +127,7 @@ class CloudRemoteModelAdapter:
                 finish_reason="stop",
                 prompt=request.question,
             )
-        except cloud_client.CloudWorkerError as exc:
+        except (cloud_client.CloudWorkerError, kaggle_client.KaggleApiError) as exc:
             raise ModelInputError(str(exc)) from exc
         finally:
             for im in imgs:
