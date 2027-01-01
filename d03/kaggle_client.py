@@ -1,6 +1,6 @@
 """Direct Kaggle API 1-Click GPU runner for Detector, B06 Judge, and Benchmark Inference.
 
-Pure Python standard library (`urllib.request`, `gzip`, `base64`, `tarfile`) — uses Kaggle's
+Pure Python standard library (`urllib.request`, `lzma`, `base64`, `tarfile`) — uses Kaggle's
 official production RPC API (`https://api.kaggle.com/v1/kernels.KernelsApiService/*`) with
 zero extra HTTP dependencies.
 
@@ -9,15 +9,16 @@ Supported credential sources (checked automatically in order):
   2. `~/.kaggle/credentials.json` (OAuth login from `kaggle auth login` — Bearer `access_token`)
   3. `~/.kaggle/kaggle.json` (classic API key Basic Auth or `KGAT_...` Bearer token)
 
-Security:
+Security & Limits:
   - Kaggle API keys / OAuth tokens are NEVER logged, written into notebooks, or saved to sidecars/DB/Git.
   - Ground truth / references are NEVER embedded into label-blind visual detection payloads.
+  - Kaggle enforces a 1 MB limit on notebook source text; code + JSON + compact JPEGs are packed into a
+    single-pass `tar.xz` bundle and auto-chunked safely under 880 KB.
 """
 
 from __future__ import annotations
 
 import base64
-import gzip
 import io
 import json
 import os
@@ -35,13 +36,14 @@ from typing import Any, Callable
 
 from PIL import Image
 
-from d03 import cloud_client
-
 KAGGLE_RPC_BASE = "https://api.kaggle.com/v1/kernels.KernelsApiService"
 VALID_GPU_SHAPES = ("NvidiaTeslaT4", "NvidiaTeslaP100", "None")
 DEFAULT_GPU_SHAPE = "NvidiaTeslaT4"
 DEFAULT_POLL_SEC = 15.0
 DEFAULT_TIMEOUT_SEC = 55 * 60
+MAX_NOTEBOOK_BYTES = 880_000
+KAGGLE_IMAGE_MAX_SIDE = 1120
+KAGGLE_IMAGE_QUALITY = 82
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KAGGLE_PACKAGES = [
     "transformers>=5.20.0,<5.30",
@@ -126,7 +128,6 @@ def resolve_kaggle_credentials(
         or ""
     ).strip()
     if not (user and secret):
-        # Prefer ~/.kaggle/credentials.json (official OAuth login) if present
         oauth_user, oauth_token = _read_oauth_credentials_file()
         if oauth_token:
             user = user or oauth_user
@@ -220,12 +221,95 @@ def verify_kaggle_credentials(
     return {"ok": True, "username": user}
 
 
-def _pack_repo_files(rel_paths: list[str]) -> str:
-    """Create a compact gzipped tar archive of selected local Python files, returned as base64."""
+def _detect_code_files() -> list[str]:
+    return [
+        "d03/__init__.py",
+        "d03/mmhal.py",
+        "d03/mmhal_models.py",
+        "d03/mmhal_v3.py",
+        "d03/mmhal_v4.py",
+        "d03/mmhal_v5.py",
+        "d03/mmhal_v6.py",
+        "d03/mmhal_v7.py",
+        "d03/mmhal_v8.py",
+        "d03/mmhal_v9.py",
+        "d03/mmhal_v10.py",
+        "d03/mmhal_atom.py",
+        "d03/mmhal_dual.py",
+        "d03/mmhal_think.py",
+        "d03/mmhal_gemma4.py",
+        "d03/mmhal_api.py",
+        "d03/mmhal_jury.py",
+        "d03/cloud_client.py",
+        "d03/kaggle_client.py",
+        "d03/tasks.py",
+        "worker/__init__.py",
+        "worker/cloud_gpu_worker.py",
+        "worker/model_adapters/__init__.py",
+        "worker/model_adapters/base.py",
+        "worker/model_adapters/smolvlm2.py",
+    ]
+
+
+def _judge_code_files() -> list[str]:
+    return [
+        "d03/__init__.py",
+        "d03/cloud_client.py",
+        "d03/kaggle_client.py",
+        "d03/mmhal_api.py",
+        "d03/mmhal_atom.py",
+        "d03/mmhal_dual.py",
+        "d03/mmhal_think.py",
+        "d03/mmhal_gemma4.py",
+        "worker/__init__.py",
+        "worker/cloud_gpu_worker.py",
+        "worker/evaluators/__init__.py",
+        "worker/evaluators/core.py",
+        "worker/evaluators/bundles.py",
+        "worker/evaluators/mmhal.py",
+        "worker/evaluators/mmhal_judge.py",
+    ]
+
+
+def _infer_code_files() -> list[str]:
+    return [
+        "d03/__init__.py",
+        "d03/cloud_client.py",
+        "d03/kaggle_client.py",
+        "worker/__init__.py",
+        "worker/cloud_gpu_worker.py",
+        "worker/model_adapters/__init__.py",
+        "worker/model_adapters/base.py",
+        "worker/model_adapters/smolvlm2.py",
+    ]
+
+
+def _encode_jpeg_bytes(
+    image: Image.Image,
+    *,
+    max_side: int = KAGGLE_IMAGE_MAX_SIDE,
+    quality: int = KAGGLE_IMAGE_QUALITY,
+) -> bytes:
+    rgb = image.convert("RGB")
+    if max(rgb.size) > max_side:
+        rgb = rgb.copy()
+        rgb.thumbnail((max_side, max_side))
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6) as tf:
+    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+def _pack_bundle_xz_b64(
+    *,
+    code_files: list[str],
+    payload: dict[str, Any],
+    raw_files: dict[str, bytes] | None = None,
+) -> str:
+    """Single-pass tar.xz archive of Python files, payload.json, and raw JPEG binaries."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:xz") as tf:
         seen: set[str] = set()
-        for rel in rel_paths:
+        for rel in code_files:
             norm = rel.replace("\\", "/")
             if norm in seen:
                 continue
@@ -233,50 +317,35 @@ def _pack_repo_files(rel_paths: list[str]) -> str:
             if full.is_file():
                 tf.add(full, arcname=norm)
                 seen.add(norm)
+        payload_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        info = tarfile.TarInfo(name="payload.json")
+        info.size = len(payload_bytes)
+        tf.addfile(info, io.BytesIO(payload_bytes))
+        for arcname, raw in (raw_files or {}).items():
+            finfo = tarfile.TarInfo(name=arcname)
+            finfo.size = len(raw)
+            tf.addfile(finfo, io.BytesIO(raw))
     return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
-def _all_d03_and_worker_files() -> list[str]:
-    files: list[str] = []
-    for folder in ("d03", "worker/model_adapters", "worker/evaluators"):
-        root_dir = REPO_ROOT / folder
-        if root_dir.is_dir():
-            for path in sorted(root_dir.glob("*.py")):
-                if path.name.startswith("test_"):
-                    continue
-                files.append(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
-    for extra in ("worker/__init__.py", "worker/cloud_gpu_worker.py"):
-        if (REPO_ROOT / extra).is_file():
-            files.append(extra)
-    return files
-
-
-def _pack_json_gzip_b64(obj: Any) -> str:
-    raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-    return base64.b64encode(gzip.compress(raw, compresslevel=6)).decode("ascii")
 
 
 def _build_kaggle_task_notebook(
     *,
     task_kind: str,
-    code_bundle_b64: str,
-    payload_gz_b64: str,
+    bundle_xz_b64: str,
     packages: list[str],
     runner_code: str,
 ) -> dict[str, Any]:
     bootstrap = "\n".join([
-        "import base64, gzip, io, json, os, subprocess, sys, tarfile, traceback",
+        "import base64, io, json, os, subprocess, sys, tarfile, traceback",
         "from pathlib import Path",
         "subprocess.run(['nvidia-smi'], check=False)",
         f"PKGS = {packages!r}",
         "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade', *PKGS], check=True)",
         "work = Path('/kaggle/working/vlm_job')",
         "work.mkdir(parents=True, exist_ok=True)",
-        f"code_tar = base64.b64decode({code_bundle_b64!r})",
-        "with tarfile.open(fileobj=io.BytesIO(code_tar), mode='r:gz') as tf:",
+        f"bundle_bytes = base64.b64decode({bundle_xz_b64!r})",
+        "with tarfile.open(fileobj=io.BytesIO(bundle_bytes), mode='r:xz') as tf:",
         "    tf.extractall(work)",
-        f"payload_bytes = gzip.decompress(base64.b64decode({payload_gz_b64!r}))",
-        "(work / 'payload.json').write_bytes(payload_bytes)",
         "os.chdir(work)",
         "sys.path.insert(0, str(work))",
         "os.environ['HF_HUB_OFFLINE'] = '0'",
@@ -303,6 +372,10 @@ def _build_kaggle_task_notebook(
     }
 
 
+def _notebook_text_size(notebook: dict[str, Any]) -> int:
+    return len(json.dumps(notebook, ensure_ascii=False).encode("utf-8"))
+
+
 def _fetch_output_log_tail(
     *,
     user: str,
@@ -324,7 +397,7 @@ def _fetch_output_log_tail(
             o_json = json.loads(o_raw.decode("utf-8"))
             log_text = str(o_json.get("log") or "").strip()
             if log_text:
-                return log_text[-450:]
+                return log_text[-500:]
     except Exception:
         pass
     return ""
@@ -462,7 +535,7 @@ def push_and_collect_kaggle_job(
                 None,
             )
             if not target or not target.get("url"):
-                log_tail = str(o_json.get("log") or "").strip()[-450:]
+                log_tail = str(o_json.get("log") or "").strip()[-500:]
                 raise KaggleApiError(
                     f"Notebook Kaggle ({full_slug}) hoàn tất nhưng không tạo tệp {output_filename}."
                     + (f" Log: {log_tail}" if log_tail else "")
@@ -508,6 +581,28 @@ def push_and_collect_kaggle_job(
     raise KaggleApiError(f"Hết thời gian chờ notebook Kaggle ({full_slug}).")
 
 
+def _chunk_image_items(
+    prepared: list[tuple[dict[str, Any], dict[str, bytes]]],
+    *,
+    budget_bytes: int = 480_000,
+) -> list[list[tuple[dict[str, Any], dict[str, bytes]]]]:
+    """Split prepared image items into chunks whose raw payload stays comfortably under Kaggle's 1 MB source limit."""
+    chunks: list[list[tuple[dict[str, Any], dict[str, bytes]]]] = []
+    current: list[tuple[dict[str, Any], dict[str, bytes]]] = []
+    current_bytes = 0
+    for entry, raw_map in prepared:
+        item_bytes = sum(len(v) for v in raw_map.values()) + len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+        if current and current_bytes + item_bytes > budget_bytes:
+            chunks.append(current)
+            current = []
+            current_bytes = 0
+        current.append((entry, raw_map))
+        current_bytes += item_bytes
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def run_detect_slot_on_kaggle(
     slot: str,
     items: list[tuple[str, str, str, Image.Image]],
@@ -519,45 +614,58 @@ def run_detect_slot_on_kaggle(
     poll_sec: float = DEFAULT_POLL_SEC,
     http_call: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, bytes]] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    encoded_items = []
-    for iid, q, a, img in items:
+    prepared: list[tuple[dict[str, Any], dict[str, bytes]]] = []
+    for idx, (iid, q, a, img) in enumerate(items):
+        img_rel = f"imgs/item_{idx:04d}.jpg"
         entry: dict[str, Any] = {
             "sample_id": str(iid),
             "question": str(q or ""),
             "answer": str(a or ""),
-            "image_b64": cloud_client.encode_pil_image(img),
+            "image_file": img_rel,
         }
         if tasks and str(iid) in tasks:
             entry["tasks"] = list(tasks[str(iid)])
-        encoded_items.append(entry)
+        prepared.append((entry, {img_rel: _encode_jpeg_bytes(img)}))
 
     runner_code = "\n".join([
         "from worker.cloud_gpu_worker import CloudGpuRuntime",
         "payload = json.loads((work / 'payload.json').read_text(encoding='utf-8'))",
+        "for it in payload['items']:",
+        "    it['image_b64'] = base64.b64encode((work / it.pop('image_file')).read_bytes()).decode('ascii')",
         "rt = CloudGpuRuntime()",
         "out = rt.run_detect_slot(payload['slot'], payload['items'])",
         "Path('/kaggle/working/vlm-result.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')",
     ])
-    nb = _build_kaggle_task_notebook(
-        task_kind=f"det-{slot}",
-        code_bundle_b64=_pack_repo_files(_all_d03_and_worker_files()),
-        payload_gz_b64=_pack_json_gzip_b64({"slot": slot, "items": encoded_items}),
-        packages=KAGGLE_PACKAGES,
-        runner_code=runner_code,
-    )
-    resp = push_and_collect_kaggle_job(
-        task_kind=f"det-{slot}",
-        notebook=nb,
-        gpu_type=gpu_type,
-        username=username,
-        key=key,
-        poll_sec=poll_sec,
-        http_call=http_call,
-    )
-    results = resp.get("results")
-    if not isinstance(results, dict):
-        raise KaggleApiError("Kaggle Detect trả về thiếu trường 'results'.")
-    return results
+    merged: dict[str, dict[str, Any]] = {}
+    for chunk in _chunk_image_items(prepared):
+        chunk_entries = [e for e, _ in chunk]
+        chunk_raw: dict[str, bytes] = {}
+        for _, rm in chunk:
+            chunk_raw.update(rm)
+        nb = _build_kaggle_task_notebook(
+            task_kind=f"det-{slot}",
+            bundle_xz_b64=_pack_bundle_xz_b64(
+                code_files=_detect_code_files(),
+                payload={"slot": slot, "items": chunk_entries},
+                raw_files=chunk_raw,
+            ),
+            packages=KAGGLE_PACKAGES,
+            runner_code=runner_code,
+        )
+        resp = push_and_collect_kaggle_job(
+            task_kind=f"det-{slot}",
+            notebook=nb,
+            gpu_type=gpu_type,
+            username=username,
+            key=key,
+            poll_sec=poll_sec,
+            http_call=http_call,
+        )
+        results = resp.get("results")
+        if not isinstance(results, dict):
+            raise KaggleApiError("Kaggle Detect trả về thiếu trường 'results'.")
+        merged.update(results)
+    return merged
 
 
 def run_tri_jury_on_kaggle(
@@ -569,16 +677,18 @@ def run_tri_jury_on_kaggle(
     poll_sec: float = DEFAULT_POLL_SEC,
     http_call: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, bytes]] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Run all 3 Tri-Jury v1 voters (v10 + internvl + short-circuit gemma4) inside ONE Kaggle GPU kernel."""
-    encoded_items = [
-        {
+    """Run all 3 Tri-Jury v1 voters (v10 + internvl + short-circuit gemma4) inside ONE Kaggle GPU kernel per chunk."""
+    prepared: list[tuple[dict[str, Any], dict[str, bytes]]] = []
+    for idx, (iid, q, a, img) in enumerate(items):
+        img_rel = f"imgs/item_{idx:04d}.jpg"
+        entry = {
             "sample_id": str(iid),
             "question": str(q or ""),
             "answer": str(a or ""),
-            "image_b64": cloud_client.encode_pil_image(img),
+            "image_file": img_rel,
         }
-        for iid, q, a, img in items
-    ]
+        prepared.append((entry, {img_rel: _encode_jpeg_bytes(img)}))
+
     runner_code = "\n".join([
         "from PIL import Image",
         "from d03 import mmhal_jury as jury",
@@ -586,7 +696,7 @@ def run_tri_jury_on_kaggle(
         "payload = json.loads((work / 'payload.json').read_text(encoding='utf-8'))",
         "batch_items = []",
         "for it in payload['items']:",
-        "    with Image.open(io.BytesIO(base64.b64decode(it['image_b64']))) as im:",
+        "    with Image.open(work / it['image_file']) as im:",
         "        rgb = im.convert('RGB')",
         "    batch_items.append((it['sample_id'], it.get('question') or '', it.get('answer') or '', rgb))",
         "mgr = jury.Models()",
@@ -597,26 +707,36 @@ def run_tri_jury_on_kaggle(
         "serialized = {iid: {'audit': aud, 'findings': fnd} for iid, (aud, fnd) in out_map.items()}",
         "Path('/kaggle/working/vlm-result.json').write_text(json.dumps({'results': serialized, 'hardware': gpu_hardware_info()}, ensure_ascii=False), encoding='utf-8')",
     ])
-    nb = _build_kaggle_task_notebook(
-        task_kind="trijury",
-        code_bundle_b64=_pack_repo_files(_all_d03_and_worker_files()),
-        payload_gz_b64=_pack_json_gzip_b64({"items": encoded_items}),
-        packages=KAGGLE_PACKAGES,
-        runner_code=runner_code,
-    )
-    resp = push_and_collect_kaggle_job(
-        task_kind="trijury",
-        notebook=nb,
-        gpu_type=gpu_type,
-        username=username,
-        key=key,
-        poll_sec=poll_sec,
-        http_call=http_call,
-    )
-    results = resp.get("results")
-    if not isinstance(results, dict):
-        raise KaggleApiError("Kaggle Tri-Jury trả về thiếu trường 'results'.")
-    return results
+    merged: dict[str, dict[str, Any]] = {}
+    for chunk in _chunk_image_items(prepared):
+        chunk_entries = [e for e, _ in chunk]
+        chunk_raw: dict[str, bytes] = {}
+        for _, rm in chunk:
+            chunk_raw.update(rm)
+        nb = _build_kaggle_task_notebook(
+            task_kind="trijury",
+            bundle_xz_b64=_pack_bundle_xz_b64(
+                code_files=_detect_code_files(),
+                payload={"items": chunk_entries},
+                raw_files=chunk_raw,
+            ),
+            packages=KAGGLE_PACKAGES,
+            runner_code=runner_code,
+        )
+        resp = push_and_collect_kaggle_job(
+            task_kind="trijury",
+            notebook=nb,
+            gpu_type=gpu_type,
+            username=username,
+            key=key,
+            poll_sec=poll_sec,
+            http_call=http_call,
+        )
+        results = resp.get("results")
+        if not isinstance(results, dict):
+            raise KaggleApiError("Kaggle Tri-Jury trả về thiếu trường 'results'.")
+        merged.update(results)
+    return merged
 
 
 def run_judge_mmhal_on_kaggle(
@@ -638,8 +758,10 @@ def run_judge_mmhal_on_kaggle(
     ])
     nb = _build_kaggle_task_notebook(
         task_kind="judge",
-        code_bundle_b64=_pack_repo_files(_all_d03_and_worker_files()),
-        payload_gz_b64=_pack_json_gzip_b64({"local_model": local_model, "samples": samples}),
+        bundle_xz_b64=_pack_bundle_xz_b64(
+            code_files=_judge_code_files(),
+            payload={"local_model": local_model, "samples": samples},
+        ),
         packages=KAGGLE_PACKAGES,
         runner_code=runner_code,
     )
@@ -667,32 +789,71 @@ def run_infer_batch_on_kaggle(
     poll_sec: float = DEFAULT_POLL_SEC,
     http_call: Callable[[str, str, dict[str, str], bytes | None, int], tuple[int, bytes]] | None = None,
 ) -> dict[str, Any]:
+    prepared: list[tuple[dict[str, Any], dict[str, bytes]]] = []
+    for idx, it in enumerate(items):
+        raw_map: dict[str, bytes] = {}
+        img_files: list[str] = []
+        for j, b64 in enumerate(it.get("images_b64") or []):
+            if not b64:
+                continue
+            rel = f"imgs/item_{idx:04d}_{j:02d}.jpg"
+            raw_bytes = base64.b64decode(b64)
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                raw_map[rel] = _encode_jpeg_bytes(im)
+            img_files.append(rel)
+        entry = {
+            "sample_id": str(it["sample_id"]),
+            "question": str(it.get("question") or ""),
+            "image_files": img_files,
+        }
+        prepared.append((entry, raw_map))
+
     runner_code = "\n".join([
         "from worker.cloud_gpu_worker import CloudGpuRuntime",
         "payload = json.loads((work / 'payload.json').read_text(encoding='utf-8'))",
+        "for it in payload['items']:",
+        "    it['images_b64'] = [base64.b64encode((work / f).read_bytes()).decode('ascii') for f in it.pop('image_files', [])]",
         "rt = CloudGpuRuntime()",
         "out = rt.run_infer_batch(payload)",
         "Path('/kaggle/working/vlm-result.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')",
     ])
-    nb = _build_kaggle_task_notebook(
-        task_kind="infer",
-        code_bundle_b64=_pack_repo_files(_all_d03_and_worker_files()),
-        payload_gz_b64=_pack_json_gzip_b64({
-            "model_id": model_id,
-            "model_revision": model_revision,
-            "adapter": adapter,
-            "max_new_tokens": int(max_new_tokens),
-            "items": items,
-        }),
-        packages=KAGGLE_PACKAGES,
-        runner_code=runner_code,
-    )
-    return push_and_collect_kaggle_job(
-        task_kind="infer",
-        notebook=nb,
-        gpu_type=gpu_type,
-        username=username,
-        key=key,
-        poll_sec=poll_sec,
-        http_call=http_call,
-    )
+    all_outputs: list[dict[str, Any]] = []
+    last_resp: dict[str, Any] = {}
+    for chunk in _chunk_image_items(prepared):
+        chunk_entries = [e for e, _ in chunk]
+        chunk_raw: dict[str, bytes] = {}
+        for _, rm in chunk:
+            chunk_raw.update(rm)
+        nb = _build_kaggle_task_notebook(
+            task_kind="infer",
+            bundle_xz_b64=_pack_bundle_xz_b64(
+                code_files=_infer_code_files(),
+                payload={
+                    "model_id": model_id,
+                    "model_revision": model_revision,
+                    "adapter": adapter,
+                    "max_new_tokens": int(max_new_tokens),
+                    "items": chunk_entries,
+                },
+                raw_files=chunk_raw,
+            ),
+            packages=KAGGLE_PACKAGES,
+            runner_code=runner_code,
+        )
+        resp = push_and_collect_kaggle_job(
+            task_kind="infer",
+            notebook=nb,
+            gpu_type=gpu_type,
+            username=username,
+            key=key,
+            poll_sec=poll_sec,
+            http_call=http_call,
+        )
+        last_resp = resp
+        all_outputs.extend(resp.get("outputs") or [])
+    return {
+        "model_id": last_resp.get("model_id") or model_id,
+        "model_revision": last_resp.get("model_revision") or model_revision or "main",
+        "outputs": all_outputs,
+        "hardware": last_resp.get("hardware") or {"platform": "kaggle"},
+    }
