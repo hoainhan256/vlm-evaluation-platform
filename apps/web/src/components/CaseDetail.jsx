@@ -129,9 +129,9 @@ export function CaseDetail({ sample, imageUrl, detectionError }) {
                       : 'Kết luận Tri-Jury v1: Không ảo giác'}
                 </span>
                 <span className="jury-vote-summary">
-                  Phiếu: Qwen3-VL={jury.votes?.v10 ? 'Ảo giác' : 'Sạch'} · InternVL3.5={jury.votes?.internvl ? 'Ảo giác' : 'Sạch'}
+                  Phiếu: {jury.slot_labels?.v10 || 'Qwen3-VL'}={jury.votes?.v10 ? 'Ảo giác' : 'Sạch'} · {jury.slot_labels?.internvl || 'InternVL3.5'}={jury.votes?.internvl ? 'Ảo giác' : 'Sạch'}
                   {jury.tiebreaker_invoked
-                    ? ` · ${jury.tiebreaker_label || 'Phân xử'}=${effectiveDetectionError ? 'Lỗi API' : jury.votes?.tiebreaker ? 'Ảo giác' : 'Sạch'}`
+                    ? ` · ${jury.tiebreaker_label || 'Phân xử'}=${effectiveDetectionError ? 'Lỗi kỹ thuật' : jury.votes?.tiebreaker ? 'Ảo giác' : 'Sạch'}`
                     : ' · Đồng thuận vòng 1'}
                 </span>
               </div>

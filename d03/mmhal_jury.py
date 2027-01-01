@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterable
 
 from PIL import Image
 
+from d03 import cloud_client
 from d03 import mmhal_api as api_det
 from d03 import mmhal_atom as atom
 from d03 import mmhal_gemma4 as g4
@@ -38,6 +39,8 @@ from d03 import mmhal_v10 as v10
 
 METHOD = "mmhal-tri-jury-v1"
 METHOD_API = "mmhal-tri-jury-api-v1"
+METHOD_CLOUD = "mmhal-tri-jury-cloud-v1"
+VALID_EXECUTION_MODES = ("local", "cloud", "api")
 
 MODELS: dict[str, str] = {
     **v10.MODELS,
@@ -246,6 +249,8 @@ def combine_jury_votes(
     tiebreaker_name: str = "gemma4_12b",
     tiebreaker_label: str = "Gemma-4-12B-HD",
     method_id: str = METHOD,
+    slot_modes: dict[str, str] | None = None,
+    slot_labels: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Pure unweighted 2-of-3 majority fusion with grounded evidence and bounding-box merging."""
     a10, f10 = v10_res
@@ -461,6 +466,8 @@ def combine_jury_votes(
             "gemma4_invoked": g4_invoked,
             "tiebreaker_invoked": g4_invoked,
             "tiebreaker_label": tiebreaker_label,
+            **({"slot_modes": dict(slot_modes)} if slot_modes else {}),
+            **({"slot_labels": dict(slot_labels)} if slot_labels else {}),
             "votes": {"v10": b10, "internvl": biv, "gemma4": bg4, "tiebreaker": bg4},
             "agreeing_voters": agreeing,
             **({"dissent_note": dissent_note} if dissent_note else {}),
@@ -475,18 +482,22 @@ def combine_jury_votes(
 
 
 class Models:
-    """Sequential single-residency model manager for RTX 5060 8 GB (<= 7.1 GiB peak VRAM).
+    """Sequential single-residency model manager supporting per-slot Local GPU, Cloud GPU (Colab/Kaggle), and API.
 
-    Never co-loads two VLMs simultaneously: when switching voters, strictly releases the previous
-    voter from CUDA before loading the next. Accepts optional factory callables for deterministic
-    unit testing without GPU/weights.
+    Never co-loads two local VLMs simultaneously: when switching local voters, strictly releases the
+    previous voter from CUDA before loading the next. Accepts optional factory/dispatch callables
+    for deterministic unit testing without GPU/network.
     """
 
     def __init__(
         self,
         *,
         tiebreaker: str = "gemma4",
+        slot_modes: dict[str, str] | None = None,
         api_config: dict[str, Any] | None = None,
+        slot_api_models: dict[str, str] | None = None,
+        cloud_config: dict[str, Any] | None = None,
+        cloud_dispatch: Callable[[str, list[tuple[str, str, str, Image.Image]]], dict[str, dict[str, Any]]] | None = None,
         v10_factory: Callable[[], Any] | None = None,
         internvl_factory: Callable[[], Any] | None = None,
         gemma4_factory: Callable[[], Any] | None = None,
@@ -495,35 +506,135 @@ class Models:
         gemma4_verify: Callable[..., tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
     ):
         self.tiebreaker = (tiebreaker or "gemma4").strip().lower()
-        if self.tiebreaker not in ("gemma4", "api"):
+        if self.tiebreaker not in ("gemma4", "api", "cloud"):
             raise ValueError(f"Unsupported Tri-Jury tiebreaker: {tiebreaker}")
+        default_modes = {
+            "v10": "cloud" if self.tiebreaker == "cloud" else "local",
+            "internvl": "cloud" if self.tiebreaker == "cloud" else "local",
+            "gemma4": "api" if self.tiebreaker == "api" else ("cloud" if self.tiebreaker == "cloud" else "local"),
+        }
+        resolved_modes: dict[str, str] = {}
+        for key in ("v10", "internvl", "gemma4"):
+            raw_mode = (slot_modes or {}).get(key, default_modes[key])
+            mode_val = str(raw_mode or default_modes[key]).strip().lower()
+            if mode_val not in VALID_EXECUTION_MODES:
+                raise ValueError(f"Unsupported execution mode for slot {key}: {raw_mode}")
+            resolved_modes[key] = mode_val
+        self.slot_modes = resolved_modes
+        self.tiebreaker = "api" if self.slot_modes["gemma4"] == "api" else (
+            "cloud" if self.slot_modes["gemma4"] == "cloud" else "gemma4"
+        )
         self.api_config = dict(api_config or {})
-        self.method_id = METHOD_API if self.tiebreaker == "api" else METHOD
-        if self.tiebreaker == "api":
+        self.slot_api_models = {
+            k: str(v).strip() for k, v in (slot_api_models or {}).items() if str(v or "").strip()
+        }
+        self.cloud_config = dict(cloud_config or {})
+        self._cloud_dispatch = cloud_dispatch
+
+        mode_values = set(self.slot_modes.values())
+        if "cloud" in mode_values:
+            self.method_id = METHOD_CLOUD
+        elif "api" in mode_values:
+            self.method_id = METHOD_API
+        else:
+            self.method_id = METHOD
+
+        cloud_plat = str(self.cloud_config.get("platform") or "colab").strip().lower()
+        cloud_tag = "Kaggle" if cloud_plat.startswith("kaggle") else "Colab"
+
+        def _api_model_for(slot: str) -> tuple[str, str]:
             prov = (self.api_config.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
             defaults = api_det.PROVIDER_DEFAULTS.get(prov, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
-            mname = (self.api_config.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
+            mname = (
+                self.slot_api_models.get(slot)
+                or self.api_config.get("model")
+                or os.getenv("MMHAL_API_MODEL")
+                or defaults["model"]
+            ).strip()
+            return prov, mname
+
+        self.slot_labels: dict[str, str] = {}
+        base_local_names = {
+            "v10": "Qwen3-VL-4B",
+            "internvl": "InternVL3.5-8B",
+            "gemma4": "Gemma-4-12B-HD",
+        }
+        for slot in ("v10", "internvl", "gemma4"):
+            smode = self.slot_modes[slot]
+            if smode == "api":
+                _, mname = _api_model_for(slot)
+                self.slot_labels[slot] = f"API ({mname})"
+            elif smode == "cloud":
+                self.slot_labels[slot] = f"{base_local_names[slot]} (Cloud · {cloud_tag})"
+            else:
+                self.slot_labels[slot] = base_local_names[slot]
+
+        if self.slot_modes["gemma4"] == "api":
+            prov, _ = _api_model_for("gemma4")
             self.tiebreaker_name = f"api_{prov}"
-            self.tiebreaker_label = f"API ({mname})"
+            self.tiebreaker_label = self.slot_labels["gemma4"]
+        elif self.slot_modes["gemma4"] == "cloud":
+            self.tiebreaker_name = f"cloud_{cloud_plat}"
+            self.tiebreaker_label = self.slot_labels["gemma4"]
         else:
             self.tiebreaker_name = "gemma4_12b"
-            self.tiebreaker_label = "Gemma-4-12B-HD"
+            self.tiebreaker_label = self.slot_labels["gemma4"]
 
         self._v10_factory = v10_factory
         self._internvl_factory = internvl_factory
         self._gemma4_factory = gemma4_factory
-        self.v10_verify = v10_verify or self._run_v10_verify
+        self._v10_verify_override = v10_verify
+        self._internvl_verify_override = internvl_verify
+        self._gemma4_verify_override = gemma4_verify
+
+        self.v10_verify = v10_verify or (
+            (lambda q, a, img, m: api_det.verify(q, a, img, m))
+            if self.slot_modes["v10"] == "api"
+            else self._run_v10_verify
+        )
         self.internvl_verify = internvl_verify or (
-            lambda q, a, img, m: atom.verify(q, a, img, m, run_direct_audit=True)
+            (lambda q, a, img, m: api_det.verify(q, a, img, m))
+            if self.slot_modes["internvl"] == "api"
+            else (lambda q, a, img, m: atom.verify(q, a, img, m, run_direct_audit=True))
         )
         if gemma4_verify is not None:
             self.gemma4_verify = gemma4_verify
-        elif self.tiebreaker == "api":
+        elif self.slot_modes["gemma4"] == "api":
             self.gemma4_verify = lambda q, a, img, m: api_det.verify(q, a, img, m)
         else:
             self.gemma4_verify = lambda q, a, img, m: g4.verify(q, a, img, m, enable_small_count_probe=False)
         self._active_name: str | None = None
         self._active_model: Any = None
+        self.active_api_model: str | None = None
+
+    def uses_local_gpu(self) -> bool:
+        return "local" in self.slot_modes.values()
+
+    def _build_api_voter(self, slot: str) -> Any:
+        prov = (self.api_config.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
+        model_override = self.slot_api_models.get(slot) or self.api_config.get("model") or None
+        return api_det.Models(
+            provider=prov,
+            base_url=self.api_config.get("base_url") or None,
+            model=model_override,
+            vision_mode=self.api_config.get("vision_mode") or "auto",
+            load_dino=True,
+        )
+
+    def run_cloud_slot(
+        self,
+        slot: str,
+        items: list[tuple[str, str, str, Image.Image]],
+    ) -> dict[str, dict[str, Any]]:
+        if self._cloud_dispatch is not None:
+            return self._cloud_dispatch(slot, items)
+        return cloud_client.remote_detect_slot(
+            slot,
+            items,
+            base_url=self.cloud_config.get("url") or None,
+            token=self.cloud_config.get("token"),
+            platform=str(self.cloud_config.get("platform") or "colab"),
+        )
 
     @staticmethod
     def _run_v10_verify(question: str, answer: str, image: Image.Image, model_obj: Any):
@@ -535,14 +646,19 @@ class Models:
             return v10.verify(question, answer, image, model_obj)
 
     def _build_voter(self, name: str) -> Any:
+        smode = self.slot_modes.get(name, "local")
         if name == "v10":
             if self._v10_factory is not None:
                 return self._v10_factory()
+            if smode == "api":
+                return self._build_api_voter("v10")
             with _temp_env(VLM_HF_CACHE_DIR=_default_v10_cache_dir(), HF_HUB_OFFLINE=os.getenv("HF_HUB_OFFLINE", "1")):
                 return v10.Models()
         if name == "internvl":
             if self._internvl_factory is not None:
                 return self._internvl_factory()
+            if smode == "api":
+                return self._build_api_voter("internvl")
             with _temp_env(
                 VLM_DINO_CACHE_DIR=_default_dino_cache_dir(),
                 HF_HUB_OFFLINE=os.getenv("HF_HUB_OFFLINE", "1"),
@@ -551,14 +667,8 @@ class Models:
         if name == "gemma4":
             if self._gemma4_factory is not None:
                 return self._gemma4_factory()
-            if self.tiebreaker == "api":
-                return api_det.Models(
-                    provider=self.api_config.get("provider") or api_det.DEFAULT_PROVIDER,
-                    base_url=self.api_config.get("base_url") or None,
-                    model=self.api_config.get("model") or None,
-                    vision_mode=self.api_config.get("vision_mode") or "auto",
-                    load_dino=True,
-                )
+            if smode == "api":
+                return self._build_api_voter("gemma4")
             with _temp_env(
                 VLM_DINO_CACHE_DIR=_default_dino_cache_dir(),
                 HF_HUB_OFFLINE=os.getenv("HF_HUB_OFFLINE", "1"),
@@ -566,18 +676,24 @@ class Models:
                 return g4.Models(load_dino=True, dino_device="cpu")
         raise ValueError(f"Unknown jury voter: {name}")
 
-    def sync_tiebreaker_label(self, model_obj: Any) -> None:
-        if self.tiebreaker != "api" or model_obj is None:
+    def sync_slot_label(self, slot: str, model_obj: Any) -> None:
+        if self.slot_modes.get(slot) != "api" or model_obj is None:
             return
         active_model = getattr(model_obj, "model_name", None)
         fallback_from = getattr(model_obj, "fallback_from", None)
         if active_model:
-            self.active_api_model = str(active_model)
-            self.tiebreaker_label = (
+            label = (
                 f"API ({active_model} · tự chuyển từ {fallback_from})"
                 if fallback_from
                 else f"API ({active_model})"
             )
+            self.slot_labels[slot] = label
+            if slot == "gemma4":
+                self.active_api_model = str(active_model)
+                self.tiebreaker_label = label
+
+    def sync_tiebreaker_label(self, model_obj: Any) -> None:
+        self.sync_slot_label("gemma4", model_obj)
 
     def acquire(self, name: str) -> Any:
         if self._active_name == name and self._active_model is not None:
@@ -597,6 +713,55 @@ class Models:
         self.release()
 
 
+def _run_slot_batch(
+    slot: str,
+    batch: list[tuple[str, str, str, Image.Image]],
+    mgr: Models,
+    out_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]],
+    err_map: dict[str, dict[str, str]],
+    *,
+    on_progress: Callable[[str, int, int, str], None] | None = None,
+) -> None:
+    if not batch:
+        return
+    if mgr.slot_modes.get(slot) == "cloud":
+        mgr.release()
+        try:
+            remote = mgr.run_cloud_slot(slot, batch)
+            for idx, (iid, _q, _a, _img) in enumerate(batch, 1):
+                if on_progress:
+                    on_progress(slot, idx, len(batch), iid)
+                entry = remote.get(iid)
+                if not isinstance(entry, dict):
+                    err_map[iid][slot] = "CloudWorkerError: GPU Cloud Worker không trả kết quả cho mẫu này."
+                    out_map[iid] = (None, [])
+                elif entry.get("error"):
+                    err_map[iid][slot] = str(entry["error"])[:220]
+                    out_map[iid] = (entry.get("audit"), entry.get("findings") or [])
+                else:
+                    out_map[iid] = (entry.get("audit"), entry.get("findings") or [])
+        except Exception as err:
+            msg = f"{type(err).__name__}: {str(err)[:220]}"
+            for iid, _q, _a, _img in batch:
+                err_map[iid][slot] = msg
+                out_map[iid] = (None, [])
+        return
+
+    verify_fn = (
+        mgr.v10_verify if slot == "v10" else (mgr.internvl_verify if slot == "internvl" else mgr.gemma4_verify)
+    )
+    model_obj = mgr.acquire(slot)
+    for idx, (iid, q, a, img) in enumerate(batch, 1):
+        if on_progress:
+            on_progress(slot, idx, len(batch), iid)
+        try:
+            out_map[iid] = verify_fn(q, a, img, model_obj)
+            mgr.sync_slot_label(slot, model_obj)
+        except Exception as err:
+            err_map[iid][slot] = f"{type(err).__name__}: {str(err)[:220]}"
+            out_map[iid] = (None, [])
+
+
 def verify(
     question: str,
     answer: str,
@@ -605,44 +770,36 @@ def verify(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Single-sample entrypoint matching Section 7 Step 8 contract: verify(question, answer, PIL RGB, models)."""
     rgb = image.convert("RGB")
-    errors: dict[str, str] = {}
+    single = [("single", str(question or ""), str(answer or ""), rgb)]
+    v10_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
+    iv_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
+    g4_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
+    err_map: dict[str, dict[str, str]] = {"single": {}}
 
-    try:
-        m10 = models.acquire("v10")
-        v10_res = models.v10_verify(question, answer, rgb, m10)
-    except Exception as err:
-        errors["v10"] = f"{type(err).__name__}: {str(err)[:160]}"
-        v10_res = (None, [])
+    _run_slot_batch("v10", single, models, v10_map, err_map)
+    _run_slot_batch("internvl", single, models, iv_map, err_map)
 
-    try:
-        miv = models.acquire("internvl")
-        iv_res = models.internvl_verify(question, answer, rgb, miv)
-    except Exception as err:
-        errors["internvl"] = f"{type(err).__name__}: {str(err)[:160]}"
-        iv_res = (None, [])
-
+    v10_res = v10_map.get("single", (None, []))
+    iv_res = iv_map.get("single", (None, []))
     b10 = bool(_contradicted_findings(v10_res[1]))
     biv = bool(_contradicted_findings(iv_res[1]))
 
     g4_res: tuple[dict[str, Any] | None, list[dict[str, Any]] | None] | None = None
     if b10 != biv:
-        try:
-            mg4 = models.acquire("gemma4")
-            g4_res = models.gemma4_verify(question, answer, rgb, mg4)
-            models.sync_tiebreaker_label(mg4)
-        except Exception as err:
-            errors["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
-            g4_res = (None, [])
+        _run_slot_batch("gemma4", single, models, g4_map, err_map)
+        g4_res = g4_map.get("single", (None, []))
 
     return combine_jury_votes(
         rgb.size,
         v10_res,
         iv_res,
         g4_res,
-        voter_errors=errors,
+        voter_errors=err_map["single"],
         tiebreaker_name=models.tiebreaker_name,
         tiebreaker_label=models.tiebreaker_label,
         method_id=models.method_id,
+        slot_modes=models.slot_modes,
+        slot_labels=models.slot_labels,
     )
 
 
@@ -652,16 +809,7 @@ def verify_batch(
     *,
     on_progress: Callable[[str, int, int, str], None] | None = None,
 ) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """GPU-optimal batch execution: loads each required voter ONCE across the entire batch!
-
-    Args:
-        items: iterable of `(item_id, question, answer, PIL.Image)` tuples.
-        models: optional `Models` instance (created and closed automatically if omitted).
-        on_progress: optional callback `(stage_name, index, total, item_id)`.
-
-    Returns:
-        Mapping `item_id -> (audit, findings)` with 100.0% identical results to single-sample `verify()`.
-    """
+    """GPU-optimal batch execution supporting per-slot Local GPU, Cloud GPU (Colab/Kaggle), and API."""
     batch = [(str(iid), str(q or ""), str(a or ""), img.convert("RGB")) for iid, q, a, img in items]
     if not batch:
         return {}
@@ -674,45 +822,20 @@ def verify_batch(
     err_map: dict[str, dict[str, str]] = {iid: {} for iid, _, _, _ in batch}
 
     try:
-        # Pass 1: Voter 1 (Qwen3-VL-4B + SmolVLM2 + DINO)
-        m10 = mgr.acquire("v10")
-        for idx, (iid, q, a, img) in enumerate(batch, 1):
-            if on_progress:
-                on_progress("v10", idx, len(batch), iid)
-            try:
-                v10_map[iid] = mgr.v10_verify(q, a, img, m10)
-            except Exception as err:
-                err_map[iid]["v10"] = f"{type(err).__name__}: {str(err)[:160]}"
-                v10_map[iid] = (None, [])
+        # Pass 1: Voter 1 (Qwen3-VL-4B + SmolVLM2 + DINO — Local / Cloud / API)
+        _run_slot_batch("v10", batch, mgr, v10_map, err_map, on_progress=on_progress)
 
-        # Pass 2: Voter 2 (InternVL3.5-8B + DINO) — releases Voter 1 first!
-        miv = mgr.acquire("internvl")
-        for idx, (iid, q, a, img) in enumerate(batch, 1):
-            if on_progress:
-                on_progress("internvl", idx, len(batch), iid)
-            try:
-                iv_map[iid] = mgr.internvl_verify(q, a, img, miv)
-            except Exception as err:
-                err_map[iid]["internvl"] = f"{type(err).__name__}: {str(err)[:160]}"
-                iv_map[iid] = (None, [])
+        # Pass 2: Voter 2 (InternVL3.5-8B + DINO — Local / Cloud / API)
+        _run_slot_batch("internvl", batch, mgr, iv_map, err_map, on_progress=on_progress)
 
-        # Pass 3: Short-Circuit Senior Tie-Breaker (Gemma-4-12B-IT 560-HD) — ONLY on disagreements!
+        # Pass 3: Short-Circuit Senior Tie-Breaker — ONLY on disagreements!
         disagreements = [
             (iid, q, a, img)
             for iid, q, a, img in batch
             if bool(_contradicted_findings(v10_map[iid][1])) != bool(_contradicted_findings(iv_map[iid][1]))
         ]
         if disagreements:
-            mg4 = mgr.acquire("gemma4")
-            for idx, (iid, q, a, img) in enumerate(disagreements, 1):
-                if on_progress:
-                    on_progress("gemma4", idx, len(disagreements), iid)
-                try:
-                    g4_map[iid] = mgr.gemma4_verify(q, a, img, mg4)
-                    mgr.sync_tiebreaker_label(mg4)
-                except Exception as err:
-                    err_map[iid]["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
-                    g4_map[iid] = (None, [])
+            _run_slot_batch("gemma4", disagreements, mgr, g4_map, err_map, on_progress=on_progress)
         else:
             mgr.release()
     finally:
@@ -730,6 +853,8 @@ def verify_batch(
             tiebreaker_name=mgr.tiebreaker_name,
             tiebreaker_label=mgr.tiebreaker_label,
             method_id=mgr.method_id,
+            slot_modes=mgr.slot_modes,
+            slot_labels=mgr.slot_labels,
         )
     return results
 
@@ -813,32 +938,29 @@ def verify_tiebreak_reuse_batch(
     *,
     on_progress: Callable[[str, int, int, str], None] | None = None,
 ) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """Re-run ONLY Slot 3 tie-breaker on prior Stage-1 disagreement rows (0 GPU reload of Stage-1 VLMs)."""
+    """Re-run ONLY Slot 3 tie-breaker (Local / Cloud / API) on prior Stage-1 disagreement rows."""
     batch = [(str(iid), str(q or ""), str(a or ""), img.convert("RGB"), prior) for iid, q, a, img, prior in items]
     if not batch:
         return {}
-    mg4 = models.acquire("gemma4")
+    g4_items = [(iid, q, a, img) for iid, q, a, img, _prior in batch]
+    g4_map: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]] | None]] = {}
+    err_map: dict[str, dict[str, str]] = {iid: {} for iid, _, _, _, _ in batch}
+    _run_slot_batch("gemma4", g4_items, models, g4_map, err_map, on_progress=on_progress)
+
     results: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
-    for idx, (iid, q, a, img, prior_row) in enumerate(batch, 1):
-        if on_progress:
-            on_progress("gemma4", idx, len(batch), iid)
+    for iid, _q, _a, img, prior_row in batch:
         v10_res, iv_res = _reconstruct_stage1_from_prior(prior_row)
-        errs: dict[str, str] = {}
-        try:
-            g4_res = models.gemma4_verify(q, a, img, mg4)
-            models.sync_tiebreaker_label(mg4)
-        except Exception as err:
-            errs["gemma4"] = f"{type(err).__name__}: {str(err)[:220]}"
-            g4_res = (None, [])
         aud, fnd = combine_jury_votes(
             img.size,
             v10_res,
             iv_res,
-            g4_res,
-            voter_errors=errs,
+            g4_map.get(iid, (None, [])),
+            voter_errors=err_map[iid],
             tiebreaker_name=models.tiebreaker_name,
             tiebreaker_label=models.tiebreaker_label,
             method_id=models.method_id,
+            slot_modes=models.slot_modes,
+            slot_labels=models.slot_labels,
         )
         aud["scope_notes"].append("Tái sử dụng kết quả vòng 1 đã lưu (chỉ chạy lại giám khảo phân xử Slot 3).")
         results[iid] = (aud, fnd)

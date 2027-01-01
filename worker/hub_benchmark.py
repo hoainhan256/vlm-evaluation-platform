@@ -183,6 +183,106 @@ def read_samples(spec):
 
 
 def run(spec, output_dir):
+    execution = str(spec.get("execution") or "local").strip().lower()
+    if execution in ("api", "cloud", "colab", "kaggle_live"):
+        from d03 import cloud_client
+        from worker.api_infer import infer_via_vision_api
+
+        samples = iter(read_samples(spec))
+        first = next(samples, None)
+        if first is None:
+            raise ValueError("The pinned split contains no samples")
+        completed = []
+        api_cfg = spec.get("api_config") or {}
+        cloud_cfg = spec.get("cloud_config") or {}
+        api_state = {"active_model": api_cfg.get("model") or ""}
+        cloud_hw = None
+        for sample_id, question, reference, metadata, images in chain([first], samples):
+            row = {
+                "sample_id": sample_id, "question": question,
+                "reference": reference, "metadata": metadata, "status": "completed", "response": None,
+            }
+            with ExitStack() as stack:
+                for image in images.values():
+                    stack.enter_context(image)
+                target = output_dir / f"{sample_id}.png"
+                if images:
+                    save_image_preview(images, target)
+                    if target.stat().st_size <= 12 * 1024 * 1024:
+                        row["image_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+                    else:
+                        metadata["image_unavailable"] = "Ảnh vượt giới hạn xem trước 12 MiB."
+                prompt = question
+                if spec["protocol"] in {"yes-no", "pope", "hallusionbench"}:
+                    prompt += "\nAnswer with Yes or No only."
+                mmmu = spec["protocol"] == "mmmu-pro"
+                standard = mmmu and spec["dataset"]["config"] != "vision"
+                if standard or (not mmmu and "options" in metadata):
+                    choices = "\n".join(f"{letter}. {answer}" for letter, answer in zip(ascii_uppercase, metadata["options"]))
+                    prompt += f"\n\n{choices}"
+                if mmmu or "options" in metadata:
+                    prompt += "\nAnswer with only the option letter."
+                img_list = [images[idx] for idx in sorted(images)]
+                try:
+                    if execution == "api":
+                        answer, _active = infer_via_vision_api(
+                            prompt=prompt,
+                            images=img_list,
+                            provider=api_cfg.get("provider") or "gemini",
+                            base_url=api_cfg.get("base_url") or None,
+                            model=api_cfg.get("model") or None,
+                            max_new_tokens=spec["max_new_tokens"],
+                            model_state=api_state,
+                        )
+                    else:
+                        remote = cloud_client.remote_infer_batch(
+                            model_id=spec["model"]["id"],
+                            model_revision=spec["model"].get("revision"),
+                            adapter=spec["model"].get("adapter"),
+                            max_new_tokens=spec["max_new_tokens"],
+                            platform=str(cloud_cfg.get("platform") or ("kaggle_live" if execution == "kaggle_live" else "colab")),
+                            base_url=cloud_cfg.get("url") or None,
+                            items=[{
+                                "sample_id": sample_id,
+                                "question": prompt,
+                                "images_b64": [cloud_client.encode_pil_image(im) for im in img_list],
+                            }],
+                        )
+                        cloud_hw = remote.get("hardware") or cloud_hw
+                        out_row = (remote.get("outputs") or [{}])[0]
+                        if out_row.get("status") != "completed" or not str(out_row.get("response") or "").strip():
+                            raise ValueError(out_row.get("error") or "empty cloud generation")
+                        answer = str(out_row["response"])
+                    if not answer.strip():
+                        raise ValueError("empty generation")
+                    row["response"] = answer
+                except Exception as error:
+                    row.update(status="failed", error=f"Inference failed: {type(error).__name__}: {str(error)[:160]}")
+                finally:
+                    if images and "image_sha256" not in row:
+                        target.unlink(missing_ok=True)
+            completed.append(row)
+            print(f"{sample_id}: {row['status']}", flush=True)
+        if len(completed) != len(spec["sample_ids"]):
+            raise ValueError("The pinned split contains fewer samples than requested")
+        runtime = (
+            {
+                "device": "api",
+                "dtype": "remote",
+                "gpu": None,
+                "provider": api_cfg.get("provider") or "gemini",
+                "model": api_state.get("active_model") or api_cfg.get("model"),
+            }
+            if execution == "api"
+            else {
+                "device": f"cloud:{(cloud_hw or {}).get('platform', 'colab')}",
+                "dtype": "remote-gpu",
+                "gpu": (cloud_hw or {}).get("gpu"),
+                "vram_gb": (cloud_hw or {}).get("vram_gb"),
+            }
+        )
+        return completed, runtime
+
     import torch
     import transformers
 

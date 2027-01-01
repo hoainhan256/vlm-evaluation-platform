@@ -818,6 +818,131 @@ body { margin: 0; }
   font-variant-numeric: tabular-nums;
 }
 .app-shell .detect-paused p { margin: 0 0 10px; }
+
+/* Per-slot 3-mode Tri-Jury cards & Cloud GPU (Colab / Kaggle) connection panel */
+.app-shell .tri-jury-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 14px;
+}
+.app-shell .tri-jury-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid #d9e2f2;
+  border-radius: 13px;
+  background: #f9fbff;
+  transition: border-color 180ms ease, background 180ms ease;
+}
+.app-shell .create-form > fieldset.panel-wide {
+  grid-column: 1 / -1;
+}
+.app-shell .tri-jury-slot-card.is-cloud {
+  border-color: #93c5fd;
+  background: linear-gradient(180deg, #f0f8ff 0%, #f8fbff 100%);
+}
+.app-shell .tri-jury-slot-card.is-api {
+  border-color: #c4b5fd;
+  background: linear-gradient(180deg, #f7f4ff 0%, #fbfaff 100%);
+}
+.app-shell .tri-jury-slot-head {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  gap: 3px;
+}
+.app-shell .tri-jury-slot-step {
+  font-size: .74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: #4f46e5;
+}
+.app-shell .tri-jury-slot-card.is-cloud .tri-jury-slot-step { color: #0369a1; }
+.app-shell .tri-jury-slot-head strong {
+  font-size: .9rem;
+  color: #0f172a;
+}
+.app-shell .tri-jury-slot-role {
+  font-size: .78rem;
+  color: #475569;
+  line-height: 1.4;
+}
+.app-shell .cloud-gpu-panel {
+  margin: 12px 0 14px;
+  padding: 14px 16px;
+  border: 1px solid #bae6fd;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #f0f9ff 0%, #f8fcff 100%);
+}
+.app-shell .cloud-gpu-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.app-shell .cloud-gpu-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #0c4a6e;
+}
+.app-shell .cloud-notebook-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.app-shell .cloud-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid #7dd3fc;
+  border-radius: 10px;
+  background: #fff;
+  color: #0369a1;
+  font-size: .8rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.app-shell .cloud-dl-btn:hover {
+  border-color: #0284c7;
+  background: #e0f2fe;
+}
+.app-shell .cloud-gpu-panel .detect-api-grid {
+  align-items: end;
+}
+.app-shell .cloud-ping-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.app-shell .cloud-ping-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.app-shell .cloud-ping-ok {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  border-color: #86efac;
+  border-left-color: #16a34a;
+  background: #f0fdf4;
+  color: #14532d;
+}
+@media (max-width: 980px) {
+  .app-shell .tri-jury-slots-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .app-shell .detect-paused-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .app-shell .inline-resume-btn { min-height: 36px; padding: 7px 14px; font-size: .84rem; }
 .app-shell .active-task-main { min-width: 0; }

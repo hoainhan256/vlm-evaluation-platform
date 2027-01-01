@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { API_PROVIDER_PRESETS, EXECUTION_MODES, GEMINI_DEFAULTS } from '../../../../shared/tasks.mjs';
 import { BackendNotice } from './BackendNotice.jsx';
 import { HuggingFaceSources } from './HuggingFaceSources.jsx';
 import { sampleIdFor } from './catalog.js';
@@ -6,6 +7,7 @@ import { buildJobPayload } from './jobs.js';
 import { DEFAULT_SCOPE, SCOPE_MODES, describeSelection, formatPositions, validateScope } from './selection.js';
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { CloudGpuPanel } from '../components/CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
 import { notifyActivityChanged } from '../lib/activity.js';
 
@@ -37,16 +39,17 @@ function modelChips(model) {
   return chips;
 }
 
-function ModelFieldset({ models, value, onChange }) {
+function ModelFieldset({ models, value, onChange, execution }) {
   const local = models.filter((model) => model.kind === 'local');
   const fake = models.filter((model) => model.kind !== 'local');
+  const allowRemote = execution === 'cloud';
   const render = (model) => (
     <Choice
       key={model.id}
       name="model"
       value={model.id}
       checked={value === model.id}
-      disabled={model.availability !== 'ready'}
+      disabled={!allowRemote && model.availability !== 'ready'}
       onChange={onChange}
       title={model.label}
       detail={model.repo ? `${model.params}. Nguồn ${model.repo}` : model.params}
@@ -56,8 +59,14 @@ function ModelFieldset({ models, value, onChange }) {
   return (
     <fieldset className="panel">
       <legend><span className="form-step-number">01</span><UiIcon name="brain" size={18} />Model</legend>
-      <p className="panel-help">Chọn một model đã có trên máy. Model chưa tải về không chọn được.</p>
-      {models.length === 0 ? (
+      <p className="panel-help">
+        {execution === 'api'
+          ? 'Đang ở chế độ Mô hình API — cấu hình nhà cung cấp & Model ID ở Bước 04 (không cần chọn trọng số cục bộ).'
+          : execution === 'cloud'
+            ? 'Đang ở chế độ GPU Cloud (Colab/Kaggle) — có thể chọn cả các model chưa tải về máy cục bộ.'
+            : 'Chọn một model đã có trên máy. Model chưa tải về không chọn được ở chế độ GPU cục bộ.'}
+      </p>
+      {execution !== 'api' && (models.length === 0 ? (
         <div className="catalog-empty" role="status">
           <span className="catalog-empty-icon"><UiIcon name="brain" size={24} /></span>
           <div>
@@ -78,7 +87,7 @@ function ModelFieldset({ models, value, onChange }) {
             </div>
           )}
         </>
-      )}
+      ))}
     </fieldset>
   );
 }
@@ -218,12 +227,20 @@ function collectNotes({ model, dataset, check }) {
   return notes;
 }
 
-function Summary({ model, dataset, check, notes, blockers, submitting, submitError }) {
+function Summary({ model, dataset, check, notes, blockers, submitting, submitError, execution, apiModel, cloudPlatform }) {
+  const execMeta = EXECUTION_MODES.find((item) => item.id === execution) ?? EXECUTION_MODES[0];
+  const displayModel = execution === 'api'
+    ? `API · ${apiModel || GEMINI_DEFAULTS.model}`
+    : (model ? model.label : 'Chưa chọn');
+  const displayExec = execution === 'cloud'
+    ? `GPU Cloud (${String(cloudPlatform).startsWith('kaggle') ? 'Kaggle' : 'Google Colab'})`
+    : execMeta.label;
   return (
     <aside className="summary" aria-label="Tóm tắt lượt chạy">
       <h2><UiIcon name="settings" size={20} />Tóm tắt lượt chạy</h2>
       <dl>
-        <div><dt><UiIcon name="brain" size={16} />Model</dt><dd>{model ? model.label : 'Chưa chọn'}</dd></div>
+        <div><dt><UiIcon name="brain" size={16} />Model</dt><dd>{displayModel}</dd></div>
+        <div><dt><UiIcon name={execution === 'cloud' ? 'cloud' : execution === 'api' ? 'sparkles' : 'shield'} size={16} />Nơi chạy</dt><dd>{displayExec}</dd></div>
         <div><dt><UiIcon name="database" size={16} />Dataset</dt><dd>{dataset ? dataset.label : 'Chưa chọn'}</dd></div>
         <div><dt><UiIcon name="layers" size={16} />Phạm vi</dt><dd>{check.ok ? describeSelection(check.selection, dataset.total) : 'Chưa hợp lệ'}</dd></div>
         <div><dt><UiIcon name="image" size={16} />Số mẫu</dt><dd>{check.ok ? check.positions.length.toLocaleString('vi-VN') : '—'}</dd></div>
@@ -254,7 +271,34 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [source, setSource] = useState(backend.mode === 'http' ? 'hub' : 'preset');
+  const [execution, setExecution] = useState('local');
+  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudToken, setCloudToken] = useState('');
+  const [cloudStatus, setCloudStatus] = useState(null);
+  const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
+  const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
+  const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
+  const [apiKey, setApiKey] = useState('');
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const showHub = source === 'hub' && backend.mode === 'http';
+
+  useEffect(() => {
+    if (backend.mode !== 'http') return undefined;
+    let active = true;
+    backend.getHubExecution?.().then((info) => {
+      if (!active || !info) return;
+      setCloudStatus({
+        cloud_url_configured: Boolean(info.cloud_url_configured),
+        cloud_url_default: info.cloud_url_default || '',
+        cloud_token_configured: Boolean(info.cloud_token_configured),
+        kaggle_cli_configured: Boolean(info.kaggle_cli_configured),
+        kaggle_username: info.kaggle_username || null,
+      });
+      setApiKeyConfigured(Boolean(info.api_key_configured));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [backend]);
 
   useEffect(() => {
     let cancelled = false;
@@ -273,11 +317,26 @@ export function CreateBenchmarkView({ backend, onCreated }) {
   const dataset = catalog?.datasets.find((item) => item.id === datasetId) ?? null;
   const check = useMemo(() => validateScope(scope, dataset?.total ?? 0), [scope, dataset]);
   const notes = useMemo(() => collectNotes({ model, dataset, check }), [model, dataset, check]);
+  const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
+  const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
 
   const blockers = [];
-  if (!model) blockers.push('Chọn một model để tiếp tục.');
+  if (execution !== 'api' && !model) blockers.push('Chọn một model để tiếp tục.');
   if (!dataset) blockers.push('Chọn một dataset để tiếp tục.');
   if (dataset && !check.ok) blockers.push('Sửa phạm vi mẫu có lỗi ở trên để tiếp tục.');
+  if (execution === 'cloud' && !effectiveCloudUrl) blockers.push('Nhập Cloud GPU Worker URL (Google Colab / Kaggle) để tiếp tục.');
+  if (execution === 'api' && (!apiBaseUrl.trim() || !apiModel.trim() || (!apiKey.trim() && !apiKeyConfigured))) {
+    blockers.push('Nhập đủ API Base URL, Model ID và API Key để chạy bằng Mô hình API.');
+  }
+
+  function onProviderChange(nextProvider) {
+    setApiProvider(nextProvider);
+    const preset = API_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setApiBaseUrl(preset.base_url);
+      setApiModel(preset.model);
+    }
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -285,7 +344,31 @@ export function CreateBenchmarkView({ backend, onCreated }) {
     setSubmitting(true);
     setSubmitError('');
     try {
-      const job = await backend.createJob(buildJobPayload({ model, dataset, selection: check.selection, positions: check.positions }));
+      const basePayload = buildJobPayload({
+        model: model ?? catalog?.models[0] ?? { id: 'smolvlm2-2.2b-instruct' },
+        dataset,
+        selection: check.selection,
+        positions: check.positions,
+      });
+      const payload = execution === 'local'
+        ? basePayload
+        : execution === 'cloud'
+          ? {
+            ...basePayload,
+            execution: 'cloud',
+            cloud_platform: cloudPlatform,
+            cloud_url: effectiveCloudUrl,
+            ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+          }
+          : {
+            ...basePayload,
+            execution: 'api',
+            api_provider: apiProvider,
+            api_base_url: apiBaseUrl.trim(),
+            api_model: apiModel.trim(),
+            ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+          };
+      const job = await backend.createJob(payload);
       notifyActivityChanged();
       onCreated(job);
     } catch (error) {
@@ -299,8 +382,8 @@ export function CreateBenchmarkView({ backend, onCreated }) {
     <main className="benchmark">
       <section className="intro">
         <h1><UiIcon name="plusCircle" size={32} />Tạo benchmark</h1>
-        <p>{showHub ? 'Tìm model và dataset trên Hugging Face, sau đó chọn chạy Local hoặc Kaggle.'
-          : 'Chọn model và dataset đã cấu hình trên máy.'}</p>
+        <p>{showHub ? 'Tìm model và dataset trên Hugging Face, sau đó chọn chạy GPU cục bộ, GPU Cloud (Kaggle/Colab) hoặc Mô hình API.'
+          : 'Chọn model và dataset đã cấu hình, hỗ trợ chạy GPU cục bộ, GPU Cloud (Kaggle/Colab) hoặc Mô hình API.'}</p>
       </section>
       {backend.mode === 'http' && (
         <div className="source-bar">
@@ -318,11 +401,85 @@ export function CreateBenchmarkView({ backend, onCreated }) {
       {!showHub && catalog && (
         <form className="create-layout" onSubmit={submit} noValidate>
           <div className="create-form">
-            <ModelFieldset models={catalog.models} value={modelId} onChange={setModelId} />
+            <ModelFieldset models={catalog.models} value={modelId} onChange={setModelId} execution={execution} />
             <DatasetFieldset datasets={catalog.datasets} value={datasetId} onChange={setDatasetId} />
             <ScopeFieldset scope={scope} onChange={setScope} dataset={dataset} check={check} />
+            <fieldset className="panel panel-wide">
+              <legend><span className="form-step-number">04</span><UiIcon name="cloud" size={18} />Nơi chạy mô hình<HelpTooltip {...TOOLTIPS.executionMode} /></legend>
+              <div className="segmented">
+                {EXECUTION_MODES.map((item) => (
+                  <label key={item.id} className={execution === item.id ? 'is-checked' : ''}>
+                    <input
+                      type="radio"
+                      name="preset-execution"
+                      value={item.id}
+                      checked={execution === item.id}
+                      onChange={() => setExecution(item.id)}
+                    />
+                    <span>
+                      <UiIcon name={item.id === 'cloud' ? 'cloud' : item.id === 'api' ? 'sparkles' : 'shield'} size={16} />
+                      {item.label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <p className="panel-help">{EXECUTION_MODES.find((item) => item.id === execution)?.description}</p>
+              {execution === 'cloud' && (
+                <CloudGpuPanel
+                  idPrefix="preset-infer"
+                  platform={cloudPlatform}
+                  onPlatformChange={setCloudPlatform}
+                  url={cloudUrl}
+                  onUrlChange={setCloudUrl}
+                  token={cloudToken}
+                  onTokenChange={setCloudToken}
+                  status={cloudStatus}
+                  disabled={submitting}
+                  allowKaggleCli={false}
+                />
+              )}
+              {execution === 'api' && (
+                <div className="detect-api-grid">
+                  <div className="detect-field">
+                    <label htmlFor="preset-api-provider">Nhà cung cấp API</label>
+                    <select id="preset-api-provider" value={apiProvider} disabled={submitting} onChange={(e) => onProviderChange(e.target.value)}>
+                      {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                        <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="detect-field">
+                    <label htmlFor="preset-api-model">Model ID</label>
+                    <input id="preset-api-model" type="text" value={apiModel} disabled={submitting}
+                      placeholder={providerMeta.model} onChange={(e) => setApiModel(e.target.value)} />
+                  </div>
+                  <div className="detect-field">
+                    <label htmlFor="preset-api-base-url">API Base URL</label>
+                    <input id="preset-api-base-url" type="url" value={apiBaseUrl} disabled={submitting}
+                      placeholder={providerMeta.base_url} onChange={(e) => setApiBaseUrl(e.target.value)} />
+                  </div>
+                  <div className="detect-field">
+                    <label htmlFor="preset-api-key">API Key {apiKeyConfigured ? '(đã có trong .env)' : '(không lưu DB/Git)'}</label>
+                    <input id="preset-api-key" type="password" value={apiKey} disabled={submitting} autoComplete="off"
+                      placeholder={apiKeyConfigured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
+                      onChange={(e) => setApiKey(e.target.value)} />
+                  </div>
+                </div>
+              )}
+            </fieldset>
           </div>
-          <Summary model={model} dataset={dataset} check={check} notes={notes} blockers={blockers} submitting={submitting} submitError={submitError} />
+          <Summary
+            model={model}
+            dataset={dataset}
+            check={check}
+            notes={notes}
+            blockers={blockers}
+            submitting={submitting}
+            submitError={submitError}
+            execution={execution}
+            apiModel={apiModel}
+            cloudPlatform={cloudPlatform}
+          />
         </form>
       )}
     </main>

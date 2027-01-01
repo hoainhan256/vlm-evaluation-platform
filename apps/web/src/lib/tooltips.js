@@ -1,4 +1,102 @@
 export const TOOLTIPS = {
+  executionMode: {
+    label: 'Chế độ chạy mô hình GPU',
+    title: 'Chọn 1 trong 3 cách chạy mô hình',
+    summary: 'Mọi bước chạy mô hình trong hệ thống đều hỗ trợ đầy đủ 3 lựa chọn để cân bằng giữa tốc độ, VRAM và chi phí.',
+    options: [
+      {
+        name: 'GPU cục bộ',
+        tag: 'Offline · Miễn phí',
+        when: 'Chạy trực tiếp trên card GPU của máy hiện tại, không gửi ảnh ra ngoài và không cần mạng.',
+      },
+      {
+        name: 'GPU Cloud (Kaggle / Google Colab)',
+        tag: '0% GPU máy · T4/L4/A100',
+        when: 'Đẩy phần chạy nặng sang GPU miễn phí hoặc cloud trên Google Colab / Kaggle để máy cá nhân luôn mát và có VRAM 15–40 GB.',
+      },
+      {
+        name: 'Mô hình API',
+        tag: 'Nhanh nhất · 0% GPU',
+        when: 'Gọi trực tiếp Gemini Flash/Pro hoặc endpoint chuẩn OpenAI mà không cần nạp trọng số trên GPU.',
+      },
+    ],
+  },
+
+  triJurySlots: {
+    label: 'Chọn nơi chạy cho từng bước Tri-Jury v1',
+    title: 'Tùy chỉnh 3 bước giám khảo độc lập',
+    summary: 'Mỗi giám khảo trong Hội đồng 3 họ có thể chạy riêng trên GPU cục bộ, GPU Cloud (Colab/Kaggle) hoặc Mô hình API.',
+    options: [
+      {
+        name: 'Bước 1 (Slot 1 · Qwen3-VL-4B + DINO)',
+        when: 'Kiểm chứng từng khẳng định chi tiết và định vị vùng mâu thuẫn. Có thể đẩy sang Colab/Kaggle hoặc API để giải phóng GPU máy.',
+      },
+      {
+        name: 'Bước 2 (Slot 2 · InternVL3.5-8B + DINO)',
+        when: 'Giám khảo khác họ đối chứng chéo. Chạy rất thoải mái trên Colab/Kaggle T4 (15 GB VRAM) hoặc API.',
+      },
+      {
+        name: 'Bước 3 (Slot 3 · Phân xử ~30% ca bất đồng)',
+        when: 'Chỉ chạy khi Bước 1 và Bước 2 bất đồng (1–1). Dùng API (Gemini Flash) hoặc GPU Cloud giúp rút ngắn đáng kể thời gian chờ.',
+      },
+    ],
+    tip: 'Nếu cả Bước 1 và Bước 2 đều dùng Mô hình API, nên điền 2 Model ID khác nhau để giữ độ đa dạng giám khảo.',
+  },
+
+  cloudPlatform: {
+    label: 'Nền tảng GPU Cloud',
+    title: 'Cách kết nối Google Colab và Kaggle',
+    options: [
+      {
+        name: 'Google Colab · Live GPU Worker',
+        tag: 'Khuyên dùng · Dễ nhất',
+        when: 'Tải file .ipynb, mở trên Colab (bật T4 GPU), chạy 3 cell rồi dán URL tunnel + Token vào web. Hỗ trợ tiến độ từng lô và Ngưng/Tiếp tục.',
+      },
+      {
+        name: 'Kaggle Notebook · Live GPU Worker',
+        tag: '30 giờ GPU/tuần',
+        when: 'Tải file .ipynb mở trên Kaggle Notebook (bật GPU T4 x2 và Internet ON), chạy 3 cell rồi dán URL tunnel + Token vào web.',
+      },
+      {
+        name: 'Kaggle Tự động (Kaggle CLI)',
+        when: 'Backend tự đẩy notebook qua lệnh kaggle kernels push. Yêu cầu MongoDB và VLM_KAGGLE_USERNAME trên máy chủ.',
+      },
+    ],
+  },
+
+  cloudWorkerUrl: {
+    label: 'Cloud GPU Worker URL',
+    title: 'Địa chỉ HTTPS Tunnel từ Colab / Kaggle',
+    summary: 'Sao chép dòng Cloud GPU Worker URL (dạng https://xxxx.trycloudflare.com) in ra ở Cell 3 trong Notebook Colab/Kaggle.',
+    options: [
+      {
+        name: 'Dán trực tiếp trên web',
+        when: 'Tiện mỗi khi bạn mở một phiên Colab/Kaggle mới.',
+      },
+      {
+        name: 'Đặt VLM_CLOUD_GPU_URL trong .env',
+        when: 'Tự điền sẵn cho cả 3 màn hình Tạo benchmark, Detect và Chấm điểm B06.',
+      },
+    ],
+  },
+
+  cloudAuthToken: {
+    label: 'Cloud Auth Token',
+    title: 'Mã xác thực Bearer cho GPU Cloud Worker',
+    summary: 'Sao chép dòng Cloud Auth Token (vlm-cloud-...) in ở Cell 3. Token chỉ giữ tạm trong RAM của phiên chạy, không bao giờ lưu vào DB hay Git.',
+    options: [
+      {
+        name: 'Dán trực tiếp trên web',
+        tag: 'Theo từng phiên Colab/Kaggle',
+        when: 'Phù hợp mỗi khi bạn mở phiên Notebook mới với token sinh ngẫu nhiên ở Cell 3.',
+      },
+      {
+        name: 'Đặt VLM_CLOUD_GPU_TOKEN trong .env',
+        when: 'Phù hợp khi bạn cố định một token chung cho cả Colab/Kaggle và máy cục bộ để đỡ phải dán lại nhiều lần.',
+      },
+    ],
+  },
+
   mmhalBackend: {
     label: 'Giám khảo phân xử (Tri-Jury v1)',
     title: 'Chọn giám khảo phân xử cho Tri-Jury v1',
@@ -230,17 +328,22 @@ export const TOOLTIPS = {
 
   hubExecution: {
     label: 'Nơi chạy',
-    title: 'Nên chạy Local hay Kaggle?',
+    title: 'Nên chọn GPU cục bộ, GPU Cloud hay Mô hình API?',
     options: [
       {
-        name: 'Local',
+        name: 'GPU cục bộ',
         tag: 'Trực tiếp trên máy',
-        when: 'Chạy ngay bằng GPU cục bộ. Hợp với model nhẹ (SmolVLM2, Qwen3-VL-4B) hoặc lô ít mẫu.',
+        when: 'Chạy ngay bằng GPU của máy này. Hợp với model nhẹ (SmolVLM2, Qwen3-VL-4B) hoặc lô ít mẫu.',
       },
       {
-        name: 'Kaggle',
-        tag: 'Cho model nặng',
-        when: 'Đẩy job sang GPU Kaggle khi máy thiếu VRAM (như Phi-4) hoặc cần chạy hàng trăm mẫu. Yêu cầu đã cấu hình MongoDB và Kaggle trên backend.',
+        name: 'GPU Cloud (Google Colab / Kaggle)',
+        tag: 'Cho model nặng · 0% GPU máy',
+        when: 'Đẩy sang GPU T4/L4/A100 của Google Colab hoặc Kaggle (qua Live Tunnel URL hoặc Kaggle CLI tự động).',
+      },
+      {
+        name: 'Mô hình API',
+        tag: 'Không cần tải weights',
+        when: 'Chấm trực tiếp năng lực của Gemini / GPT / DeepSeek Vision API trên chính dataset Hub đã chọn.',
       },
     ],
   },
@@ -309,18 +412,23 @@ export const TOOLTIPS = {
 
   b06JudgeMode: {
     label: 'Cách chấm điểm MMHal (B06)',
-    title: 'Chọn giám khảo chấm điểm thang 0–6 cho MMHal',
+    title: 'Chọn 1 trong 3 nguồn chạy mô hình giám khảo B06',
     summary: 'Bộ chấm đối chiếu câu trả lời với đáp án tham chiếu và danh sách image_content theo rubric MMHal-Bench gốc.',
     options: [
       {
-        name: 'Gọi API giám khảo',
-        tag: 'Nhanh · Dùng cloud',
-        when: 'Tự động gửi từng mẫu sang Gemini 2.5 Flash/Pro hoặc endpoint chuẩn OpenAI. Hợp khi bạn muốn chấm nhanh cả 96 mẫu mà không giữ GPU cục bộ.',
+        name: 'Mô hình API',
+        tag: 'Nhanh · 0% GPU',
+        when: 'Tự động gửi từng mẫu sang Gemini Flash/Pro hoặc endpoint chuẩn OpenAI để chấm nhanh cả 96 mẫu.',
       },
       {
-        name: 'Mô hình giám khảo cục bộ',
-        tag: 'Offline · Miễn phí',
-        when: 'Chạy model đã tải sẵn trên máy để chấm điểm hoàn toàn nội bộ. Hợp khi bạn không muốn tốn phí API hoặc cần giữ dữ liệu trên máy.',
+        name: 'GPU Cloud (Kaggle / Google Colab)',
+        tag: 'Miễn phí · 0% GPU máy',
+        when: 'Chạy mô hình giám khảo mã nguồn mở (Qwen3-VL-4B, InternVL3.5-8B, Gemma-4-12B) ngay trên GPU Colab/Kaggle.',
+      },
+      {
+        name: 'GPU cục bộ',
+        tag: 'Offline · Trên máy',
+        when: 'Chạy model đã tải sẵn trên GPU/CPU của máy này mà không cần mạng hay API key.',
       },
     ],
     tip: 'Nếu vẫn muốn chấm bằng chat ngoài (GPT-6), mở mục nhập JSON thủ công ngay bên dưới.',

@@ -1,8 +1,22 @@
-import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, isMMHal, runPlan, labels } from '../../../../shared/tasks.mjs';
+import {
+  API_PROVIDER_PRESETS,
+  EXECUTION_MODES,
+  GEMINI_DEFAULTS,
+  MMHAL_BACKENDS,
+  TRI_JURY_PRESETS,
+  TRI_JURY_SLOTS,
+  deriveBackendFromSlots,
+  isMMHal,
+  labels,
+  normalizeSlotModes,
+  runPlan,
+  slotModesUse,
+} from '../../../../shared/tasks.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { usePolling } from '../benchmark/usePolling';
 import { UiIcon } from './UiIcon.jsx';
 import { HelpTooltip } from './HelpTooltip.jsx';
+import { CloudGpuPanel } from './CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
 import { formatElapsed, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 
@@ -18,32 +32,84 @@ async function requestDetection(runId, selection, query = '') {
   return data;
 }
 
+function matchingPresetId(slotModes) {
+  const found = TRI_JURY_PRESETS.find((preset) => (
+    preset.slot_modes.v10 === slotModes.v10
+    && preset.slot_modes.internvl === slotModes.internvl
+    && preset.slot_modes.gemma4 === slotModes.gemma4
+  ));
+  return found ? found.id : 'custom';
+}
+
+function slotSummaryLabel(slotModes, cloudPlatform, apiModel) {
+  const cloudTag = String(cloudPlatform || '').startsWith('kaggle') ? 'Kaggle' : 'Colab';
+  const modeText = (mode) => (mode === 'cloud' ? `Cloud (${cloudTag})` : mode === 'api' ? `API (${apiModel})` : 'GPU cục bộ');
+  if (slotModes.v10 === slotModes.internvl && slotModes.internvl === slotModes.gemma4) {
+    return `Cả 3 bước: ${modeText(slotModes.v10)}`;
+  }
+  return `S1: ${modeText(slotModes.v10)} · S2: ${modeText(slotModes.internvl)} · S3: ${modeText(slotModes.gemma4)}`;
+}
+
 export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [submitting, setSubmitting] = useState(false);
   const [pendingJob, setPendingJob] = useState(null);
   const [count, setCount] = useState('');
   const [error, setError] = useState('');
   const [controlling, setControlling] = useState(false);
-  const [backend, setBackend] = useState('tri-jury');
+
+  const [slotModes, setSlotModes] = useState({ v10: 'local', internvl: 'local', gemma4: 'local' });
+  const [slotApiModels, setSlotApiModels] = useState({ v10: '', internvl: '', gemma4: '' });
+  const [visualMode, setVisualMode] = useState('local');
+
+  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudToken, setCloudToken] = useState('');
+
   const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
   const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
   const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
   const [apiVisionMode, setApiVisionMode] = useState(GEMINI_DEFAULTS.vision_mode);
   const [apiKey, setApiKey] = useState('');
+
   const [nowMs, setNowMs] = useState(() => Date.now());
   const seenResult = useRef('');
   const syncedJobId = useRef('');
   const mmhal = isMMHal(run);
 
+  const backend = deriveBackendFromSlots(slotModes);
+  const presetId = matchingPresetId(slotModes);
+  const usesApi = mmhal ? slotModesUse(slotModes, 'api') : visualMode === 'api';
+  const usesCloud = mmhal ? slotModesUse(slotModes, 'cloud') : visualMode === 'cloud';
+  const apiSlotCount = mmhal ? ['v10', 'internvl', 'gemma4'].filter((k) => slotModes[k] === 'api').length : 0;
+
   const queryParams = mmhal ? new URLSearchParams({
     backend,
-    ...(backend === 'tri-jury-api' ? {
+    slot1_mode: slotModes.v10,
+    slot2_mode: slotModes.internvl,
+    slot3_mode: slotModes.gemma4,
+    ...(usesCloud ? {
+      cloud_platform: cloudPlatform,
+      ...(cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
+    } : {}),
+    ...(usesApi ? {
       api_provider: apiProvider,
       api_base_url: apiBaseUrl,
       api_model: apiModel,
       api_vision_mode: apiVisionMode,
     } : {}),
-  }).toString() : '';
+  }).toString() : (visualMode !== 'local' ? new URLSearchParams({
+    visual_mode: visualMode,
+    ...(visualMode === 'cloud' ? {
+      cloud_platform: cloudPlatform,
+      ...(cloudUrl.trim() ? { cloud_url: cloudUrl.trim() } : {}),
+    } : {}),
+    ...(visualMode === 'api' ? {
+      api_provider: apiProvider,
+      api_base_url: apiBaseUrl,
+      api_model: apiModel,
+      api_vision_mode: apiVisionMode,
+    } : {}),
+  }).toString() : '');
 
   const { data, error: pollError, refresh } = usePolling(
     () => requestDetection(run.run_id, undefined, queryParams),
@@ -64,8 +130,15 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     || (selected.status === 'failed' && !selected.metadata.hub_protocol));
   const selectedBackendMeta = MMHAL_BACKENDS.find((item) => item.id === backend) ?? MMHAL_BACKENDS[0];
   const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
-  const apiReady = backend !== 'tri-jury-api' || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
+  const cloudStatus = data?.cloud_gpu_status ?? null;
+  const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
+
+  const apiReady = !usesApi || (Boolean(apiBaseUrl.trim()) && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || Boolean(data?.api_key_configured)));
+  const cloudReady = !usesCloud || (cloudPlatform === 'kaggle_cli'
+    ? Boolean(cloudStatus?.kaggle_cli_configured)
+    : Boolean(effectiveCloudUrl));
+  const configReady = apiReady && cloudReady;
 
   useEffect(() => {
     if (!busy) return undefined;
@@ -76,15 +149,21 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
 
   useEffect(() => {
     if (pendingJob === job?.job_id) setPendingJob(null);
-    if (waiting && job?.detect_config?.backend && syncedJobId.current !== job.job_id) {
+    if (waiting && job?.detect_config && syncedJobId.current !== job.job_id) {
       syncedJobId.current = job.job_id;
       const cfg = job.detect_config;
-      if (cfg.backend !== backend) setBackend(cfg.backend);
-      if (cfg.backend === 'tri-jury-api') {
-        if (cfg.api_provider) setApiProvider(cfg.api_provider);
-        if (cfg.api_base_url) setApiBaseUrl(cfg.api_base_url);
-        if (cfg.api_model) setApiModel(cfg.api_model);
-        if (cfg.api_vision_mode) setApiVisionMode(cfg.api_vision_mode);
+      if (mmhal && (cfg.slot_modes || cfg.backend)) {
+        setSlotModes(normalizeSlotModes(cfg.slot_modes, cfg.backend || 'tri-jury'));
+      }
+      if (!mmhal && cfg.visual_mode) setVisualMode(cfg.visual_mode);
+      if (cfg.cloud_platform) setCloudPlatform(cfg.cloud_platform);
+      if (cfg.cloud_url) setCloudUrl(cfg.cloud_url);
+      if (cfg.api_provider) setApiProvider(cfg.api_provider);
+      if (cfg.api_base_url) setApiBaseUrl(cfg.api_base_url);
+      if (cfg.api_model) setApiModel(cfg.api_model);
+      if (cfg.api_vision_mode) setApiVisionMode(cfg.api_vision_mode);
+      if (cfg.slot_api_models) {
+        setSlotApiModels((prev) => ({ ...prev, ...cfg.slot_api_models }));
       }
     }
     if (data) onState({ runId: run.run_id, errors: data.errors });
@@ -93,7 +172,16 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
       seenResult.current = resultKey;
       onComplete(run.run_id);
     }
-  }, [data, job, waiting, pendingJob, backend, onState, onComplete, run.run_id]);
+  }, [data, job, waiting, pendingJob, mmhal, onState, onComplete, run.run_id]);
+
+  function onPresetChange(nextPresetId) {
+    const preset = TRI_JURY_PRESETS.find((item) => item.id === nextPresetId);
+    if (preset) setSlotModes({ ...preset.slot_modes });
+  }
+
+  function setSingleSlotMode(slotKey, nextMode) {
+    setSlotModes((prev) => ({ ...prev, [slotKey]: nextMode }));
+  }
 
   function onProviderChange(nextProvider) {
     setApiProvider(nextProvider);
@@ -124,7 +212,10 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     setControlling(true);
     setError('');
     try {
-      await requestResumeTask('detect', job.job_id, { apiKey: apiKey.trim() || undefined });
+      await requestResumeTask('detect', job.job_id, {
+        apiKey: apiKey.trim() || undefined,
+        cloudToken: cloudToken.trim() || undefined,
+      });
       setPendingJob(job.job_id);
       refresh();
     } catch (err) {
@@ -138,17 +229,24 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
     setSubmitting(true);
     setError('');
     try {
-      const payload = mmhal ? {
-        ...selection,
-        backend,
-        ...(backend === 'tri-jury-api' ? {
-          api_provider: apiProvider,
-          api_base_url: apiBaseUrl.trim(),
-          api_model: apiModel.trim(),
-          api_vision_mode: apiVisionMode,
-          ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
-        } : {}),
-      } : selection;
+      const apiPart = usesApi ? {
+        api_provider: apiProvider,
+        api_base_url: apiBaseUrl.trim(),
+        api_model: apiModel.trim(),
+        api_vision_mode: apiVisionMode,
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+        ...(mmhal && apiSlotCount > 1 ? { slot_api_models: slotApiModels } : {}),
+      } : {};
+      const cloudPart = usesCloud ? {
+        cloud_platform: cloudPlatform,
+        ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
+        ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+      } : {};
+      const payload = mmhal
+        ? { ...selection, backend, slot_modes: slotModes, ...cloudPart, ...apiPart }
+        : (visual > 0 && visualMode !== 'local'
+          ? { ...selection, visual_mode: visualMode, ...cloudPart, ...apiPart }
+          : selection);
       const next = await requestDetection(run.run_id, payload);
       setPendingJob(next.job_id);
       notifyActivityChanged();
@@ -166,92 +264,180 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         <h2 id="detect-controls-heading"><UiIcon name="shield" size={20} />Kiểm tra câu trả lời</h2>
         {mmhal && <span className="chip detect-method-chip">{selectedBackendMeta.detector_id}</span>}
       </div>
+
       {mmhal ? (
         <>
-          <p className="detect-controls-desc">{selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Đây là nhận định tự động, độc lập với điểm benchmark và đáp án chuẩn.</p>
+          <p className="detect-controls-desc">
+            {selectedBackendMeta.description} Câu đúng ý vẫn có thể chứa ảo giác. Mỗi bước giám khảo đều có đủ 3 lựa chọn: <strong>GPU cục bộ</strong>, <strong>GPU Cloud (Kaggle / Google Colab)</strong> và <strong>Mô hình API</strong>.
+          </p>
+
           <div className="detect-config">
             <div className="detect-field">
               <span className="field-label-row">
-                <label htmlFor="mmhal-detect-backend">Giám khảo phân xử (Tri-Jury v1)</label>
-                <HelpTooltip {...TOOLTIPS.mmhalBackend} />
+                <label htmlFor="mmhal-detect-preset">Cấu hình nhanh (Tri-Jury v1)</label>
+                <HelpTooltip {...TOOLTIPS.triJurySlots} />
               </span>
-              <select id="mmhal-detect-backend" value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value)}>
-                {MMHAL_BACKENDS.map((item) => (
+              <select
+                id="mmhal-detect-preset"
+                value={presetId}
+                disabled={busy}
+                onChange={(e) => onPresetChange(e.target.value)}
+              >
+                {TRI_JURY_PRESETS.map((item) => (
                   <option key={item.id} value={item.id}>{item.label}</option>
                 ))}
+                {presetId === 'custom' && <option value="custom">Tùy chỉnh riêng từng bước bên dưới</option>}
               </select>
             </div>
             <p className="detect-mode-hint">
-              <UiIcon name={backend === 'tri-jury' ? 'shield' : 'sparkles'} size={16} />
-              <span>{backend === 'tri-jury'
-                ? 'Chạy hoàn toàn trên máy, không tốn phí API và không gửi ảnh ra ngoài.'
-                : 'Chỉ gọi API trên ~30% ca 2 giám khảo đầu bất đồng; hợp khi muốn phân xử nhanh bằng Gemini 2.5.'}</span>
+              <UiIcon name={usesCloud ? 'cloud' : usesApi ? 'sparkles' : 'shield'} size={16} />
+              <span>{slotSummaryLabel(slotModes, cloudPlatform, apiModel)}</span>
             </p>
           </div>
-          {backend === 'tri-jury-api' && (
-            <div className="detect-api-grid">
-              <div className="detect-field">
-                <span className="field-label-row">
-                  <label htmlFor="mmhal-detect-provider">Nhà cung cấp API phân xử</label>
-                  <HelpTooltip {...TOOLTIPS.apiProvider} />
-                </span>
-                <select id="mmhal-detect-provider" value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
-                  {Object.values(API_PROVIDER_PRESETS).map((preset) => (
-                    <option key={preset.provider} value={preset.provider}>{preset.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="detect-field">
-                <span className="field-label-row">
-                  <label htmlFor="mmhal-detect-vision-mode">Chế độ đọc ảnh</label>
-                  <HelpTooltip {...TOOLTIPS.apiVisionMode} />
-                </span>
-                <select id="mmhal-detect-vision-mode" value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
-                  <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
-                  <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
-                  <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
-                </select>
-              </div>
-              <div className="detect-field">
-                <span className="field-label-row">
-                  <label htmlFor="mmhal-detect-base-url">API Base URL</label>
-                  <HelpTooltip {...TOOLTIPS.apiBaseUrl} />
-                </span>
-                <input id="mmhal-detect-base-url" type="url" value={apiBaseUrl} disabled={busy}
-                  placeholder={providerMeta.base_url}
-                  onChange={(e) => setApiBaseUrl(e.target.value)} />
-              </div>
-              <div className="detect-field">
-                <span className="field-label-row">
-                  <label htmlFor="mmhal-detect-model">Model ID</label>
-                  <HelpTooltip {...TOOLTIPS.apiModel} />
-                </span>
-                <input id="mmhal-detect-model" type="text" value={apiModel} disabled={busy}
-                  placeholder={providerMeta.model}
-                  onChange={(e) => setApiModel(e.target.value)} />
-              </div>
-              <div className="detect-field detect-field-wide">
-                <span className="field-label-row">
-                  <label htmlFor="mmhal-detect-api-key">API Key {data?.api_key_configured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</label>
-                  <HelpTooltip {...TOOLTIPS.apiKey} />
-                </span>
-                <input id="mmhal-detect-api-key" type="password" value={apiKey} disabled={busy} autoComplete="off"
-                  placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
-                  onChange={(e) => setApiKey(e.target.value)} />
-              </div>
-            </div>
-          )}
+
+          <div className="tri-jury-slots-grid" role="group" aria-label="Chọn nơi chạy cho từng bước giám khảo Tri-Jury v1">
+            {TRI_JURY_SLOTS.map((slot) => {
+              const modeVal = slotModes[slot.key];
+              return (
+                <div key={slot.key} className={`tri-jury-slot-card is-${modeVal}`}>
+                  <div className="tri-jury-slot-head">
+                    <span className="tri-jury-slot-step">{slot.step}</span>
+                    <strong>{slot.title}</strong>
+                    <span className="tri-jury-slot-role">{slot.role}</span>
+                  </div>
+                  <div className="detect-field">
+                    <label htmlFor={`mmhal-slot-${slot.key}`}>Nơi chạy mô hình</label>
+                    <select
+                      id={`mmhal-slot-${slot.key}`}
+                      value={modeVal}
+                      disabled={busy}
+                      onChange={(e) => setSingleSlotMode(slot.key, e.target.value)}
+                    >
+                      {EXECUTION_MODES.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id === 'cloud' ? 'GPU Cloud (Colab / Kaggle)' : m.short}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {modeVal === 'api' && apiSlotCount > 1 && (
+                    <div className="detect-field">
+                      <label htmlFor={`mmhal-slot-api-${slot.key}`}>Model API riêng (tùy chọn)</label>
+                      <input
+                        id={`mmhal-slot-api-${slot.key}`}
+                        type="text"
+                        value={slotApiModels[slot.key]}
+                        disabled={busy}
+                        placeholder={`Mặc định: ${apiModel}`}
+                        onChange={(e) => setSlotApiModels((prev) => ({ ...prev, [slot.key]: e.target.value }))}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </>
       ) : (
         <div className="detect-controls-desc">
           <p>Tự chọn phép kiểm tra theo từng câu hỏi. Trong {plans.length} đầu ra, {plans.length - visual} mẫu dùng nhãn đã lưu và {visual} mẫu cần đọc ảnh.</p>
-          {visual > 0 && <p>SmolVLM2 kiểm tra chi tiết trên ảnh. Thiếu tham chiếu độc lập sẽ giữ trạng thái chưa kết luận.</p>}
+          {visual > 0 && (
+            <div className="detect-config">
+              <div className="detect-field">
+                <span className="field-label-row">
+                  <label htmlFor="generic-visual-mode">Nơi chạy mô hình đọc ảnh (cho {visual} mẫu thị giác)</label>
+                  <HelpTooltip {...TOOLTIPS.executionMode} />
+                </span>
+                <select id="generic-visual-mode" value={visualMode} disabled={busy} onChange={(e) => setVisualMode(e.target.value)}>
+                  {EXECUTION_MODES.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+              </div>
+              <p className="detect-mode-hint">
+                <UiIcon name={visualMode === 'cloud' ? 'cloud' : visualMode === 'api' ? 'sparkles' : 'shield'} size={16} />
+                <span>{EXECUTION_MODES.find((m) => m.id === visualMode)?.description}</span>
+              </p>
+            </div>
+          )}
         </div>
       )}
+
+      {usesCloud && (
+        <CloudGpuPanel
+          idPrefix="detect"
+          platform={cloudPlatform}
+          onPlatformChange={setCloudPlatform}
+          url={cloudUrl}
+          onUrlChange={setCloudUrl}
+          token={cloudToken}
+          onTokenChange={setCloudToken}
+          status={cloudStatus}
+          disabled={busy}
+          allowKaggleCli={false}
+          kaggleCliReady={Boolean(cloudStatus?.kaggle_cli_configured)}
+        />
+      )}
+
+      {usesApi && (
+        <div className="detect-api-grid">
+          <div className="detect-field">
+            <span className="field-label-row">
+              <label htmlFor="mmhal-detect-provider">Nhà cung cấp API</label>
+              <HelpTooltip {...TOOLTIPS.apiProvider} />
+            </span>
+            <select id="mmhal-detect-provider" value={apiProvider} disabled={busy} onChange={(e) => onProviderChange(e.target.value)}>
+              {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="detect-field">
+            <span className="field-label-row">
+              <label htmlFor="mmhal-detect-vision-mode">Chế độ đọc ảnh API</label>
+              <HelpTooltip {...TOOLTIPS.apiVisionMode} />
+            </span>
+            <select id="mmhal-detect-vision-mode" value={apiVisionMode} disabled={busy} onChange={(e) => setApiVisionMode(e.target.value)}>
+              <option value="api_vision">Chỉ Vision API (khuyên dùng cho Gemini)</option>
+              <option value="auto">Tự động (Vision API, fallback VLM cục bộ)</option>
+              <option value="local_vision_bridge">VLM cục bộ đọc ảnh + API phân tích</option>
+            </select>
+          </div>
+          <div className="detect-field">
+            <span className="field-label-row">
+              <label htmlFor="mmhal-detect-base-url">API Base URL</label>
+              <HelpTooltip {...TOOLTIPS.apiBaseUrl} />
+            </span>
+            <input id="mmhal-detect-base-url" type="url" value={apiBaseUrl} disabled={busy}
+              placeholder={providerMeta.base_url}
+              onChange={(e) => setApiBaseUrl(e.target.value)} />
+          </div>
+          <div className="detect-field">
+            <span className="field-label-row">
+              <label htmlFor="mmhal-detect-model">Model ID (mặc định)</label>
+              <HelpTooltip {...TOOLTIPS.apiModel} />
+            </span>
+            <input id="mmhal-detect-model" type="text" value={apiModel} disabled={busy}
+              placeholder={providerMeta.model}
+              onChange={(e) => setApiModel(e.target.value)} />
+          </div>
+          <div className="detect-field detect-field-wide">
+            <span className="field-label-row">
+              <label htmlFor="mmhal-detect-api-key">API Key {data?.api_key_configured ? '(đã cấu hình trong .env, có thể để trống)' : '(không lưu vào DB/Git)'}</label>
+              <HelpTooltip {...TOOLTIPS.apiKey} />
+            </span>
+            <input id="mmhal-detect-api-key" type="password" value={apiKey} disabled={busy} autoComplete="off"
+              placeholder={data?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
+              onChange={(e) => setApiKey(e.target.value)} />
+          </div>
+        </div>
+      )}
+
       <div className="detect-meta">
         {selected && <span className="detect-meta-item"><UiIcon name="scanEye" size={16} />Mẫu <strong>{selected.sample_id}</strong> · {runPlan(run, selected).tasks.map((id) => labels[id]).join(' · ')}</span>}
         {data && <span className="detect-meta-item"><UiIcon name="layers" size={16} />Còn <strong>{remainingCount}</strong> mẫu đủ điều kiện chưa kiểm tra{mmhal ? ` (${selectedBackendMeta.detector_id})` : ''}.</span>}
       </div>
+
       <div className="detect-actions">
         <div className="detect-field detect-count">
           <span className="field-label-row">
@@ -263,23 +449,34 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             disabled={busy || !remainingCount} onChange={(event) => setCount(event.target.value)} />
         </div>
         <div className="detect-buttons">
-          <button type="button" className="primary" disabled={busy || !validCount || !apiReady}
+          <button type="button" className="primary" disabled={busy || !validCount || !configReady}
             onClick={() => start({ scope: 'next', count: requestedCount })}>
             Kiểm tra theo số lượng
           </button>
-          <button type="button" className="secondary" disabled={busy || !remainingCount || !apiReady}
+          <button type="button" className="secondary" disabled={busy || !remainingCount || !configReady}
             onClick={() => start({ scope: 'all' })}>
             Kiểm tra toàn bộ mẫu còn lại ({remainingCount})
           </button>
           {canInspectSelected && (
-            <button type="button" className="secondary" disabled={busy || !apiReady} onClick={() => start({ sample_ids: [selected.sample_id] })}>
+            <button type="button" className="secondary" disabled={busy || !configReady} onClick={() => start({ sample_ids: [selected.sample_id] })}>
               {selected.status === 'failed' ? 'Suy luận lại và kiểm tra mẫu này' : 'Chỉ kiểm tra mẫu đang xem'}
             </button>
           )}
         </div>
       </div>
-      {backend === 'tri-jury-api' && !apiReady && <p className="notice detect-status">Nhập API key (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo phân xử API.</p>}
+
+      {usesCloud && !cloudReady && (
+        <p className="notice detect-status">
+          Nhập <strong>Cloud GPU Worker URL</strong> (sao chép từ Notebook Google Colab / Kaggle) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để bắt đầu chạy GPU Cloud.
+        </p>
+      )}
+      {usesApi && !apiReady && (
+        <p className="notice detect-status">
+          Nhập <strong>API Key</strong> (hoặc cấu hình <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy bước Mô hình API.
+        </p>
+      )}
       {remainingCount > 0 && !validCount && <p className="field-error detect-status">Nhập số nguyên từ 1 đến {remainingCount}.</p>}
+
       {busy && (
         <div className="notice detect-status detect-running" role="status" aria-live="polite">
           <div className="detect-running-head">
@@ -313,15 +510,21 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             const done = job.result?.attempted_count ?? 0;
             const pct = total > 0 ? Math.round((done / total) * 100) : 0;
             const indeterminate = total === 0 || done === 0;
+            const jobSlots = mmhal
+              ? normalizeSlotModes(job.detect_config?.slot_modes, job.detect_config?.backend || 'tri-jury')
+              : null;
+            const batchHint = jobSlots && !slotModesUse(jobSlots, 'local') ? 12 : 4;
             return (
               <>
                 <p>
                   Đã xử lý <strong>{done}/{total}</strong> mẫu ({indeterminate ? 'đang xử lý lô 1' : `${pct}%`})
-                  {job.detect_config?.backend === 'tri-jury-api' ? ` · API (${job.detect_config.api_model || apiModel})` : ' · Cục bộ (Gemma-4-12B)'}.
+                  {jobSlots
+                    ? ` · ${slotSummaryLabel(jobSlots, job.detect_config?.cloud_platform || cloudPlatform, job.detect_config?.api_model || apiModel)}`
+                    : ''}.
                 </p>
                 {indeterminate && mmhal && (
                   <p className="detect-running-note">
-                    Tiến độ được lưu và cộng dồn sau mỗi lô 4 mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
+                    Tiến độ được lưu và cộng dồn sau mỗi lô {batchHint} mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.
                   </p>
                 )}
                 <div
@@ -338,6 +541,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           })()}
         </div>
       )}
+
       {paused && !busy && (
         <div className="notice detect-status detect-paused" role="status">
           <div className="detect-paused-head">
@@ -360,6 +564,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
           </div>
         </div>
       )}
+
       {job?.status === 'completed' && <p className="notice detect-status" role="status">
         Đã kiểm tra {job.result.processed_sample_ids.length} mẫu.
         {job.result.technical_error_count > 0 && ` Lỗi kỹ thuật ở ${job.result.technical_error_count} mẫu.`}

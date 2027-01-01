@@ -289,7 +289,7 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
 
   return {
     kaggleConfigured,
-    async run(job, setPhase, setRemote, signal) {
+    async run(job, setPhase, setRemote, signal, extraEnv = null) {
       const spec = job.runner_config;
       const specBytes = Buffer.from(JSON.stringify(spec));
       const directory = await mkdtemp(join(tmpdir(), 'vlm-hub-'));
@@ -311,13 +311,29 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
         await writeFile(specPath, specBytes, { mode: 0o600 });
         if (spec.execution === 'kaggle') await remote(job, specBytes, directory, setPhase, setRemote, signal);
         else {
-          await setPhase('inference');
+          const phaseName = spec.execution === 'api'
+            ? 'api_inference'
+            : ['cloud', 'colab', 'kaggle_live'].includes(spec.execution)
+              ? 'cloud_inference'
+              : 'inference';
+          await setPhase(phaseName);
           try {
-            const executable = spec.model.adapter === 'phi4' ? env.VLM_PHI4_PYTHON : python;
-            await invoke(executable, ['-m', 'worker.hub_benchmark', specPath, join(directory, outputName)], { timeout: inferenceTimeout });
+            const executable = spec.execution === 'local' && spec.model.adapter === 'phi4'
+              ? env.VLM_PHI4_PYTHON : python;
+            const invokeOpts = {
+              timeout: inferenceTimeout,
+              ...(extraEnv && Object.keys(extraEnv).length ? { extraEnv } : {}),
+            };
+            await invoke(executable, ['-m', 'worker.hub_benchmark', specPath, join(directory, outputName)], invokeOpts);
           } catch (error) {
             console.error('Hub worker failed', job.job_id, error.code);
-            throw new Error('Worker Local thất bại. Kiểm tra môi trường Python, khả năng nạp model và bộ nhớ.');
+            throw new Error(
+              spec.execution === 'api'
+                ? 'Chạy suy luận bằng Mô hình API thất bại. Kiểm tra lại API key, Model ID và Base URL.'
+                : ['cloud', 'colab', 'kaggle_live'].includes(spec.execution)
+                  ? 'Chạy suy luận trên GPU Cloud (Colab/Kaggle) thất bại. Kiểm tra lại URL tunnel, Token và Notebook.'
+                  : 'Worker Local thất bại. Kiểm tra môi trường Python, khả năng nạp model và bộ nhớ.',
+            );
           }
         }
         const resultFile = join(directory, outputName);

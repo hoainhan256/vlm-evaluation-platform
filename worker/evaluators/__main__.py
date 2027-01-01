@@ -24,13 +24,15 @@ def main() -> None:
     chat = subparsers.add_parser("apply-mmhal-chat-scores", help="Apply GPT-6 scores to a worker bundle and print the evaluated copy")
     chat.add_argument("bundle", type=Path)
     chat.add_argument("scores", type=Path)
-    judge = subparsers.add_parser("judge-mmhal", help="Automatically score a completed MMHal worker bundle via API or Local judge")
+    judge = subparsers.add_parser("judge-mmhal", help="Automatically score a completed MMHal worker bundle via API, Cloud GPU, or Local judge")
     judge.add_argument("bundle", type=Path)
-    judge.add_argument("--mode", choices=("api", "local"), required=True)
+    judge.add_argument("--mode", choices=("api", "local", "cloud"), required=True)
     judge.add_argument("--provider", default=DEFAULT_PROVIDER)
     judge.add_argument("--base-url", default="")
     judge.add_argument("--api-model", default="")
     judge.add_argument("--local-model", default=DEFAULT_LOCAL_MODEL)
+    judge.add_argument("--cloud-url", default="")
+    judge.add_argument("--cloud-platform", default="colab")
     judge.add_argument("--progress-file", type=Path, default=None)
     judge.add_argument("--output", type=Path, default=None)
     imported = subparsers.add_parser("import-artifacts", help="Re-score the cloned project's POPE/HallusionBench pilot results and audit saved MMHal scores")
@@ -67,6 +69,8 @@ def main() -> None:
                 base_url=args.base_url or None,
                 api_model=args.api_model or None,
                 local_model=args.local_model,
+                cloud_url=args.cloud_url or None,
+                cloud_platform=args.cloud_platform,
                 progress_file=args.progress_file,
             )
             if args.output is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import time
 from typing import Protocol
 
 from worker.model_adapters import (
@@ -57,6 +58,124 @@ class ModelFactory(Protocol):
     def label(self, model_id: str) -> str: ...
 
 
+class CloudRemoteModelAdapter:
+    """Dispatches local preset B03 inference to a Google Colab / Kaggle Live GPU Worker (0% local GPU)."""
+
+    def __init__(self, model_id: str, repo: str, revision: str | None = None) -> None:
+        platform = str(os.environ.get("VLM_CLOUD_PLATFORM") or "colab").strip().lower()
+        self._repo = repo
+        self._revision = revision
+        self._platform = platform
+        self._cloud_url = os.environ.get("VLM_CLOUD_GPU_URL", "").strip()
+        self._identity = ModelIdentity(repo, revision or f"cloud-{platform}", f"cloud-{platform}", "remote-gpu")
+
+    @property
+    def identity(self) -> ModelIdentity:
+        return self._identity
+
+    def load(self) -> None:
+        from d03 import cloud_client
+
+        try:
+            cloud_client.ping_cloud_worker(self._cloud_url or None)
+        except cloud_client.CloudWorkerError as exc:
+            raise ModelAdapterError(str(exc)) from exc
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        from d03 import cloud_client
+        from worker.api_infer import load_pil_images_from_path
+
+        t0 = time.perf_counter()
+        imgs = load_pil_images_from_path(request.image_path)
+        try:
+            b64s = [cloud_client.encode_pil_image(im) for im in imgs]
+            resp = cloud_client.remote_infer_batch(
+                model_id=self._repo,
+                model_revision=self._revision,
+                max_new_tokens=request.max_new_tokens,
+                platform=self._platform,
+                base_url=self._cloud_url or None,
+                items=[{"sample_id": request.sample_id, "question": request.question, "images_b64": b64s}],
+            )
+            out_row = (resp.get("outputs") or [{}])[0]
+            if out_row.get("status") != "completed" or not str(out_row.get("response") or "").strip():
+                raise ModelInputError(str(out_row.get("error") or "Cloud GPU returned empty output"))
+            return GenerationResult(
+                sample_id=request.sample_id,
+                raw_response=str(out_row["response"]),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                generated_tokens=None,
+                finish_reason="stop",
+                prompt=request.question,
+            )
+        except cloud_client.CloudWorkerError as exc:
+            raise ModelInputError(str(exc)) from exc
+        finally:
+            for im in imgs:
+                im.close()
+
+    def close(self) -> None:
+        pass
+
+
+class ApiVisionModelAdapter:
+    """Runs local preset B03 inference via OpenAI-compatible Vision API (0% local GPU)."""
+
+    def __init__(self) -> None:
+        self._provider = str(os.environ.get("VLM_INFER_API_PROVIDER") or "gemini").strip().lower()
+        self._base_url = str(os.environ.get("VLM_INFER_API_BASE_URL") or "").strip() or None
+        self._model = str(os.environ.get("VLM_INFER_API_MODEL") or "gemini-flash-latest").strip()
+        self._state = {"active_model": self._model}
+        self._identity = ModelIdentity(f"{self._provider}:{self._model}", "api", "api", "remote")
+
+    @property
+    def identity(self) -> ModelIdentity:
+        return self._identity
+
+    def load(self) -> None:
+        from worker.api_infer import resolve_infer_api_key
+
+        try:
+            resolve_infer_api_key()
+        except ValueError as exc:
+            raise ModelAdapterError(str(exc)) from exc
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        from worker.api_infer import infer_via_vision_api, load_pil_images_from_path
+
+        t0 = time.perf_counter()
+        imgs = load_pil_images_from_path(request.image_path)
+        try:
+            text, active = infer_via_vision_api(
+                prompt=request.question,
+                images=imgs,
+                provider=self._provider,
+                base_url=self._base_url,
+                model=self._model,
+                max_new_tokens=request.max_new_tokens,
+                model_state=self._state,
+            )
+            if active and active != self._model:
+                self._model = active
+                self._identity = ModelIdentity(f"{self._provider}:{active}", "api", "api", "remote")
+            return GenerationResult(
+                sample_id=request.sample_id,
+                raw_response=text,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                generated_tokens=None,
+                finish_reason="stop",
+                prompt=request.question,
+            )
+        except Exception as exc:
+            raise ModelInputError(str(exc)) from exc
+        finally:
+            for im in imgs:
+                im.close()
+
+    def close(self) -> None:
+        pass
+
+
 class ModelRegistry:
     """Explicit model-ID allowlist. Checkpoint locations never come from job JSON."""
 
@@ -67,6 +186,16 @@ class ModelRegistry:
             return FakeModelAdapter("fake-flaky", fail_every=2)
         if model_id == "fake-load-error":
             return FakeModelAdapter("fake-load-error", fail_load=True)
+        infer_exec = str(os.environ.get("VLM_INFER_EXECUTION") or "local").strip().lower()
+        if infer_exec == "api":
+            return ApiVisionModelAdapter()
+        if infer_exec == "cloud":
+            if model_id in MMHAL_MODELS:
+                prof = MMHAL_MODELS[model_id]
+                return CloudRemoteModelAdapter(model_id, prof.repo, prof.revision)
+            if model_id == "smolvlm2-2.2b-instruct":
+                return CloudRemoteModelAdapter(model_id, "HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+            raise ModelAdapterError(f"Model {model_id!r} is not on the worker allowlist")
         if model_id in MMHAL_MODELS:
             return MMHalModelAdapter(MMHAL_MODELS[model_id])
         if model_id == "smolvlm2-2.2b-instruct":

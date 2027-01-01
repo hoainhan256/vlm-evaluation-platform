@@ -1,6 +1,6 @@
 export const VERDICT_PRIORITY = ['contradicted', 'uncertain', 'supported'];
 
-const TRI_JURY_DETECTORS = new Set(['mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1']);
+const TRI_JURY_DETECTORS = new Set(['mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1', 'mmhal-tri-jury-cloud-v1']);
 
 export function isTriJurySample(sample) {
   if (!sample) return false;

@@ -10,10 +10,12 @@ import re
 import sys
 from pathlib import Path
 
+from d03 import cloud_client
 from d03 import mmhal_api as api_det
 from d03.mmhal_jury import (
     METHOD,
     METHOD_API,
+    METHOD_CLOUD,
     MODELS,
     Models,
     can_reuse_stage1_row,
@@ -93,28 +95,78 @@ def _contract_findings(findings: list[dict], detector_id: str) -> list[dict[str,
     return cleaned
 
 
-def _resolve_mmhal_backend(mmhal_backend: str | None, api_config: dict | None) -> tuple[str, str, str, str]:
+def _normalize_slot_modes(mmhal_backend: str | None, slot_modes: dict[str, str] | None) -> dict[str, str]:
     backend = (mmhal_backend or "tri-jury").strip().lower()
-    if backend == "tri-jury-api":
-        cfg = api_config or {}
-        provider = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
-        defaults = api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
-        model_name = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
-        base_models = [k for k in MODELS if "gemma-4" not in k.lower()]
-        return (
-            backend,
-            METHOD_API,
-            " + ".join(base_models + [f"{provider}:{model_name}"]),
-            "+".join([MODELS[k] for k in base_models] + ["api"]),
+    defaults = (
+        {"v10": "local", "internvl": "local", "gemma4": "api"}
+        if backend == "tri-jury-api"
+        else (
+            {"v10": "cloud", "internvl": "cloud", "gemma4": "cloud"}
+            if backend == "tri-jury-cloud"
+            else {"v10": "local", "internvl": "local", "gemma4": "local"}
         )
-    if backend != "tri-jury":
-        raise D04Error(f"Chế độ MMHal Tri-Jury v1 không hợp lệ: {backend}")
-    return (
-        "tri-jury",
-        METHOD,
-        " + ".join(MODELS),
-        "+".join(MODELS.values()),
     )
+    out: dict[str, str] = {}
+    for key in ("v10", "internvl", "gemma4"):
+        raw = (slot_modes or {}).get(key) or defaults[key]
+        val = str(raw).strip().lower()
+        if val not in ("local", "cloud", "api"):
+            raise D04Error(f"Chế độ thực thi không hợp lệ cho bước {key}: {raw}")
+        out[key] = val
+    return out
+
+
+def _resolve_mmhal_backend(
+    mmhal_backend: str | None,
+    api_config: dict | None,
+    slot_modes: dict[str, str] | None = None,
+    cloud_config: dict | None = None,
+    slot_api_models: dict[str, str] | None = None,
+) -> tuple[str, str, str, str, dict[str, str]]:
+    backend = (mmhal_backend or "tri-jury").strip().lower()
+    if backend not in ("tri-jury", "tri-jury-api", "tri-jury-cloud"):
+        raise D04Error(f"Chế độ MMHal Tri-Jury v1 không hợp lệ: {backend}")
+    modes = _normalize_slot_modes(backend, slot_modes)
+    mode_set = set(modes.values())
+    if "cloud" in mode_set:
+        effective_backend = "tri-jury-cloud"
+        method = METHOD_CLOUD
+    elif "api" in mode_set:
+        effective_backend = "tri-jury-api"
+        method = METHOD_API
+    else:
+        effective_backend = "tri-jury"
+        method = METHOD
+
+    cfg = api_config or {}
+    provider = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
+    defaults = api_det.PROVIDER_DEFAULTS.get(provider, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
+    default_api_model = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
+    cloud_plat = str((cloud_config or {}).get("platform") or "colab").strip().lower()
+    cloud_tag = "kaggle" if cloud_plat.startswith("kaggle") else "colab"
+
+    slot_default_models = {
+        "v10": "Qwen/Qwen3-VL-4B-Instruct",
+        "internvl": "OpenGVLab/InternVL3_5-8B-HF",
+        "gemma4": "google/gemma-4-12b-it",
+    }
+    model_parts: list[str] = []
+    rev_parts: list[str] = []
+    for slot in ("v10", "internvl", "gemma4"):
+        smode = modes[slot]
+        if smode == "api":
+            m_id = str((slot_api_models or {}).get(slot) or default_api_model).strip()
+            model_parts.append(f"{slot}:{provider}:{m_id}")
+            rev_parts.append("api")
+        elif smode == "cloud":
+            model_parts.append(f"{slot}:cloud-{cloud_tag}:{slot_default_models[slot]}")
+            rev_parts.append(f"cloud-{cloud_tag}")
+        else:
+            model_parts.append(slot_default_models[slot])
+            rev_parts.append(MODELS.get(slot_default_models[slot], "local"))
+    if effective_backend == "tri-jury" and all(m == "local" for m in modes.values()):
+        return ("tri-jury", METHOD, " + ".join(MODELS), "+".join(MODELS.values()), modes)
+    return (effective_backend, method, " + ".join(model_parts), "+".join(rev_parts), modes)
 
 
 def detect_mmhal(
@@ -122,12 +174,30 @@ def detect_mmhal(
     hub_images: Path | None = None, tasks: dict | None = None,
     mmhal_backend: str = "tri-jury", api_config: dict | None = None,
     prior_rows: dict[str, dict] | None = None,
+    slot_modes: dict[str, str] | None = None,
+    slot_api_models: dict[str, str] | None = None,
+    cloud_config: dict | None = None,
+    visual_mode: str = "local",
 ) -> dict:
     grounded = is_mmhal(bundle)
     if grounded:
-        backend, method, model_id_str, model_rev_str = _resolve_mmhal_backend(mmhal_backend, api_config)
+        backend, method, model_id_str, model_rev_str, resolved_slot_modes = _resolve_mmhal_backend(
+            mmhal_backend, api_config, slot_modes, cloud_config, slot_api_models,
+        )
     else:
         backend, method, model_id_str, model_rev_str = "tasks", "tasks-v1/visual", "", ""
+        resolved_slot_modes = {}
+        if visual_mode == "cloud":
+            cloud_plat = str((cloud_config or {}).get("platform") or "colab").strip().lower()
+            model_id_str = f"cloud-{cloud_plat}:SmolVLM2-2.2B-Instruct"
+            model_rev_str = f"cloud-{cloud_plat}"
+        elif visual_mode == "api":
+            cfg = api_config or {}
+            prov = (cfg.get("provider") or api_det.DEFAULT_PROVIDER).strip().lower()
+            defaults = api_det.PROVIDER_DEFAULTS.get(prov, api_det.PROVIDER_DEFAULTS[api_det.DEFAULT_PROVIDER])
+            mname = (cfg.get("model") or os.getenv("MMHAL_API_MODEL") or defaults["model"]).strip()
+            model_id_str = f"{prov}:{mname}"
+            model_rev_str = "api"
     models = None
     load_failed = False
     selected = set(sample_ids)
@@ -171,12 +241,18 @@ def detect_mmhal(
 
         if batch_items:
             try:
-                import torch
+                models = Models(
+                    slot_modes=resolved_slot_modes,
+                    api_config=api_config,
+                    slot_api_models=slot_api_models,
+                    cloud_config=cloud_config,
+                )
+                if models.uses_local_gpu():
+                    import torch
 
-                if backend == "tri-jury-api":
-                    models = Models(tiebreaker="api", api_config=api_config)
+                    infer_ctx = torch.inference_mode()
                 else:
-                    models = Models()
+                    infer_ctx = contextlib.nullcontext()
 
                 def _record_result(sid: str, aud: dict, fnd: list[dict]) -> None:
                     audits[sid] = aud
@@ -190,7 +266,7 @@ def detect_mmhal(
 
                 reuse_items = []
                 fresh_items = []
-                if backend == "tri-jury-api" and prior_rows:
+                if prior_rows:
                     for item in batch_items:
                         prior = prior_rows.get(item[0])
                         if can_reuse_stage1_row(prior):
@@ -200,7 +276,7 @@ def detect_mmhal(
                 else:
                     fresh_items = list(batch_items)
 
-                with torch.inference_mode():
+                with infer_ctx:
                     if reuse_items:
                         reuse_out = verify_tiebreak_reuse_batch(reuse_items, models)
                         for sid, (aud, fnd) in reuse_out.items():
@@ -214,18 +290,20 @@ def detect_mmhal(
                         for sid, (aud, fnd) in batch_out.items():
                             _record_result(sid, aud, fnd)
                 active_api_model = getattr(models, "active_api_model", None)
-                if backend == "tri-jury-api" and active_api_model:
+                if active_api_model and resolved_slot_modes.get("gemma4") == "api":
                     cfg = dict(api_config or {})
                     cfg["model"] = active_api_model
-                    _, _, model_id_str, model_rev_str = _resolve_mmhal_backend(mmhal_backend, cfg)
-            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError) as error:
+                    _, _, model_id_str, model_rev_str, _ = _resolve_mmhal_backend(
+                        mmhal_backend, cfg, resolved_slot_modes, cloud_config, slot_api_models,
+                    )
+            except (ImportError, RuntimeError, ValueError, OSError, api_det.APIRequestError, cloud_client.CloudWorkerError) as error:
                 load_failed = True
-                if isinstance(error, api_det.APIRequestError):
+                if isinstance(error, (api_det.APIRequestError, cloud_client.CloudWorkerError)):
                     msg = str(error)
                 else:
                     msg = (
                         f"MMHal Tri-Jury ({type(error).__name__}): kiểm tra ảnh, bộ nhớ, Qwen3-VL, SmolVLM2, "
-                        "InternVL3.5, Gemma-4/API key, DINO và định dạng đầu ra."
+                        "InternVL3.5, Gemma-4/Cloud GPU/API key, DINO và định dạng đầu ra."
                     )
                 for sid, _, _, _ in batch_items:
                     if sid not in precomputed and sid not in errors:
@@ -236,6 +314,65 @@ def detect_mmhal(
                     release_cuda_model(models)
                 for rgb in opened_images:
                     rgb.close()
+    elif (not grounded) and (not is_fake) and completed and visual_mode in ("cloud", "api"):
+        from PIL import Image
+
+        sample_by_id = {sample["sample_id"]: sample for sample in bundle["samples"]}
+        vis_batch = []
+        opened = []
+        for sid in completed:
+            sample = sample_by_id[sid]
+            try:
+                image_path = (
+                    _verified_hub_image(sample, hub_images)
+                    if hub_images
+                    else _verified_image(sample, sources.get(sid), meta)
+                )
+                with Image.open(image_path) as image:
+                    rgb = image.convert("RGB")
+                opened.append(rgb)
+                vis_batch.append((sid, sample["question"], sample["response"], rgb))
+            except ImageUnavailable as error:
+                errors[sid] = str(error)
+            except (OSError, ValueError):
+                errors[sid] = "Không đọc được ảnh của mẫu."
+        try:
+            if vis_batch and visual_mode == "cloud":
+                remote = cloud_client.remote_detect_slot(
+                    "tasks_visual",
+                    vis_batch,
+                    base_url=(cloud_config or {}).get("url") or None,
+                    platform=str((cloud_config or {}).get("platform") or "colab"),
+                    tasks=tasks,
+                )
+                for sid, _, _, _ in vis_batch:
+                    entry = remote.get(sid) or {}
+                    if entry.get("error"):
+                        errors[sid] = str(entry["error"])
+                    else:
+                        precomputed[sid] = _contract_findings(entry.get("findings") or [], method)
+            elif vis_batch and visual_mode == "api":
+                cfg = api_config or {}
+                api_mdl = api_det.Models(
+                    provider=cfg.get("provider") or api_det.DEFAULT_PROVIDER,
+                    base_url=cfg.get("base_url") or None,
+                    model=cfg.get("model") or None,
+                    vision_mode=cfg.get("vision_mode") or "api_vision",
+                    load_dino=False,
+                )
+                for sid, q, a, rgb in vis_batch:
+                    try:
+                        _aud, fnd = api_det.verify(q, a, rgb, api_mdl)
+                        precomputed[sid] = _contract_findings(fnd, method)
+                    except Exception as err:
+                        errors[sid] = str(err)
+        except (cloud_client.CloudWorkerError, api_det.APIRequestError, RuntimeError, ValueError) as err:
+            for sid, _, _, _ in vis_batch:
+                if sid not in precomputed and sid not in errors:
+                    errors[sid] = str(err)
+        finally:
+            for rgb in opened:
+                rgb.close()
 
     def detect(sample, *, detector_id):
         nonlocal models, load_failed
@@ -255,6 +392,10 @@ def detect_mmhal(
                 if load_failed:
                     errors[sid] = "Không nạp được bộ kiểm chứng MMHal."
                     return []
+                return []
+            if sid in precomputed:
+                return precomputed[sid]
+            if sid in errors:
                 return []
             image_path = (_verified_hub_image(sample, hub_images) if hub_images
                           else _verified_image(sample, sources.get(sid), meta))
@@ -294,8 +435,8 @@ def detect_mmhal(
             })
     return {
         "detector_id": method,
-        "model_id": model_id_str if grounded else adapter.identity.model_id,
-        "model_revision": model_rev_str if grounded else adapter.identity.model_revision,
+        "model_id": model_id_str if (grounded or visual_mode != "local") else adapter.identity.model_id,
+        "model_revision": model_rev_str if (grounded or visual_mode != "local") else adapter.identity.model_revision,
         "rows": rows,
         "missing_inference_sample_ids": result.missing_inference_sample_ids,
     }
@@ -329,7 +470,16 @@ def main() -> None:
     source.add_argument("--meta", type=Path)
     source.add_argument("--hub-images", type=Path)
     parser.add_argument("--tasks", type=Path)
-    parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "tri-jury-api"))
+    parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "tri-jury-api", "tri-jury-cloud"))
+    parser.add_argument("--slot1-mode", default="", choices=("", "local", "cloud", "api"))
+    parser.add_argument("--slot2-mode", default="", choices=("", "local", "cloud", "api"))
+    parser.add_argument("--slot3-mode", default="", choices=("", "local", "cloud", "api"))
+    parser.add_argument("--slot1-api-model", default="")
+    parser.add_argument("--slot2-api-model", default="")
+    parser.add_argument("--slot3-api-model", default="")
+    parser.add_argument("--visual-mode", default="local", choices=("local", "cloud", "api"))
+    parser.add_argument("--cloud-platform", default="colab", choices=("colab", "kaggle_live", "kaggle_cli"))
+    parser.add_argument("--cloud-url", default="")
     parser.add_argument("--api-provider", default=api_det.DEFAULT_PROVIDER)
     parser.add_argument("--api-base-url", default="")
     parser.add_argument("--api-model", default="")
@@ -350,7 +500,7 @@ def main() -> None:
             model_id = "smolvlm2-2.2b-instruct"
             if os.environ.get("VLM_ENABLE_FAKE_MODELS") == "1" and meta.get("requested_model_id", "").startswith("fake-"):
                 model_id = "fake-ok"
-            if is_mmhal(bundle):
+            if is_mmhal(bundle) or args.visual_mode != "local":
                 adapter = None
             elif args.hub_images:
                 from worker.model_adapters.smolvlm2 import (
@@ -368,6 +518,29 @@ def main() -> None:
                 ))
             else:
                 adapter = ModelRegistry().create(model_id)
+            slot_modes = {
+                k: v
+                for k, v in (
+                    ("v10", args.slot1_mode),
+                    ("internvl", args.slot2_mode),
+                    ("gemma4", args.slot3_mode),
+                )
+                if v
+            } or None
+            slot_api_models = {
+                k: v
+                for k, v in (
+                    ("v10", args.slot1_api_model),
+                    ("internvl", args.slot2_api_model),
+                    ("gemma4", args.slot3_api_model),
+                )
+                if v
+            } or None
+            uses_api = (
+                args.mmhal_backend == "tri-jury-api"
+                or args.visual_mode == "api"
+                or (slot_modes is not None and "api" in slot_modes.values())
+            )
             api_config = (
                 {
                     "provider": args.api_provider,
@@ -375,7 +548,20 @@ def main() -> None:
                     "model": args.api_model,
                     "vision_mode": args.api_vision_mode,
                 }
-                if args.mmhal_backend == "tri-jury-api"
+                if uses_api
+                else None
+            )
+            uses_cloud = (
+                args.mmhal_backend == "tri-jury-cloud"
+                or args.visual_mode == "cloud"
+                or (slot_modes is not None and "cloud" in slot_modes.values())
+            )
+            cloud_config = (
+                {
+                    "platform": args.cloud_platform,
+                    "url": args.cloud_url or os.getenv("VLM_CLOUD_GPU_URL", ""),
+                }
+                if uses_cloud
                 else None
             )
             prior_rows = None
@@ -395,6 +581,10 @@ def main() -> None:
                 mmhal_backend=args.mmhal_backend,
                 api_config=api_config,
                 prior_rows=prior_rows,
+                slot_modes=slot_modes,
+                slot_api_models=slot_api_models,
+                cloud_config=cloud_config,
+                visual_mode=args.visual_mode,
             )
         print(json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, RuntimeError) as error:

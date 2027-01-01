@@ -2,6 +2,7 @@
 import express from 'express';
 import { readFile } from 'node:fs/promises';
 import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
+import { createCloudGpuRouter } from './cloud-gpu.js';
 import { createHuggingFaceRouter } from './hugging-face.js';
 import { canDetect } from './pilot-detect.js';
 import {
@@ -40,6 +41,7 @@ export function createApp(store, pilot = null, {
   app.disable('x-powered-by');
   if (pilot) app.use('/api/runs/:runId/mmhal-judging', express.json({ limit: '1mb' }));
   app.use(express.json());
+  app.use('/api/cloud-gpu', createCloudGpuRouter({ env: process.env, fetchImpl: hubFetch }));
   app.use('/api/hugging-face', createHuggingFaceRouter(hubFetch));
 
   // ====================================================

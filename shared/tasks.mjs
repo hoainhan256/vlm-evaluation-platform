@@ -13,17 +13,21 @@ export function classifyRunArchitecture(run) {
   const totalOutputs = run.progress?.outputs ?? (run.samples ?? []).length;
 
   const hasTriJuryApi = detectorIds.includes('mmhal-tri-jury-api-v1');
+  const hasTriJuryCloud = detectorIds.includes('mmhal-tri-jury-cloud-v1');
   const hasTriJuryLocal = detectorIds.includes('mmhal-tri-jury-v1');
-  if (hasTriJuryApi || hasTriJuryLocal) {
-    const modeLabel = hasTriJuryApi && hasTriJuryLocal
-      ? 'Cục bộ + API'
-      : hasTriJuryApi ? 'API' : 'Cục bộ';
+  if (hasTriJuryApi || hasTriJuryCloud || hasTriJuryLocal) {
+    const modes = [
+      ...(hasTriJuryLocal ? ['Cục bộ'] : []),
+      ...(hasTriJuryCloud ? ['GPU Cloud'] : []),
+      ...(hasTriJuryApi ? ['API'] : []),
+    ];
+    const modeLabel = modes.join(' + ');
     return {
       group: 'tri-jury',
       tone: 'tri-jury',
       badge: `Tri-Jury v1 · ${modeLabel}`,
       short: `Tri-Jury v1 (${modeLabel} · ${detectedCount}/${totalOutputs})`,
-      note: 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ/API).',
+      note: 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ / GPU Cloud / API).',
       detected_count: detectedCount,
     };
   }
@@ -86,18 +90,158 @@ export const mmhalLabels = {
   side: 'Vị trí trong ảnh', denied_action: 'Phủ định hành động', present: 'Sự tồn tại', count: 'Số lượng', color: 'Màu sắc', action: 'Hành động',
   left: 'Bên trái', right: 'Bên phải', above: 'Phía trên', below: 'Phía dưới', other: 'Khác',
 };
+export const EXECUTION_MODES = [
+  {
+    id: 'local',
+    label: 'GPU cục bộ',
+    short: 'GPU cục bộ',
+    description: 'Chạy trực tiếp trên GPU/CPU máy hiện tại, không gửi dữ liệu ra ngoài và không tốn phí API.',
+  },
+  {
+    id: 'cloud',
+    label: 'GPU Cloud (Kaggle / Google Colab)',
+    short: 'GPU Cloud',
+    description: 'Đẩy phần chạy mô hình GPU sang Google Colab hoặc Kaggle (T4 / P100 / L4 / A100), giảm tải 100% GPU máy cá nhân.',
+  },
+  {
+    id: 'api',
+    label: 'Mô hình API (Gemini / OpenAI-compatible)',
+    short: 'API Model',
+    description: 'Gọi trực tiếp API đa phương thức (Google Gemini, Beeknoee, OpenRouter, OpenAI-compatible) với 0% GPU cục bộ.',
+  },
+];
+
+export const CLOUD_PLATFORMS = [
+  {
+    id: 'colab',
+    label: 'Google Colab · Live GPU Worker (Tunnel URL)',
+    short: 'Google Colab',
+    transport: 'remote_worker',
+    description: 'Mở notebook .ipynb trên Google Colab (chọn GPU T4/L4/A100), dán URL tunnel và Token để web gọi trực tiếp từng lô.',
+  },
+  {
+    id: 'kaggle_live',
+    label: 'Kaggle Notebook · Live GPU Worker (Tunnel URL)',
+    short: 'Kaggle Live GPU',
+    transport: 'remote_worker',
+    description: 'Chạy notebook .ipynb trên Kaggle GPU T4x2/P100 có bật Internet, dán URL tunnel và Token để xử lý trực tiếp theo lô.',
+  },
+  {
+    id: 'kaggle_cli',
+    label: 'Kaggle Tự động (Kaggle CLI Push & Collect)',
+    short: 'Kaggle CLI',
+    transport: 'kaggle_cli',
+    description: 'Backend tự đẩy notebook private lên Kaggle GPU qua Kaggle CLI, chờ hoàn tất và tải kết quả về (cần VLM_KAGGLE_USERNAME).',
+  },
+];
+
+export const TRI_JURY_SLOTS = [
+  {
+    key: 'v10',
+    step: 'Bước 1 · Vòng 1 (Giám khảo 1)',
+    title: 'Qwen3-VL-4B + SmolVLM2 + DINO',
+    role: 'Kiểm chứng từng khẳng định thị giác & định vị vùng ảnh độ chính xác cao.',
+  },
+  {
+    key: 'internvl',
+    step: 'Bước 2 · Vòng 1 (Giám khảo 2)',
+    title: 'InternVL3.5-8B + DINO',
+    role: 'Đọc ảnh độc lập khác họ mô hình (InternViT + Qwen3) để đối chứng chéo.',
+  },
+  {
+    key: 'gemma4',
+    step: 'Bước 3 · Vòng 2 (Phân xử ~30% ca bất đồng)',
+    title: 'Gemma-4-12B-HD (hoặc API/Cloud)',
+    role: 'Chỉ kích hoạt khi Giám khảo 1 và Giám khảo 2 cho phiếu ngược nhau (1–1).',
+  },
+];
+
+export const TRI_JURY_PRESETS = [
+  {
+    id: 'local-all',
+    label: 'Toàn bộ GPU cục bộ (Tri-Jury v1 gốc)',
+    slot_modes: { v10: 'local', internvl: 'local', gemma4: 'local' },
+    backend: 'tri-jury',
+  },
+  {
+    id: 'local-api',
+    label: 'Vòng 1 GPU cục bộ · Vòng 2 Mô hình API',
+    slot_modes: { v10: 'local', internvl: 'local', gemma4: 'api' },
+    backend: 'tri-jury-api',
+  },
+  {
+    id: 'cloud-all',
+    label: 'Toàn bộ GPU Cloud (Google Colab / Kaggle · 0% GPU máy)',
+    slot_modes: { v10: 'cloud', internvl: 'cloud', gemma4: 'cloud' },
+    backend: 'tri-jury-cloud',
+  },
+  {
+    id: 'cloud-api',
+    label: 'Vòng 1 GPU Cloud (Colab/Kaggle) · Vòng 2 Mô hình API',
+    slot_modes: { v10: 'cloud', internvl: 'cloud', gemma4: 'api' },
+    backend: 'tri-jury-cloud',
+  },
+  {
+    id: 'api-all',
+    label: 'Toàn bộ Mô hình API (0% GPU · nhanh nhất)',
+    slot_modes: { v10: 'api', internvl: 'api', gemma4: 'api' },
+    backend: 'tri-jury-api',
+  },
+];
+
+export function normalizeExecutionMode(value, fallback = 'local') {
+  return ['local', 'cloud', 'api'].includes(value) ? value : fallback;
+}
+
+export function normalizeCloudPlatform(value, fallback = 'colab') {
+  return ['colab', 'kaggle_live', 'kaggle_cli'].includes(value) ? value : fallback;
+}
+
+export function normalizeSlotModes(slotModes, backend = 'tri-jury') {
+  const defaultByBackend = backend === 'tri-jury-api'
+    ? { v10: 'local', internvl: 'local', gemma4: 'api' }
+    : backend === 'tri-jury-cloud'
+      ? { v10: 'cloud', internvl: 'cloud', gemma4: 'cloud' }
+      : { v10: 'local', internvl: 'local', gemma4: 'local' };
+  if (!slotModes || typeof slotModes !== 'object') return defaultByBackend;
+  return {
+    v10: normalizeExecutionMode(slotModes.v10, defaultByBackend.v10),
+    internvl: normalizeExecutionMode(slotModes.internvl, defaultByBackend.internvl),
+    gemma4: normalizeExecutionMode(slotModes.gemma4, defaultByBackend.gemma4),
+  };
+}
+
+export function deriveBackendFromSlots(slotModes) {
+  const norm = normalizeSlotModes(slotModes);
+  const values = [norm.v10, norm.internvl, norm.gemma4];
+  if (values.includes('cloud')) return 'tri-jury-cloud';
+  if (values.includes('api')) return 'tri-jury-api';
+  return 'tri-jury';
+}
+
+export function slotModesUse(slotModes, mode) {
+  const norm = normalizeSlotModes(slotModes);
+  return norm.v10 === mode || norm.internvl === mode || norm.gemma4 === mode;
+}
+
 export const MMHAL_BACKENDS = [
   {
     id: 'tri-jury',
     detector_id: 'mmhal-tri-jury-v1',
-    label: 'Tri-Jury v1 · Phân xử bằng Gemma-4-12B cục bộ (Mặc định)',
-    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), dùng Gemma-4-12B-HD cục bộ phân xử khi 2 giám khảo bất đồng.',
+    label: 'Tri-Jury v1 · GPU cục bộ (Mặc định)',
+    description: 'Tri-Jury v1 chạy hoàn toàn trên GPU cục bộ (Qwen3-VL-4B + InternVL3.5-8B + Gemma-4-12B-HD + DINO).',
+  },
+  {
+    id: 'tri-jury-cloud',
+    detector_id: 'mmhal-tri-jury-cloud-v1',
+    label: 'Tri-Jury v1 · GPU Cloud (Google Colab / Kaggle)',
+    description: 'Tri-Jury v1 đẩy một phần hoặc toàn bộ 3 bước giám khảo sang GPU Cloud (Colab/Kaggle T4/L4/A100), có thể kết hợp với API phân xử.',
   },
   {
     id: 'tri-jury-api',
     detector_id: 'mmhal-tri-jury-api-v1',
-    label: 'Tri-Jury v1 · Phân xử bằng Mô hình API (Gemini / OpenAI-compatible)',
-    description: 'Tri-Jury v1 (Qwen3-VL-4B + InternVL3.5-8B + DINO), chỉ gọi mô hình API phân xử trên ~30% ca bất đồng (hỗ trợ sẵn Google Gemini và API chuẩn OpenAI).',
+    label: 'Tri-Jury v1 · Mô hình API (Gemini / OpenAI-compatible)',
+    description: 'Tri-Jury v1 dùng Mô hình API cho bước phân xử (~30% ca bất đồng) hoặc cho cả 3 giám khảo (0% GPU cục bộ).',
   },
 ];
 
@@ -134,12 +278,17 @@ export const BEEKNOEE_DEFAULTS = API_PROVIDER_PRESETS.beeknoee;
 export const MMHAL_JUDGE_MODES = [
   {
     id: 'api',
-    label: 'Gọi API giám khảo (Gemini / OpenAI-compatible)',
-    description: 'Tự động gửi từng mẫu lên mô hình API để chấm thang điểm 0–6 theo rubric MMHal-Bench.',
+    label: 'Mô hình API (Gemini / OpenAI-compatible)',
+    description: 'Tự động gửi từng mẫu lên mô hình API để chấm thang điểm 0–6 theo rubric MMHal-Bench (0% GPU cục bộ).',
+  },
+  {
+    id: 'cloud',
+    label: 'GPU Cloud (Kaggle / Google Colab)',
+    description: 'Chạy mô hình giám khảo trên GPU Cloud (Colab/Kaggle T4/L4/A100) qua Live GPU Worker hoặc Kaggle CLI.',
   },
   {
     id: 'local',
-    label: 'Mô hình giám khảo cục bộ (chạy trên máy)',
+    label: 'GPU cục bộ (chạy trên máy)',
     description: 'Chạy mô hình đã tải sẵn trên GPU/CPU cục bộ để chấm thang điểm 0–6 mà không cần API key.',
   },
 ];
@@ -174,7 +323,8 @@ export const MMHAL_LOCAL_JUDGES = [
 export function mmhalType(finding) {
   if (![
     'mmhal-grounded-v3', 'mmhal-visual-v4', 'mmhal-visual-v5', 'mmhal-visual-v6', 'mmhal-visual-v10',
-    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1', 'mmhal-api-judge-v1',
+    'mmhal-atom-v17', 'mmhal-gemma4-vg-v1', 'mmhal-tri-jury-v1', 'mmhal-tri-jury-api-v1',
+    'mmhal-tri-jury-cloud-v1', 'mmhal-api-judge-v1',
   ].includes(finding.detector_id)) return null;
   return mmhalLabels[finding.claim.match(/^\[(\w+)\]/)?.[1]] ?? mmhalLabels.other;
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { API_PROVIDER_PRESETS, EXECUTION_MODES, GEMINI_DEFAULTS } from '../../../../shared/tasks.mjs';
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { CloudGpuPanel } from '../components/CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
 
 const PROTOCOLS = [
@@ -119,6 +121,13 @@ export function HuggingFaceSources({ backend, onCreated }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [execution, setExecution] = useState('local');
+  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudToken, setCloudToken] = useState('');
+  const [apiProvider, setApiProvider] = useState(GEMINI_DEFAULTS.provider);
+  const [apiBaseUrl, setApiBaseUrl] = useState(GEMINI_DEFAULTS.base_url);
+  const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
+  const [apiKey, setApiKey] = useState('');
   const [count, setCount] = useState('1');
   const [startRow, setStartRow] = useState('1');
   const [availability, setAvailability] = useState(null);
@@ -141,6 +150,22 @@ export function HuggingFaceSources({ backend, onCreated }) {
     : remaining === limit ? `Split chỉ còn ${remaining.toLocaleString('vi-VN')} mẫu từ vị trí đã chọn.`
       : `Giới hạn hệ thống là ${configuredLimit?.toLocaleString('vi-VN')} mẫu mỗi lượt.`;
   const phiLocalUnavailable = result?.model.adapter === 'phi4' && execution === 'local' && !availability?.phi4_local;
+  const effectiveCloudUrl = (cloudUrl || availability?.cloud_url_default || '').trim();
+  const providerMeta = API_PROVIDER_PRESETS[apiProvider] ?? GEMINI_DEFAULTS;
+  const executionReady = execution === 'local'
+    ? Boolean(availability?.local)
+    : execution === 'cloud'
+      ? (cloudPlatform === 'kaggle_cli' ? Boolean(availability?.kaggle) : Boolean(availability?.cloud && effectiveCloudUrl))
+      : Boolean(availability?.api && apiBaseUrl.trim() && apiModel.trim() && (apiKey.trim() || availability?.api_key_configured));
+
+  function onProviderChange(nextProvider) {
+    setApiProvider(nextProvider);
+    const preset = API_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setApiBaseUrl(preset.base_url);
+      setApiModel(preset.model);
+    }
+  }
 
   function resetResult() {
     setResult(null);
@@ -214,14 +239,26 @@ export function HuggingFaceSources({ backend, onCreated }) {
   }
 
   function start() {
-    if (busy || !result?.compatible || !availability?.[execution] || phiLocalUnavailable || !validStart || !validCount) return;
+    if (busy || !result?.compatible || !executionReady || phiLocalUnavailable || !validStart || !validCount) return;
     const verified = result;
     // Keep the checked revisions visible if job creation returns a recoverable error.
     setBusy('Đang tạo lượt chạy…');
     setError('');
+    const resolvedExec = execution === 'cloud' && cloudPlatform === 'kaggle_cli' ? 'kaggle' : execution;
     backend.createHubJob({
-      model, dataset, ...split, protocol, columns: mapping, execution, count: Number(count), offset,
+      model, dataset, ...split, protocol, columns: mapping, execution: resolvedExec, count: Number(count), offset,
       model_revision: verified.model.revision, dataset_revision: verified.dataset.revision,
+      ...(resolvedExec === 'cloud' ? {
+        cloud_platform: cloudPlatform,
+        cloud_url: effectiveCloudUrl,
+        ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+      } : {}),
+      ...(resolvedExec === 'api' ? {
+        api_provider: apiProvider,
+        api_base_url: apiBaseUrl.trim(),
+        api_model: apiModel.trim(),
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+      } : {}),
     }).then(onCreated).catch((failure) => setError(failure.message)).finally(() => setBusy(''));
   }
 
@@ -313,8 +350,9 @@ export function HuggingFaceSources({ backend, onCreated }) {
                 <HelpTooltip {...TOOLTIPS.hubExecution} />
               </span>
               <select id="hub-execution-select" value={execution} disabled={Boolean(busy)} onChange={(event) => setExecution(event.target.value)}>
-                <option value="local">Local</option>
-                <option value="kaggle" disabled={!availability?.kaggle}>Kaggle</option>
+                {EXECUTION_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
               </select>
             </div>
             <label className="field">Vị trí bắt đầu (từ 1)
@@ -326,8 +364,50 @@ export function HuggingFaceSources({ backend, onCreated }) {
                 onChange={(event) => setCount(event.target.value)} />
             </label>
           </div>
-          {!availability?.kaggle && <p className="panel-help">Kaggle cần MongoDB và cấu hình tài khoản trên backend.</p>}
-          {phiLocalUnavailable && <p className="panel-help">Chọn Kaggle hoặc cài môi trường Python dành cho Phi-4 theo README.</p>}
+          {execution === 'cloud' && (
+            <CloudGpuPanel
+              idPrefix="hub-infer"
+              platform={cloudPlatform}
+              onPlatformChange={setCloudPlatform}
+              url={cloudUrl}
+              onUrlChange={setCloudUrl}
+              token={cloudToken}
+              onTokenChange={setCloudToken}
+              status={availability}
+              disabled={Boolean(busy)}
+              allowKaggleCli
+              kaggleCliReady={Boolean(availability?.kaggle)}
+            />
+          )}
+          {execution === 'api' && (
+            <div className="detect-api-grid">
+              <div className="detect-field">
+                <label htmlFor="hub-api-provider">Nhà cung cấp API</label>
+                <select id="hub-api-provider" value={apiProvider} disabled={Boolean(busy)} onChange={(e) => onProviderChange(e.target.value)}>
+                  {Object.values(API_PROVIDER_PRESETS).map((preset) => (
+                    <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="detect-field">
+                <label htmlFor="hub-api-model">Model ID</label>
+                <input id="hub-api-model" type="text" value={apiModel} disabled={Boolean(busy)}
+                  placeholder={providerMeta.model} onChange={(e) => setApiModel(e.target.value)} />
+              </div>
+              <div className="detect-field">
+                <label htmlFor="hub-api-base-url">API Base URL</label>
+                <input id="hub-api-base-url" type="url" value={apiBaseUrl} disabled={Boolean(busy)}
+                  placeholder={providerMeta.base_url} onChange={(e) => setApiBaseUrl(e.target.value)} />
+              </div>
+              <div className="detect-field">
+                <label htmlFor="hub-api-key">API Key {availability?.api_key_configured ? '(đã có trong .env)' : '(không lưu DB/Git)'}</label>
+                <input id="hub-api-key" type="password" value={apiKey} disabled={Boolean(busy)} autoComplete="off"
+                  placeholder={availability?.api_key_configured ? 'Đang dùng GEMINI_API_KEY / MMHAL_API_KEY' : providerMeta.key_placeholder}
+                  onChange={(e) => setApiKey(e.target.value)} />
+              </div>
+            </div>
+          )}
+          {phiLocalUnavailable && <p className="panel-help">Chọn GPU Cloud (Colab/Kaggle) hoặc cài môi trường Python dành cho Phi-4 theo README.</p>}
           {availability?.local === false && <p className="panel-help">Backend chưa sẵn sàng để chạy nguồn Hub.</p>}
           {!validStart && <p className="field-error" role="alert">Vị trí bắt đầu phải nằm trong split.</p>}
           <p className="panel-help">
@@ -336,7 +416,7 @@ export function HuggingFaceSources({ backend, onCreated }) {
           </p>
           {!validCount && <p className="field-error" role="alert">{countError}</p>}
           <div className="hub-actions">
-            <button type="button" className="primary" disabled={Boolean(busy) || !availability?.[execution] || phiLocalUnavailable || !validStart || !validCount}
+            <button type="button" className="primary" disabled={Boolean(busy) || !executionReady || phiLocalUnavailable || !validStart || !validCount}
               onClick={start}>Bắt đầu chạy</button>
             {result.total != null && result.total <= configuredLimit && (
             <button type="button" className="secondary" disabled={Boolean(busy)}

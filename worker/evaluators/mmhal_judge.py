@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping
 import urllib.error
 import urllib.request
 
+from d03 import cloud_client
 from d03 import mmhal_api as api_det
 from .core import EvaluationError
 from .mmhal import (
@@ -486,12 +487,16 @@ def judge_mmhal_bundle(
     api_model: str | None = None,
     api_key: str | None = None,
     local_model: str = DEFAULT_LOCAL_MODEL,
+    cloud_url: str | None = None,
+    cloud_token: str | None = None,
+    cloud_platform: str = "colab",
     progress_file: Path | None = None,
     scorer_fn: Callable[[Mapping[str, Any]], str] | None = None,
+    cloud_batch_fn: Callable[[list[dict[str, Any]], str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Automatically judge every completed MMHal sample in a worker bundle via API or Local model."""
-    if mode not in ("api", "local"):
-        raise EvaluationError(f"Chế độ giám khảo không hợp lệ: {mode!r}. Chọn 'api' hoặc 'local'.")
+    """Automatically judge every completed MMHal sample via API, Cloud GPU (Colab/Kaggle), or Local model."""
+    if mode not in ("api", "local", "cloud"):
+        raise EvaluationError(f"Chế độ giám khảo không hợp lệ: {mode!r}. Chọn 'api', 'cloud' hoặc 'local'.")
 
     samples = bundle.get("samples", [])
     hub_mmhal = bool(samples) and all(sample.get("metadata", {}).get("hub_protocol") == "mmhal" for sample in samples)
@@ -536,6 +541,85 @@ def judge_mmhal_bundle(
             )
             judge_name = f"API:{api_state['active_model']}"
             return out
+    elif mode == "cloud":
+        local_key = (local_model or DEFAULT_LOCAL_MODEL).strip()
+        if local_key not in LOCAL_JUDGE_CATALOG:
+            valid = ", ".join(LOCAL_JUDGE_CATALOG)
+            raise EvaluationError(f"Mô hình GPU Cloud không hợp lệ: {local_key!r}. Chọn một trong: {valid}.")
+        meta = LOCAL_JUDGE_CATALOG[local_key]
+        plat_tag = "Kaggle" if str(cloud_platform or "").lower().startswith("kaggle") else "Colab"
+        judge_name = f"Cloud:{meta['label']} ({plat_tag})"
+        protocol = MMHAL_LOCAL_JUDGE_PROTOCOL
+        score_source = "auto_cloud_judge"
+        total = len(completed)
+        _write_progress(progress_file, {
+            "completed_count": 0,
+            "total_count": total,
+            "current_sample_id": completed[0]["sample_id"],
+            "judge": judge_name,
+        })
+        scored_entries = []
+        batch_size = 8
+        for start in range(0, total, batch_size):
+            chunk = completed[start:start + batch_size]
+            _write_progress(progress_file, {
+                "completed_count": start,
+                "total_count": total,
+                "current_sample_id": chunk[0]["sample_id"],
+                "judge": judge_name,
+            })
+            payload_samples = [
+                {
+                    "sample_id": s["sample_id"],
+                    "question": s.get("question") or "",
+                    "reference": s.get("reference") or "",
+                    "response": s.get("response") or "",
+                    "metadata": {"image_content": s.get("metadata", {}).get("image_content") or []},
+                }
+                for s in chunk
+            ]
+            try:
+                if cloud_batch_fn is not None:
+                    remote_resp = cloud_batch_fn(payload_samples, local_key)
+                else:
+                    remote_resp = cloud_client.remote_judge_mmhal(
+                        payload_samples,
+                        local_model=local_key,
+                        base_url=cloud_url,
+                        token=cloud_token,
+                        platform=cloud_platform,
+                    )
+            except cloud_client.CloudWorkerError as exc:
+                raise EvaluationError(str(exc)) from exc
+            chunk_scores = remote_resp.get("scores")
+            if not isinstance(chunk_scores, list) or len(chunk_scores) != len(chunk):
+                raise EvaluationError("GPU Cloud Worker trả về thiếu kết quả chấm điểm cho lô mẫu.")
+            for item in chunk_scores:
+                scored_entries.append({
+                    "sample_id": str(item["sample_id"]),
+                    "score": int(item["score"]),
+                    "explanation": str(item.get("explanation") or f"Chấm {item['score']}/6 trên GPU Cloud.").strip()[:2000],
+                })
+            _write_progress(progress_file, {
+                "completed_count": min(start + len(chunk), total),
+                "total_count": total,
+                "current_sample_id": chunk[-1]["sample_id"],
+                "judge": judge_name,
+            })
+        submission = {
+            "run_id": bundle["run_id"],
+            "run_fingerprint": sha256(source_bytes).hexdigest(),
+            "judge": judge_name,
+            "scores": scored_entries,
+        }
+        return apply_mmhal_judge_scores(
+            bundle,
+            submission,
+            source_bytes=source_bytes,
+            protocol=protocol,
+            score_source=score_source,
+            expected_judge=None,
+        )
     else:
         local_key = (local_model or DEFAULT_LOCAL_MODEL).strip()
         if local_key not in LOCAL_JUDGE_CATALOG:

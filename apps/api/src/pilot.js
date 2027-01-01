@@ -7,7 +7,23 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
-import { API_PROVIDER_PRESETS, GEMINI_DEFAULTS, MMHAL_BACKENDS, MMHAL_LOCAL_JUDGES, isMMHal } from '../../../shared/tasks.mjs';
+import {
+  API_PROVIDER_PRESETS,
+  CLOUD_PLATFORMS,
+  EXECUTION_MODES,
+  GEMINI_DEFAULTS,
+  MMHAL_BACKENDS,
+  MMHAL_LOCAL_JUDGES,
+  TRI_JURY_PRESETS,
+  TRI_JURY_SLOTS,
+  deriveBackendFromSlots,
+  isMMHal,
+  normalizeCloudPlatform,
+  normalizeExecutionMode,
+  normalizeSlotModes,
+  slotModesUse,
+} from '../../../shared/tasks.mjs';
+import { normalizeCloudUrl, resolveCloudStatus } from './cloud-gpu.js';
 import { validateBundle } from './contracts.js';
 import { canDetect, eligibleSample, createPilotDetector, isHubSample, normalizeMMHalBackend } from './pilot-detect.js';
 import { createHubRunner, readHubImage } from './hub-runner.js';
@@ -22,6 +38,7 @@ const isDetection = (job) => job.runner === 'd04-local';
 const isKaggle = (job) => job.runner === 'hf-benchmark' && job.runner_config.execution === 'kaggle';
 const DETECTION_BATCH_SIZE = 100;
 const MMHAL_BATCH_SIZE = 4;
+const MMHAL_REMOTE_BATCH_SIZE = 12;
 
 function makeAbortError(message = 'Operation aborted') {
   const err = new Error(message);
@@ -186,11 +203,18 @@ export async function createLocalPilot(store, env = process.env, {
   );
   const hub = createHubRunner({
     root, python, env, inferenceTimeout, pollMs,
-    invoke: (executable, args, options) => runManagedCommand(executable, args, { ...childOptions, ...options }),
+    invoke: (executable, args, options = {}) => {
+      const { extraEnv, ...rest } = options;
+      const mergedEnv = extraEnv ? { ...childOptions.env, ...extraEnv } : childOptions.env;
+      return runManagedCommand(executable, args, { ...childOptions, ...rest, env: mergedEnv });
+    },
   });
   const shutdown = new AbortController();
   const ephemeralDetectKeys = new Map();
+  const ephemeralDetectCloudTokens = new Map();
   const ephemeralJudgeKeys = new Map();
+  const ephemeralJudgeCloudTokens = new Map();
+  const ephemeralInferSecrets = new Map();
   const taskControls = new Map();
   const autoJudgeJobs = new Map();
   const hasJudgeEnvKey = () => Boolean(
@@ -200,6 +224,7 @@ export async function createLocalPilot(store, env = process.env, {
     || env.BEEKNOEE_API_KEY?.trim()
     || env.OPENAI_API_KEY?.trim(),
   );
+  const hasCloudEnvToken = () => Boolean(env.VLM_CLOUD_GPU_TOKEN?.trim());
   async function readAutoJudgeStatus(runId) {
     const job = autoJudgeJobs.get(runId);
     if (!job) return null;
@@ -307,10 +332,26 @@ export async function createLocalPilot(store, env = process.env, {
       const jobFile = join(directory, 'job.json');
       await writeFile(jobFile, JSON.stringify(spec), { mode: 0o600 });
       try {
-        const executable = job.runner_config.model_id === 'phi4-multimodal-instruct'
+        const execCfg = job.execution_config || {};
+        const execMode = normalizeExecutionMode(execCfg.execution, 'local');
+        const secrets = ephemeralInferSecrets.get(job.job_id) || {};
+        const inferEnv = { ...childOptions.env };
+        if (execMode === 'cloud') {
+          inferEnv.VLM_INFER_EXECUTION = 'cloud';
+          inferEnv.VLM_CLOUD_PLATFORM = normalizeCloudPlatform(execCfg.cloud_platform, 'colab');
+          if (execCfg.cloud_url) inferEnv.VLM_CLOUD_GPU_URL = execCfg.cloud_url;
+          if (secrets.cloud_token) inferEnv.VLM_CLOUD_GPU_TOKEN = secrets.cloud_token;
+        } else if (execMode === 'api') {
+          inferEnv.VLM_INFER_EXECUTION = 'api';
+          if (execCfg.api_provider) inferEnv.VLM_INFER_API_PROVIDER = execCfg.api_provider;
+          if (execCfg.api_base_url) inferEnv.VLM_INFER_API_BASE_URL = execCfg.api_base_url;
+          if (execCfg.api_model) inferEnv.VLM_INFER_API_MODEL = execCfg.api_model;
+          if (secrets.api_key) inferEnv.VLM_INFER_API_KEY = secrets.api_key;
+        }
+        const executable = execMode === 'local' && job.runner_config.model_id === 'phi4-multimodal-instruct'
           ? env.VLM_PHI4_PYTHON || python : python;
         await runManagedCommand(executable, ['-m', 'worker.runner', '--job', jobFile, '--artifact-root', root], {
-          ...childOptions, timeout: inferenceTimeout, signal: control.controller.signal,
+          ...childOptions, env: inferEnv, timeout: inferenceTimeout, signal: control.controller.signal,
         });
         exitCode = 0;
       } catch (error) {
@@ -326,6 +367,7 @@ export async function createLocalPilot(store, env = process.env, {
       if (!control.pauseRequested) console.error('Could not run B03 job', job.job_id, error.name);
     } finally {
       taskControls.delete(job.job_id);
+      if (!control.pauseRequested) ephemeralInferSecrets.delete(job.job_id);
       if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
     }
     if (control.pauseRequested) {
@@ -362,17 +404,25 @@ export async function createLocalPilot(store, env = process.env, {
     try {
       const raw = await readRawRun(job.run_id);
       if (!raw) throw new Error('Missing benchmark output');
-      const needsApiKey = job.detect_config?.backend === 'tri-jury-api';
+      const cfg = job.detect_config ?? {};
+      const slots = isMMHal(raw.run) ? normalizeSlotModes(cfg.slot_modes, cfg.backend || 'tri-jury') : null;
+      const needsApiKey = isMMHal(raw.run)
+        ? slotModesUse(slots, 'api')
+        : cfg.visual_mode === 'api';
       if (needsApiKey && !ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey()) {
         customError = 'API server vừa khởi động lại nên API key nhập tạm trên web không còn trong bộ nhớ. Các mẫu đã chạy theo lô vẫn được lưu nguyên; hãy nhập lại API key (hoặc thêm GEMINI_API_KEY vào .env) rồi bấm tiếp tục các mẫu còn lại.';
         throw new Error(customError);
       }
       const detectOpts = {
-        ...(job.detect_config ?? {}),
+        ...cfg,
         ...(ephemeralDetectKeys.has(job.job_id) ? { api_key: ephemeralDetectKeys.get(job.job_id) } : {}),
+        ...(ephemeralDetectCloudTokens.has(job.job_id) ? { cloud_token: ephemeralDetectCloudTokens.get(job.job_id) } : {}),
         signal: control.controller.signal,
       };
-      const batchSize = isMMHal(raw.run) ? MMHAL_BATCH_SIZE : DETECTION_BATCH_SIZE;
+      const allRemoteMmhal = isMMHal(raw.run) && slots && !slotModesUse(slots, 'local');
+      const batchSize = isMMHal(raw.run)
+        ? (allRemoteMmhal ? MMHAL_REMOTE_BATCH_SIZE : MMHAL_BATCH_SIZE)
+        : DETECTION_BATCH_SIZE;
       while (result.attempted_count < job.sample_ids.length) {
         if (stopping) return;
         if (control.pauseRequested) break;
@@ -397,6 +447,7 @@ export async function createLocalPilot(store, env = process.env, {
       taskControls.delete(job.job_id);
       if (!control.pauseRequested) {
         ephemeralDetectKeys.delete(job.job_id);
+        ephemeralDetectCloudTokens.delete(job.job_id);
       }
     }
     if (control.pauseRequested) {
@@ -429,7 +480,11 @@ export async function createLocalPilot(store, env = process.env, {
     let bundle;
     let error = null;
     try {
-      bundle = await hub.run(job, (phase) => update({ phase }), (kaggle_run) => update({ kaggle_run }), combinedSignal);
+      const secrets = ephemeralInferSecrets.get(job.job_id) || {};
+      const extraEnv = {};
+      if (secrets.api_key) extraEnv.VLM_INFER_API_KEY = secrets.api_key;
+      if (secrets.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = secrets.cloud_token;
+      bundle = await hub.run(job, (phase) => update({ phase }), (kaggle_run) => update({ kaggle_run }), combinedSignal, extraEnv);
       if (bundle.status === 'failed') error = 'Một số mẫu lỗi kỹ thuật. Xem trạng thái từng mẫu.';
     } catch (failure) {
       if (shutdown.signal.aborted && job.runner_config.execution === 'kaggle') return;
@@ -448,6 +503,7 @@ export async function createLocalPilot(store, env = process.env, {
       error = failure instanceof SyntaxError ? 'Không đọc được JSON kết quả từ worker.' : failure.message;
     } finally {
       taskControls.delete(job.job_id);
+      if (!control.pauseRequested) ephemeralInferSecrets.delete(job.job_id);
     }
     await update({
       status: error ? 'failed' : 'completed', paused: false, phase: 'done', error,
@@ -518,11 +574,19 @@ export async function createLocalPilot(store, env = process.env, {
         const raw = await readRawRun(job.run_id);
         const run = raw?.run;
         const backend = job.detect_config?.backend ?? null;
-        const methodText = backend === 'tri-jury-api'
-          ? `Tri-Jury v1 · API (${job.detect_config?.api_model || GEMINI_DEFAULTS.model})`
-          : backend === 'tri-jury'
-            ? 'Tri-Jury v1 · Gemma-4-12B cục bộ'
-            : 'Kiểm tra theo giao thức';
+        const slots = job.detect_config?.slot_modes ? normalizeSlotModes(job.detect_config.slot_modes, backend || 'tri-jury') : null;
+        const cloudPlatTag = String(job.detect_config?.cloud_platform || '').startsWith('kaggle') ? 'Kaggle' : 'Colab';
+        const methodText = backend === 'tri-jury-cloud'
+          ? `Tri-Jury v1 · GPU Cloud (${cloudPlatTag}${slots && slotModesUse(slots, 'api') ? ' + API' : ''}${slots && slotModesUse(slots, 'local') ? ' + Cục bộ' : ''})`
+          : backend === 'tri-jury-api'
+            ? `Tri-Jury v1 · API (${job.detect_config?.api_model || GEMINI_DEFAULTS.model})`
+            : backend === 'tri-jury'
+              ? 'Tri-Jury v1 · GPU cục bộ'
+              : job.detect_config?.visual_mode === 'cloud'
+                ? `Kiểm tra thị giác · GPU Cloud (${cloudPlatTag})`
+                : job.detect_config?.visual_mode === 'api'
+                  ? `Kiểm tra thị giác · API (${job.detect_config?.api_model || GEMINI_DEFAULTS.model})`
+                  : 'Kiểm tra theo giao thức';
         if (active(job)) {
           activeTasks.push({
             id: job.job_id,
@@ -545,7 +609,8 @@ export async function createLocalPilot(store, env = process.env, {
           const firstForRun = jobs.find((item) => isDetection(item) && item.run_id === job.run_id);
           if (firstForRun?.job_id === job.job_id) {
             seenPausedRunKinds.add(`detect:${job.run_id}`);
-            const needsApiKey = backend === 'tri-jury-api' && !ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey();
+            const needsApiKey = (backend === 'tri-jury-api' || Boolean(slots && slotModesUse(slots, 'api')) || job.detect_config?.visual_mode === 'api')
+              && !ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey();
             pausedTasks.push({
               id: job.job_id,
               kind: 'detect',
@@ -662,7 +727,7 @@ export async function createLocalPilot(store, env = process.env, {
     return response.json({ active: activeTasks, paused: pausedTasks });
   });
 
-  function launchAutoJudgeTask({ run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, requestConfig }) {
+  function launchAutoJudgeTask({ run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, runtimeCloudToken, requestConfig }) {
     const directory = requestConfig.directory;
     const progressFile = requestConfig.progressFile;
     const jobId = `judge-${randomUUID()}`;
@@ -684,6 +749,7 @@ export async function createLocalPilot(store, env = process.env, {
     const control = { controller: new AbortController(), pauseRequested: false };
     taskControls.set(jobId, control);
     if (runtimeApiKey) ephemeralJudgeKeys.set(run.run_id, runtimeApiKey);
+    if (runtimeCloudToken) ephemeralJudgeCloudTokens.set(run.run_id, runtimeCloudToken);
     autoJudgeJobs.set(run.run_id, record);
 
     const task = (async () => {
@@ -694,6 +760,7 @@ export async function createLocalPilot(store, env = process.env, {
           ...childOptions.env,
           PYTHONIOENCODING: 'utf-8',
           ...(runtimeApiKey ? { MMHAL_JUDGE_API_KEY: runtimeApiKey } : {}),
+          ...(runtimeCloudToken ? { VLM_CLOUD_GPU_TOKEN: runtimeCloudToken } : {}),
         };
         const { stdout } = await runManagedCommand(python, args, {
           ...childOptions,
@@ -712,6 +779,7 @@ export async function createLocalPilot(store, env = process.env, {
         record.completed_count = completed.length;
         record.finished_at = new Date().toISOString();
         ephemeralJudgeKeys.delete(run.run_id);
+        ephemeralJudgeCloudTokens.delete(run.run_id);
       } catch (error) {
         if (control.pauseRequested || isAbortLike(error)) {
           record.status = 'paused';
@@ -725,6 +793,7 @@ export async function createLocalPilot(store, env = process.env, {
             : (error.message || 'Không thể chạy mô hình giám khảo tự động.');
           record.finished_at = new Date().toISOString();
           ephemeralJudgeKeys.delete(run.run_id);
+          ephemeralJudgeCloudTokens.delete(run.run_id);
         }
       } finally {
         taskControls.delete(jobId);
@@ -794,6 +863,7 @@ export async function createLocalPilot(store, env = process.env, {
         return response.status(400).json({ error: 'Loại tác vụ không hợp lệ.' });
       }
       const providedKey = typeof request.body?.api_key === 'string' ? request.body.api_key.trim() : '';
+      const providedCloudToken = typeof request.body?.cloud_token === 'string' ? request.body.cloud_token.trim() : '';
 
       if (kind === 'judge') {
         const prev = autoJudgeJobs.get(id);
@@ -805,6 +875,7 @@ export async function createLocalPilot(store, env = process.env, {
         const { run, bytes, fingerprint, completed } = input;
         const cfg = prev.request_config;
         let runtimeApiKey = '';
+        let runtimeCloudToken = '';
         if (cfg.mode === 'api') {
           runtimeApiKey = providedKey || ephemeralJudgeKeys.get(id) || '';
           if (!runtimeApiKey && !hasJudgeEnvKey()) {
@@ -813,6 +884,8 @@ export async function createLocalPilot(store, env = process.env, {
               needs_api_key: true,
             });
           }
+        } else if (cfg.mode === 'cloud') {
+          runtimeCloudToken = providedCloudToken || ephemeralJudgeCloudTokens.get(id) || '';
         }
         const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-judge-'));
         const rawFile = join(directory, 'bundle.json');
@@ -820,13 +893,16 @@ export async function createLocalPilot(store, env = process.env, {
         await writeFile(rawFile, bytes, { mode: 0o600 });
         const args = cfg.mode === 'api'
           ? ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'api', '--provider', cfg.provider, '--base-url', cfg.baseUrl, '--api-model', cfg.model, '--progress-file', progressFile]
-          : ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'local', '--local-model', cfg.localId, '--progress-file', progressFile];
+          : cfg.mode === 'cloud'
+            ? ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'cloud', '--local-model', cfg.localId, '--cloud-url', cfg.cloudUrl, '--cloud-platform', cfg.cloudPlatform, '--progress-file', progressFile]
+            : ['-m', 'worker.evaluators', 'judge-mmhal', rawFile, '--mode', 'local', '--local-model', cfg.localId, '--progress-file', progressFile];
         launchAutoJudgeTask({
           run, bytes, fingerprint, completed,
           mode: cfg.mode,
           judgeLabel: prev.judge_label,
           args,
           runtimeApiKey,
+          runtimeCloudToken,
           requestConfig: { ...cfg, directory, progressFile },
         });
         return response.status(202).json(await readAutoJudgeStatus(run.run_id));
@@ -843,13 +919,19 @@ export async function createLocalPilot(store, env = process.env, {
       if (sameRunJobs.some(active)) {
         return response.status(409).json({ error: 'Lượt chạy này đã có tác vụ đang hoạt động.' });
       }
-      if (kind === 'detect' && job.detect_config?.backend === 'tri-jury-api') {
-        if (providedKey) ephemeralDetectKeys.set(job.job_id, providedKey);
-        if (!ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey()) {
-          return response.status(400).json({
-            error: 'Nhập API key (hoặc thêm GEMINI_API_KEY vào .env) để tiếp tục lượt Detect API.',
-            needs_api_key: true,
-          });
+      if (kind === 'detect') {
+        const dcfg = job.detect_config ?? {};
+        const dslots = dcfg.slot_modes ? normalizeSlotModes(dcfg.slot_modes, dcfg.backend || 'tri-jury') : null;
+        const detectNeedsApi = dcfg.backend === 'tri-jury-api' || Boolean(dslots && slotModesUse(dslots, 'api')) || dcfg.visual_mode === 'api';
+        if (providedCloudToken) ephemeralDetectCloudTokens.set(job.job_id, providedCloudToken);
+        if (detectNeedsApi) {
+          if (providedKey) ephemeralDetectKeys.set(job.job_id, providedKey);
+          if (!ephemeralDetectKeys.has(job.job_id) && !hasJudgeEnvKey()) {
+            return response.status(400).json({
+              error: 'Nhập API key (hoặc thêm GEMINI_API_KEY vào .env) để tiếp tục lượt Detect API.',
+              needs_api_key: true,
+            });
+          }
         }
       }
       const resumed = await store.updateJob(job.job_id, {
@@ -868,22 +950,66 @@ export async function createLocalPilot(store, env = process.env, {
     return submit;
   });
   router.get('/hugging-face/execution', (_request, response) => response.json({
-    local: env.VLM_HF_BENCHMARK !== '0', kaggle: env.VLM_HF_BENCHMARK !== '0' && store.mode === 'mongo' && hub.kaggleConfigured,
-    phi4_local: Boolean(env.VLM_PHI4_PYTHON), max_samples: hubLimit,
+    local: env.VLM_HF_BENCHMARK !== '0',
+    kaggle: env.VLM_HF_BENCHMARK !== '0' && store.mode === 'mongo' && hub.kaggleConfigured,
+    cloud: env.VLM_HF_BENCHMARK !== '0',
+    colab: env.VLM_HF_BENCHMARK !== '0',
+    kaggle_live: env.VLM_HF_BENCHMARK !== '0',
+    api: env.VLM_HF_BENCHMARK !== '0',
+    phi4_local: Boolean(env.VLM_PHI4_PYTHON),
+    max_samples: hubLimit,
+    api_key_configured: hasJudgeEnvKey(),
+    ...resolveCloudStatus(env),
   }));
   router.post('/hugging-face/jobs', async (request, response) => {
     const body = request.body;
     if (env.VLM_HF_BENCHMARK === '0') return response.status(409).json({ error: 'Benchmark Hub bị tắt trên backend.' });
     const offset = body?.offset ?? 0;
-    if (!['local', 'kaggle'].includes(body?.execution) || !Number.isInteger(body.count)
+    const rawExec = body?.execution;
+    if (!['local', 'kaggle', 'cloud', 'colab', 'kaggle_live', 'api'].includes(rawExec) || !Number.isInteger(body.count)
       || body.count < 1 || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
       return response.status(400).json({ error: 'Chọn nơi chạy, số mẫu nguyên dương và vị trí bắt đầu hợp lệ.' });
     }
+    const cloudPlatform = rawExec === 'kaggle'
+      ? 'kaggle_cli'
+      : normalizeCloudPlatform(body.cloud_platform, rawExec === 'kaggle_live' ? 'kaggle_live' : 'colab');
+    const resolvedExecution = (rawExec === 'kaggle' || (rawExec === 'cloud' && cloudPlatform === 'kaggle_cli'))
+      ? 'kaggle'
+      : ['cloud', 'colab', 'kaggle_live'].includes(rawExec)
+        ? 'cloud'
+        : rawExec;
     if (body.count > hubLimit) {
       return response.status(400).json({ error: `Giới hạn hệ thống là ${hubLimit.toLocaleString('vi-VN')} mẫu mỗi lượt.` });
     }
-    if (body.execution === 'kaggle' && (store.mode !== 'mongo' || !hub.kaggleConfigured)) {
-      return response.status(409).json({ error: 'Kaggle cần MongoDB và VLM_KAGGLE_USERNAME trên backend.' });
+    if (resolvedExecution === 'kaggle' && (store.mode !== 'mongo' || !hub.kaggleConfigured)) {
+      return response.status(409).json({ error: 'Kaggle CLI tự động cần MongoDB và VLM_KAGGLE_USERNAME trên backend. Hoặc chuyển sang Google Colab / Kaggle Live GPU (Tunnel URL).' });
+    }
+    let cloudConfig = null;
+    let apiConfig = null;
+    const runtimeSecrets = {};
+    if (resolvedExecution === 'cloud') {
+      const cloudUrl = normalizeCloudUrl(body.cloud_url, env);
+      if (!cloudUrl) {
+        return response.status(400).json({ error: 'Nhập Cloud GPU Worker URL hợp lệ (từ Google Colab / Kaggle Notebook) hoặc đặt VLM_CLOUD_GPU_URL trong .env.' });
+      }
+      cloudConfig = { platform: cloudPlatform, url: cloudUrl };
+      if (typeof body.cloud_token === 'string' && body.cloud_token.trim()) {
+        runtimeSecrets.cloud_token = body.cloud_token.trim();
+      }
+    } else if (resolvedExecution === 'api') {
+      const provider = Object.hasOwn(API_PROVIDER_PRESETS, body.api_provider) ? body.api_provider : GEMINI_DEFAULTS.provider;
+      const preset = API_PROVIDER_PRESETS[provider];
+      const baseUrl = String(body.api_base_url || env.MMHAL_API_BASE_URL || preset.base_url).trim();
+      const apiModel = String(body.api_model || env.MMHAL_API_MODEL || preset.model).trim();
+      if (!/^https?:\/\//i.test(baseUrl) || !apiModel) {
+        return response.status(400).json({ error: 'Nhập API Base URL và Model ID hợp lệ cho chế độ Mô hình API.' });
+      }
+      const key = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+      if (!key && !hasJudgeEnvKey()) {
+        return response.status(400).json({ error: 'Thiếu API key: nhập API key trên giao diện hoặc đặt GEMINI_API_KEY / MMHAL_API_KEY trong .env.' });
+      }
+      apiConfig = { provider, base_url: baseUrl, model: apiModel };
+      if (key) runtimeSecrets.api_key = key;
     }
     let sources;
     try {
@@ -895,8 +1021,8 @@ export async function createLocalPilot(store, env = process.env, {
     if (sources.model.revision !== body.model_revision || sources.dataset.revision !== body.dataset_revision) {
       return response.status(409).json({ error: 'Nguồn trên Hub đã đổi phiên bản. Kiểm tra tương thích lại trước khi chạy.' });
     }
-    if (body.execution === 'local' && sources.model.adapter === 'phi4' && !env.VLM_PHI4_PYTHON) {
-      return response.status(409).json({ error: 'Chạy Phi-4 qua Kaggle hoặc cấu hình môi trường Python dành cho Phi-4.' });
+    if (resolvedExecution === 'local' && sources.model.adapter === 'phi4' && !env.VLM_PHI4_PYTHON) {
+      return response.status(409).json({ error: 'Chạy Phi-4 qua GPU Cloud (Colab/Kaggle) hoặc cấu hình môi trường Python dành cho Phi-4.' });
     }
     if (sources.total !== null && offset + body.count > sources.total) {
       const remaining = Math.max(0, sources.total - offset).toLocaleString('vi-VN');
@@ -905,19 +1031,26 @@ export async function createLocalPilot(store, env = process.env, {
     if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
     const run_id = `web-${randomUUID()}`;
     const sample_ids = Array.from({ length: body.count }, (_, index) => `hf-${String(offset + index).padStart(4, '0')}`);
+    const modelForBundle = resolvedExecution === 'api'
+      ? { id: `${apiConfig.provider}:${apiConfig.model}`, revision: 'api', adapter: 'api' }
+      : sources.model;
     const runner_config = {
-      run_id, sample_ids, model: sources.model, dataset: sources.dataset, protocol: sources.protocol,
+      run_id, sample_ids, model: modelForBundle, dataset: sources.dataset, protocol: sources.protocol,
       columns: Object.fromEntries(['image', 'question', 'reference', 'imageContent', 'options', 'pairKey', 'figureId']
         .filter((key) => typeof body.columns[key] === 'string' && body.columns[key]).map((key) => [key, body.columns[key]])),
-      execution: body.execution, offset, max_new_tokens: ['yes-no', 'pope', 'hallusionbench', 'mmmu-pro'].includes(sources.protocol) ? 32 : 256,
+      execution: resolvedExecution,
+      ...(cloudConfig ? { cloud_config: cloudConfig } : {}),
+      ...(apiConfig ? { api_config: apiConfig } : {}),
+      offset, max_new_tokens: ['yes-no', 'pope', 'hallusionbench', 'mmmu-pro'].includes(sources.protocol) ? 32 : 256,
     };
     const job = await store.createJob({
       run_id, kind: 'infer', runner: 'hf-benchmark', runner_config, sample_ids,
-      execution: body.execution, retry_supported: false, phase: 'queued',
-      model: { id: sources.model.id, label: sources.model.id, revision: sources.model.revision },
+      execution: resolvedExecution, retry_supported: false, phase: 'queued',
+      model: { id: modelForBundle.id, label: modelForBundle.id, revision: modelForBundle.revision },
       dataset: { id: sources.dataset.id, label: `${sources.dataset.id} · ${sources.dataset.config}/${sources.dataset.split}`, revision: sources.dataset.revision },
       selection: offset === 0 ? { mode: 'first', count: body.count } : { mode: 'range', start: offset + 1, end: offset + body.count },
     });
+    if (Object.keys(runtimeSecrets).length) ephemeralInferSecrets.set(job.job_id, runtimeSecrets);
     kick();
     return response.status(201).json(await publicJob(job));
   });
@@ -972,26 +1105,62 @@ export async function createLocalPilot(store, env = process.env, {
     const raw = await readRawRun(request.params.id);
     if (!canDetect(raw?.run)) return response.status(404).json({ error: 'Lượt chạy thiếu dữ liệu cho giao thức này.' });
     const job = (await managedJobs()).find((item) => isDetection(item) && item.run_id === raw.run.run_id);
-    const reqBackend = typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null;
+    const hasSlotQuery = typeof request.query.slot1_mode === 'string'
+      || typeof request.query.slot2_mode === 'string'
+      || typeof request.query.slot3_mode === 'string';
+    const querySlots = hasSlotQuery ? normalizeSlotModes({
+      v10: request.query.slot1_mode,
+      internvl: request.query.slot2_mode,
+      gemma4: request.query.slot3_mode,
+    }, typeof request.query.backend === 'string' ? request.query.backend : 'tri-jury') : null;
+    const reqBackend = querySlots
+      ? deriveBackendFromSlots(querySlots)
+      : (typeof request.query.backend === 'string' ? normalizeMMHalBackend(request.query.backend) : null);
     const hasApiQuery = typeof request.query.api_model === 'string' || typeof request.query.api_provider === 'string'
       || typeof request.query.api_base_url === 'string' || typeof request.query.api_vision_mode === 'string';
+    const hasCloudQuery = typeof request.query.cloud_url === 'string' || typeof request.query.cloud_platform === 'string';
     const readOpts = isMMHal(raw.run) && reqBackend ? {
       backend: reqBackend,
-      ...(reqBackend === 'tri-jury-api' && hasApiQuery ? {
+      ...(querySlots ? { slot_modes: querySlots } : {}),
+      ...(hasCloudQuery ? {
+        cloud_platform: normalizeCloudPlatform(request.query.cloud_platform, 'colab'),
+        cloud_url: typeof request.query.cloud_url === 'string' ? request.query.cloud_url : (env.VLM_CLOUD_GPU_URL || ''),
+      } : {}),
+      ...((reqBackend === 'tri-jury-api' || Boolean(querySlots && slotModesUse(querySlots, 'api'))) && hasApiQuery ? {
         api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : GEMINI_DEFAULTS.provider,
         api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url),
         api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model),
         api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : GEMINI_DEFAULTS.vision_mode,
       } : {}),
-    } : undefined;
+    } : (!isMMHal(raw.run) && typeof request.query.visual_mode === 'string' ? {
+      visual_mode: normalizeExecutionMode(request.query.visual_mode, 'local'),
+      ...(hasCloudQuery ? {
+        cloud_platform: normalizeCloudPlatform(request.query.cloud_platform, 'colab'),
+        cloud_url: typeof request.query.cloud_url === 'string' ? request.query.cloud_url : (env.VLM_CLOUD_GPU_URL || ''),
+      } : {}),
+      ...(hasApiQuery ? {
+        api_provider: typeof request.query.api_provider === 'string' ? request.query.api_provider : GEMINI_DEFAULTS.provider,
+        api_base_url: typeof request.query.api_base_url === 'string' ? request.query.api_base_url : (env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url),
+        api_model: typeof request.query.api_model === 'string' ? request.query.api_model : (env.MMHAL_API_MODEL || GEMINI_DEFAULTS.model),
+        api_vision_mode: typeof request.query.api_vision_mode === 'string' ? request.query.api_vision_mode : GEMINI_DEFAULTS.vision_mode,
+      } : {}),
+    } : undefined);
     const state = await detector.read(raw.run, readOpts);
     const checked = new Set((state?.rows ?? []).filter((row) => !row.error).map((row) => row.sample_id));
     return response.json({
       job: job?.status === 'completed' && !state ? null : job ?? null,
       remaining_count: raw.run.samples.filter((sample) => sample.status === 'completed'
         && sample.response?.trim() && eligibleSample(sample, raw.run) && !checked.has(sample.sample_id)).length,
-      detector: state ? { id: state.detector_id, model_id: state.model_id, revision: state.model_revision, backend: state.mmhal_backend ?? null } : null,
-      api_key_configured: Boolean(env.MMHAL_API_KEY || env.GEMINI_API_KEY || env.BEEKNOEE_API_KEY || env.OPENAI_API_KEY),
+      detector: state ? {
+        id: state.detector_id, model_id: state.model_id, revision: state.model_revision,
+        backend: state.mmhal_backend ?? null, slot_modes: state.slot_modes ?? null,
+      } : null,
+      api_key_configured: hasJudgeEnvKey(),
+      cloud_gpu_status: resolveCloudStatus(env),
+      execution_modes: EXECUTION_MODES,
+      cloud_platforms: CLOUD_PLATFORMS,
+      tri_jury_slots: TRI_JURY_SLOTS,
+      tri_jury_presets: TRI_JURY_PRESETS,
       mmhal_backends: MMHAL_BACKENDS,
       api_defaults: {
         provider: GEMINI_DEFAULTS.provider,
@@ -1018,16 +1187,43 @@ export async function createLocalPilot(store, env = process.env, {
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
       const hubRun = run.samples.some(isHubSample);
       const hasResponse = (sample) => sample.status === 'completed' && Boolean(sample.response?.trim());
-      const { sample_ids, scope, count, backend, api_provider, api_base_url, api_model, api_vision_mode, api_key } = request.body ?? {};
+      const {
+        sample_ids, scope, count, backend, slot_modes, slot_api_models, visual_mode,
+        cloud_platform, cloud_url, cloud_token,
+        api_provider, api_base_url, api_model, api_vision_mode, api_key,
+      } = request.body ?? {};
       let detectConfig = null;
       let runtimeApiKey = null;
+      let runtimeCloudToken = null;
       if (isMMHal(run)) {
-        const chosen = backend ?? 'tri-jury';
-        if (!['tri-jury', 'tri-jury-api'].includes(chosen)) {
-          return response.status(400).json({ error: 'Chọn chế độ phân xử Tri-Jury v1 hợp lệ (tri-jury hoặc tri-jury-api).' });
+        if (backend !== undefined && !['tri-jury', 'tri-jury-api', 'tri-jury-cloud'].includes(backend)) {
+          return response.status(400).json({ error: 'Chọn chế độ Tri-Jury v1 hợp lệ (tri-jury, tri-jury-cloud hoặc tri-jury-api).' });
         }
-        detectConfig = { backend: chosen };
-        if (chosen === 'tri-jury-api') {
+        const resolvedSlots = normalizeSlotModes(slot_modes, backend ?? 'tri-jury');
+        const chosen = slot_modes ? deriveBackendFromSlots(resolvedSlots) : (backend ?? 'tri-jury');
+        const usesApi = slotModesUse(resolvedSlots, 'api');
+        const usesCloud = slotModesUse(resolvedSlots, 'cloud');
+        detectConfig = { backend: chosen, slot_modes: resolvedSlots };
+        if (usesCloud) {
+          const plat = normalizeCloudPlatform(cloud_platform, 'colab');
+          if (plat === 'kaggle_cli') {
+            if (!hub.kaggleConfigured) {
+              return response.status(409).json({
+                error: 'Chế độ Kaggle CLI tự động cần cấu hình VLM_KAGGLE_USERNAME trên backend. Hãy chuyển sang Google Colab / Kaggle Live GPU (Tunnel URL).',
+              });
+            }
+          }
+          const resolvedUrl = normalizeCloudUrl(cloud_url, env);
+          if (plat !== 'kaggle_cli' && !resolvedUrl) {
+            return response.status(400).json({
+              error: 'Thiếu Cloud GPU Worker URL: mở Notebook Google Colab / Kaggle, sao chép URL tunnel dán vào giao diện hoặc đặt VLM_CLOUD_GPU_URL trong .env.',
+            });
+          }
+          detectConfig.cloud_platform = plat;
+          if (resolvedUrl) detectConfig.cloud_url = resolvedUrl;
+          runtimeCloudToken = typeof cloud_token === 'string' && cloud_token.trim() ? cloud_token.trim() : null;
+        }
+        if (usesApi) {
           const provider = Object.hasOwn(API_PROVIDER_PRESETS, api_provider) ? api_provider : GEMINI_DEFAULTS.provider;
           const preset = API_PROVIDER_PRESETS[provider];
           const baseUrl = String(api_base_url || env.MMHAL_API_BASE_URL || preset.base_url).trim();
@@ -1037,10 +1233,50 @@ export async function createLocalPilot(store, env = process.env, {
             return response.status(400).json({ error: 'Nhập API Base URL (http/https) và tên model API hợp lệ.' });
           }
           runtimeApiKey = typeof api_key === 'string' && api_key.trim() ? api_key.trim() : null;
-          if (!runtimeApiKey && !env.MMHAL_API_KEY && !env.GEMINI_API_KEY && !env.BEEKNOEE_API_KEY && !env.OPENAI_API_KEY) {
+          if (!runtimeApiKey && !hasJudgeEnvKey()) {
             return response.status(400).json({ error: 'Thiếu API key: nhập API key trên giao diện hoặc đặt GEMINI_API_KEY / MMHAL_API_KEY trong .env.' });
           }
-          detectConfig = { backend: chosen, api_provider: provider, api_base_url: baseUrl, api_model: model, api_vision_mode: visionMode };
+          Object.assign(detectConfig, {
+            api_provider: provider,
+            api_base_url: baseUrl,
+            api_model: model,
+            api_vision_mode: visionMode,
+          });
+          if (slot_api_models && typeof slot_api_models === 'object') {
+            const cleanOverrides = Object.fromEntries(
+              ['v10', 'internvl', 'gemma4']
+                .map((k) => [k, String(slot_api_models[k] || '').trim()])
+                .filter(([, v]) => Boolean(v)),
+            );
+            if (Object.keys(cleanOverrides).length) detectConfig.slot_api_models = cleanOverrides;
+          }
+        }
+      } else if (visual_mode && visual_mode !== 'local') {
+        const vmode = normalizeExecutionMode(visual_mode, 'local');
+        detectConfig = { visual_mode: vmode };
+        if (vmode === 'cloud') {
+          const plat = normalizeCloudPlatform(cloud_platform, 'colab');
+          const resolvedUrl = normalizeCloudUrl(cloud_url, env);
+          if (!resolvedUrl) {
+            return response.status(400).json({ error: 'Nhập Cloud GPU Worker URL hợp lệ cho bước kiểm tra thị giác trên Colab/Kaggle.' });
+          }
+          detectConfig.cloud_platform = plat;
+          detectConfig.cloud_url = resolvedUrl;
+          runtimeCloudToken = typeof cloud_token === 'string' && cloud_token.trim() ? cloud_token.trim() : null;
+        } else if (vmode === 'api') {
+          const provider = Object.hasOwn(API_PROVIDER_PRESETS, api_provider) ? api_provider : GEMINI_DEFAULTS.provider;
+          const preset = API_PROVIDER_PRESETS[provider];
+          const baseUrl = String(api_base_url || env.MMHAL_API_BASE_URL || preset.base_url).trim();
+          const model = String(api_model || env.MMHAL_API_MODEL || preset.model).trim();
+          const visionMode = ['auto', 'api_vision', 'local_vision_bridge'].includes(api_vision_mode) ? api_vision_mode : preset.vision_mode;
+          if (!/^https?:\/\//i.test(baseUrl) || !model) {
+            return response.status(400).json({ error: 'Nhập API Base URL và Model ID hợp lệ.' });
+          }
+          runtimeApiKey = typeof api_key === 'string' && api_key.trim() ? api_key.trim() : null;
+          if (!runtimeApiKey && !hasJudgeEnvKey()) {
+            return response.status(400).json({ error: 'Thiếu API key cho bước kiểm tra thị giác API.' });
+          }
+          Object.assign(detectConfig, { api_provider: provider, api_base_url: baseUrl, api_model: model, api_vision_mode: visionMode });
         }
       }
       if (scope !== undefined && (sample_ids !== undefined || !['next', 'all'].includes(scope)
@@ -1075,6 +1311,7 @@ export async function createLocalPilot(store, env = process.env, {
         ...(detectConfig ? { detect_config: detectConfig } : {}),
       });
       if (runtimeApiKey) ephemeralDetectKeys.set(job.job_id, runtimeApiKey);
+      if (runtimeCloudToken) ephemeralDetectCloudTokens.set(job.job_id, runtimeCloudToken);
       kick();
       return response.status(201).json(job);
     });
@@ -1111,6 +1348,7 @@ export async function createLocalPilot(store, env = process.env, {
       run_fingerprint: fingerprint,
       judge: 'GPT-6',
       api_key_configured: hasJudgeEnvKey(),
+      cloud_gpu_status: resolveCloudStatus(env),
       auto_job: await readAutoJudgeStatus(run.run_id),
       samples: completed.map((sample) => ({
         sample_id: sample.sample_id,
@@ -1133,13 +1371,14 @@ export async function createLocalPilot(store, env = process.env, {
         return response.status(409).json({ error: 'Lượt chạy này đang có phiên chấm điểm tự động chạy dở.' });
       }
       const body = request.body ?? {};
-      const mode = body.mode === 'api' || body.mode === 'local' ? body.mode : '';
+      const mode = ['api', 'local', 'cloud'].includes(body.mode) ? body.mode : '';
       if (!mode) {
-        return response.status(400).json({ error: 'Chọn chế độ giám khảo là "api" hoặc "local".' });
+        return response.status(400).json({ error: 'Chọn chế độ giám khảo là "api", "cloud" hoặc "local".' });
       }
       let args;
       let judgeLabel;
       let runtimeApiKey = '';
+      let runtimeCloudToken = '';
       let requestConfig;
       const directory = await mkdtemp(join(tmpdir(), 'vlm-mmhal-judge-'));
       const rawFile = join(directory, 'bundle.json');
@@ -1171,6 +1410,32 @@ export async function createLocalPilot(store, env = process.env, {
           '--api-model', model,
           '--progress-file', progressFile,
         ];
+      } else if (mode === 'cloud') {
+        const localId = typeof body.local_model === 'string' && body.local_model.trim()
+          ? body.local_model.trim() : MMHAL_LOCAL_JUDGES[0].id;
+        const localMeta = MMHAL_LOCAL_JUDGES.find((item) => item.id === localId);
+        if (!localMeta) {
+          await rm(directory, { recursive: true, force: true });
+          return response.status(400).json({ error: `Mô hình giám khảo GPU Cloud không hợp lệ: ${localId}.` });
+        }
+        const cloudPlatform = normalizeCloudPlatform(body.cloud_platform, 'colab');
+        const cloudUrl = normalizeCloudUrl(body.cloud_url, env);
+        if (!cloudUrl) {
+          await rm(directory, { recursive: true, force: true });
+          return response.status(400).json({ error: 'Nhập Cloud GPU Worker URL hợp lệ (Google Colab / Kaggle) hoặc đặt VLM_CLOUD_GPU_URL trong .env.' });
+        }
+        runtimeCloudToken = typeof body.cloud_token === 'string' ? body.cloud_token.trim() : '';
+        const platTag = cloudPlatform.startsWith('kaggle') ? 'Kaggle' : 'Colab';
+        judgeLabel = `GPU Cloud · ${platTag} (${localMeta.repo.split('/').pop()})`;
+        requestConfig = { mode: 'cloud', localId, cloudPlatform, cloudUrl, directory, progressFile };
+        args = [
+          '-m', 'worker.evaluators', 'judge-mmhal', rawFile,
+          '--mode', 'cloud',
+          '--local-model', localId,
+          '--cloud-url', cloudUrl,
+          '--cloud-platform', cloudPlatform,
+          '--progress-file', progressFile,
+        ];
       } else {
         const localId = typeof body.local_model === 'string' && body.local_model.trim()
           ? body.local_model.trim() : MMHAL_LOCAL_JUDGES[0].id;
@@ -1191,7 +1456,7 @@ export async function createLocalPilot(store, env = process.env, {
 
       await writeFile(rawFile, bytes, { mode: 0o600 });
       launchAutoJudgeTask({
-        run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, requestConfig,
+        run, bytes, fingerprint, completed, mode, judgeLabel, args, runtimeApiKey, runtimeCloudToken, requestConfig,
       });
 
       return response.status(202).json(await readAutoJudgeStatus(run.run_id));
@@ -1261,14 +1526,50 @@ export async function createLocalPilot(store, env = process.env, {
     const submit = submissions.then(async () => {
       if (stopping) return response.status(503).json({ error: 'Worker đang dừng.' });
       let data;
+      let runtimeSecrets = null;
       if (body.config) {
+        const execMode = normalizeExecutionMode(body.execution, 'local');
         const model = modelById.get(body.config.model_id);
         const dataset = datasetById.get(body.config.dataset_id);
-        if (!model || !dataset || Object.keys(body.config).some((key) => !['model_id', 'dataset_id'].includes(key))) {
+        if (!dataset || (execMode !== 'api' && !model) || Object.keys(body.config).some((key) => !['model_id', 'dataset_id'].includes(key))) {
           return response.status(400).json({ error: 'Model hoặc dataset không có trong danh mục worker.' });
         }
-        if (model.availability !== 'ready') {
-          return response.status(409).json({ error: 'Thiếu trọng số hoặc môi trường Python của model.' });
+        if (execMode === 'local' && model.availability !== 'ready') {
+          return response.status(409).json({ error: 'Thiếu trọng số hoặc môi trường Python của model trên máy. Hãy chọn GPU Cloud (Colab/Kaggle) hoặc Mô hình API.' });
+        }
+        let executionConfig = { execution: execMode };
+        let displayModel = model;
+        if (execMode === 'cloud') {
+          const cloudPlatform = normalizeCloudPlatform(body.cloud_platform, 'colab');
+          const cloudUrl = normalizeCloudUrl(body.cloud_url, env);
+          if (!cloudUrl) {
+            return response.status(400).json({ error: 'Nhập Cloud GPU Worker URL hợp lệ (Google Colab / Kaggle) hoặc đặt VLM_CLOUD_GPU_URL trong .env.' });
+          }
+          executionConfig = { execution: 'cloud', cloud_platform: cloudPlatform, cloud_url: cloudUrl };
+          if (typeof body.cloud_token === 'string' && body.cloud_token.trim()) {
+            runtimeSecrets = { cloud_token: body.cloud_token.trim() };
+          }
+        } else if (execMode === 'api') {
+          const provider = Object.hasOwn(API_PROVIDER_PRESETS, body.api_provider) ? body.api_provider : GEMINI_DEFAULTS.provider;
+          const preset = API_PROVIDER_PRESETS[provider];
+          const baseUrl = String(body.api_base_url || env.MMHAL_API_BASE_URL || preset.base_url).trim();
+          const apiModel = String(body.api_model || env.MMHAL_API_MODEL || preset.model).trim();
+          if (!/^https?:\/\//i.test(baseUrl) || !apiModel) {
+            return response.status(400).json({ error: 'Nhập API Base URL và Model ID hợp lệ.' });
+          }
+          const key = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+          if (!key && !hasJudgeEnvKey()) {
+            return response.status(400).json({ error: 'Thiếu API key: nhập API key trên web hoặc đặt GEMINI_API_KEY / MMHAL_API_KEY trong .env.' });
+          }
+          executionConfig = { execution: 'api', api_provider: provider, api_base_url: baseUrl, api_model: apiModel };
+          if (key) runtimeSecrets = { api_key: key };
+          displayModel = {
+            id: `${provider}:${apiModel}`,
+            label: `API · ${apiModel}`,
+            revision: 'api',
+            kind: 'api',
+            availability: 'ready',
+          };
         }
         if (ids.some((id) => !dataset.sample_ids.includes(id))) {
           return response.status(400).json({ error: 'Có mã mẫu không thuộc dataset đã chọn.' });
@@ -1283,8 +1584,10 @@ export async function createLocalPilot(store, env = process.env, {
           else [selection.start, selection.end] = [positions[0], positions.at(-1)];
         }
         data = {
-          run_id: `web-${randomUUID()}`, model, dataset: datasetInfo, selection, retry_of: null,
-          runner_config: { model_id: model.id, dataset_id: dataset.id },
+          run_id: `web-${randomUUID()}`, model: displayModel, dataset: datasetInfo, selection, retry_of: null,
+          runner_config: { model_id: model?.id || 'smolvlm2-2.2b-instruct', dataset_id: dataset.id },
+          execution: execMode,
+          execution_config: executionConfig,
           all_sample_ids: ids,
         };
       } else {
@@ -1307,6 +1610,7 @@ export async function createLocalPilot(store, env = process.env, {
       const job = await store.createJob({
         ...data, runner: 'b03-local', kind: 'infer', sample_ids: ids, phase: 'queued',
       });
+      if (runtimeSecrets) ephemeralInferSecrets.set(job.job_id, runtimeSecrets);
       kick();
       return response.status(201).json(await publicJob(job));
     });

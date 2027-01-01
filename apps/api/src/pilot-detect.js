@@ -1,5 +1,13 @@
 import { checkReferences } from './protocol-detect.js';
-import { isMMHal, runPlan } from '../../../shared/tasks.mjs';
+import {
+  deriveBackendFromSlots,
+  isMMHal,
+  normalizeCloudPlatform,
+  normalizeExecutionMode,
+  normalizeSlotModes,
+  runPlan,
+  slotModesUse,
+} from '../../../shared/tasks.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,8 +34,14 @@ const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MMHAL_SIDECARS = {
   'tri-jury': 'd04-mmhal-tri-jury-v1.json',
   'tri-jury-api': 'd04-mmhal-tri-jury-api-v1.json',
+  'tri-jury-cloud': 'd04-mmhal-tri-jury-cloud-v1.json',
 };
-export const normalizeMMHalBackend = (backend) => (Object.hasOwn(MMHAL_SIDECARS, backend) ? backend : 'tri-jury');
+export const normalizeMMHalBackend = (backend, slotModes = null) => {
+  if (slotModes && typeof slotModes === 'object') {
+    return deriveBackendFromSlots(slotModes);
+  }
+  return Object.hasOwn(MMHAL_SIDECARS, backend) ? backend : 'tri-jury';
+};
 export const isHubSample = (sample) => Boolean(sample.metadata?.hub_protocol);
 export const eligibleSample = (sample, run) =>
   runPlan(run, sample).mode !== 'visual' || Boolean(sample.image_ref);
@@ -50,17 +64,61 @@ function sampleSignature(run, sample, context, configKey = null) {
   return digest(JSON.stringify(fields));
 }
 
-function apiConfigKey(options = {}) {
-  const backend = normalizeMMHalBackend(options.backend);
-  if (backend !== 'tri-jury-api') return null;
-  if (!options.api_provider && !options.api_base_url && !options.api_model && !options.api_vision_mode) {
-    return null;
+function detectConfigKey(options = {}, isMmhalRun = true) {
+  if (!isMmhalRun) {
+    const vmode = normalizeExecutionMode(options.visual_mode, 'local');
+    if (vmode === 'local') return null;
+    if (vmode === 'cloud') {
+      return ['visual', 'cloud', normalizeCloudPlatform(options.cloud_platform, 'colab'), (options.cloud_url || '').trim()];
+    }
+    return [
+      'visual',
+      'api',
+      options.api_provider || 'gemini',
+      (options.api_base_url || '').trim(),
+      (options.api_model || '').trim(),
+      options.api_vision_mode || 'api_vision',
+    ];
   }
+  const hasExplicitSlots = Boolean(options.slot_modes && typeof options.slot_modes === 'object');
+  const slots = normalizeSlotModes(options.slot_modes, options.backend || 'tri-jury');
+  const backend = normalizeMMHalBackend(options.backend, hasExplicitSlots ? slots : null);
+  const usesApi = slotModesUse(slots, 'api');
+  const usesCloud = slotModesUse(slots, 'cloud');
+  const isDefaultLocalApi = slots.v10 === 'local' && slots.internvl === 'local' && slots.gemma4 === 'api';
+  const hasSlotApiOverrides = Boolean(
+    options.slot_api_models && Object.values(options.slot_api_models).some((v) => String(v || '').trim()),
+  );
+
+  // Preserve exact legacy config_key format for standard local/local/api so existing sidecars stay 100% compatible!
+  if (backend === 'tri-jury-api' && isDefaultLocalApi && !hasSlotApiOverrides) {
+    if (!options.api_provider && !options.api_base_url && !options.api_model && !options.api_vision_mode) {
+      return null;
+    }
+    return [
+      options.api_provider || 'gemini',
+      (options.api_base_url || '').trim(),
+      (options.api_model || '').trim(),
+      options.api_vision_mode || 'api_vision',
+    ];
+  }
+  if (!usesApi && !usesCloud) return null;
   return [
-    options.api_provider || 'gemini',
-    (options.api_base_url || '').trim(),
-    (options.api_model || '').trim(),
-    options.api_vision_mode || 'api_vision',
+    slots.v10,
+    slots.internvl,
+    slots.gemma4,
+    ...(usesCloud ? [normalizeCloudPlatform(options.cloud_platform, 'colab'), (options.cloud_url || '').trim()] : []),
+    ...(usesApi ? [
+      options.api_provider || 'gemini',
+      (options.api_base_url || '').trim(),
+      (options.api_model || '').trim(),
+      options.api_vision_mode || 'api_vision',
+      ...(hasSlotApiOverrides ? [
+        (options.slot_api_models?.v10 || '').trim(),
+        (options.slot_api_models?.internvl || '').trim(),
+        (options.slot_api_models?.gemma4 || '').trim(),
+      ] : []),
+    ] : []),
   ];
 }
 
@@ -145,10 +203,13 @@ export function createPilotDetector({ root, invoke }) {
 
   async function read(run, options = {}) {
     if (!canDetect(run)) return null;
-    const backend = typeof options === 'string' ? options : options?.backend;
-    const cfgKey = typeof options === 'object' && options ? apiConfigKey(options) : null;
+    const isObj = typeof options === 'object' && options !== null;
+    const slotModes = isObj && options.slot_modes ? options.slot_modes : null;
+    const rawBackend = typeof options === 'string' ? options : (isObj ? options.backend : null);
+    const backend = rawBackend || slotModes ? normalizeMMHalBackend(rawBackend, slotModes) : null;
+    const cfgKey = isObj ? detectConfigKey(options, isMMHal(run)) : null;
     if (!isMMHal(run) || backend) {
-      return readSidecar(run, sidecar(run, backend), cfgKey);
+      return readSidecar(run, sidecar(run, backend ?? 'tri-jury'), cfgKey);
     }
     // When no specific backend is requested (e.g. decorate), pick the most recently updated MMHal sidecar.
     let best = null;
@@ -197,8 +258,12 @@ export function createPilotDetector({ root, invoke }) {
 
   async function execute(raw, sampleIds, options = {}) {
     const run = raw.run;
-    const backend = normalizeMMHalBackend(options?.backend);
-    const cfgKey = isMMHal(run) ? apiConfigKey(options) : null;
+    const mmhalRun = isMMHal(run);
+    const hasSlots = Boolean(options?.slot_modes && typeof options.slot_modes === 'object');
+    const slotModes = mmhalRun ? normalizeSlotModes(options?.slot_modes, options?.backend || 'tri-jury') : null;
+    const backend = mmhalRun ? normalizeMMHalBackend(options?.backend, hasSlots ? slotModes : null) : 'tasks';
+    const visualMode = mmhalRun ? 'local' : normalizeExecutionMode(options?.visual_mode, 'local');
+    const cfgKey = detectConfigKey(options, mmhalRun);
     const signal = options?.signal;
     if (signal?.aborted) {
       const err = new Error('Operation aborted');
@@ -220,14 +285,31 @@ export function createPilotDetector({ root, invoke }) {
         await writeFile(tasks, JSON.stringify(Object.fromEntries(visual.map((id) => [id, plans.get(id).tasks]))));
         await writeFile(bundle, raw.bytes);
         const extraArgs = [];
+        const extraEnv = {};
         const invokeOpts = { maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) };
-        if (isMMHal(run)) {
+        if (mmhalRun) {
           if (backend !== 'tri-jury') extraArgs.push('--mmhal-backend', backend);
-          if (backend === 'tri-jury-api') {
+          if (hasSlots) {
+            extraArgs.push('--slot1-mode', slotModes.v10, '--slot2-mode', slotModes.internvl, '--slot3-mode', slotModes.gemma4);
+          }
+          const usesApi = slotModesUse(slotModes, 'api');
+          const usesCloud = slotModesUse(slotModes, 'cloud');
+          if (usesApi) {
             if (options.api_provider) extraArgs.push('--api-provider', options.api_provider);
             if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);
             if (options.api_model) extraArgs.push('--api-model', options.api_model);
             if (options.api_vision_mode) extraArgs.push('--api-vision-mode', options.api_vision_mode);
+            if (options.slot_api_models?.v10) extraArgs.push('--slot1-api-model', options.slot_api_models.v10);
+            if (options.slot_api_models?.internvl) extraArgs.push('--slot2-api-model', options.slot_api_models.internvl);
+            if (options.slot_api_models?.gemma4) extraArgs.push('--slot3-api-model', options.slot_api_models.gemma4);
+            if (options.api_key) extraEnv.MMHAL_API_KEY = options.api_key;
+          }
+          if (usesCloud) {
+            if (options.cloud_platform) extraArgs.push('--cloud-platform', normalizeCloudPlatform(options.cloud_platform, 'colab'));
+            if (options.cloud_url) extraArgs.push('--cloud-url', options.cloud_url);
+            if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
+          }
+          if (slotModes.v10 === 'local' && slotModes.internvl === 'local' && slotModes.gemma4 !== 'local') {
             const existingPath = sidecar(run, backend);
             try {
               const existingRaw = JSON.parse(await readFile(existingPath, 'utf8'));
@@ -239,14 +321,27 @@ export function createPilotDetector({ root, invoke }) {
             } catch (error) {
               if (error.code !== 'ENOENT') throw error;
             }
-            if (options.api_key) invokeOpts.extraEnv = { MMHAL_API_KEY: options.api_key };
+          }
+        } else if (visualMode !== 'local') {
+          extraArgs.push('--visual-mode', visualMode);
+          if (visualMode === 'cloud') {
+            if (options.cloud_platform) extraArgs.push('--cloud-platform', normalizeCloudPlatform(options.cloud_platform, 'colab'));
+            if (options.cloud_url) extraArgs.push('--cloud-url', options.cloud_url);
+            if (options.cloud_token) extraEnv.VLM_CLOUD_GPU_TOKEN = options.cloud_token;
+          } else if (visualMode === 'api') {
+            if (options.api_provider) extraArgs.push('--api-provider', options.api_provider);
+            if (options.api_base_url) extraArgs.push('--api-base-url', options.api_base_url);
+            if (options.api_model) extraArgs.push('--api-model', options.api_model);
+            if (options.api_vision_mode) extraArgs.push('--api-vision-mode', options.api_vision_mode);
+            if (options.api_key) extraEnv.MMHAL_API_KEY = options.api_key;
           }
         }
+        if (Object.keys(extraEnv).length) invokeOpts.extraEnv = extraEnv;
         const checked = JSON.parse(await invoke(
           [...argsFor(run.run_id, bundle, run.samples.some(isHubSample)), ...extraArgs, '--tasks', tasks, '--selection', selection],
           invokeOpts,
         ));
-        if (isMMHal(run)) result.detector_id = checked.detector_id;
+        if (mmhalRun) result.detector_id = checked.detector_id;
         result.model_id = checked.model_id;
         result.model_revision = checked.model_revision;
         result.rows.push(...checked.rows);
@@ -266,7 +361,7 @@ export function createPilotDetector({ root, invoke }) {
       if (digest(current) !== raw.fingerprint) throw new Error('Inference output changed during detection');
       const context = contextHash(run);
       const byId = new Map(run.samples.map((sample) => [sample.sample_id, sample]));
-      const previous = await read(run, isMMHal(run) ? { ...options, backend } : undefined);
+      const previous = await read(run, mmhalRun ? { ...options, backend, ...(hasSlots ? { slot_modes: slotModes } : {}) } : { ...options, visual_mode: visualMode });
       result.model_id ??= previous?.model_id ?? null;
       result.model_revision ??= previous?.model_revision ?? null;
       const rows = new Map((previous?.rows ?? []).map((row) => [
@@ -281,7 +376,7 @@ export function createPilotDetector({ root, invoke }) {
       const { rows: processed, ...meta } = result;
       const payload = {
         ...meta,
-        ...(isMMHal(run) ? { mmhal_backend: backend } : {}),
+        ...(mmhalRun ? { mmhal_backend: backend, slot_modes: slotModes } : {}),
         ...(cfgKey ? { config_key: cfgKey } : {}),
         rows: [...rows.values()],
       };

@@ -42,6 +42,8 @@ export function getActivityPhaseLabel(task) {
     return 'Đang chấm điểm theo rubric 0–6…';
   }
   if (task.phase === 'kaggle_queued') return 'Đang chờ GPU Kaggle…';
+  if (task.phase === 'cloud_inference') return 'Đang suy luận trên GPU Cloud (Colab/Kaggle)…';
+  if (task.phase === 'api_inference') return 'Đang suy luận qua Mô hình API…';
   if (task.phase === 'loading_model') return 'Đang nạp mô hình lên GPU…';
   return 'Đang chạy suy luận…';
 }
@@ -92,8 +94,11 @@ export async function requestStopTask(kind, id) {
   return data;
 }
 
-export async function requestResumeTask(kind, id, { apiKey } = {}) {
-  const body = apiKey ? { api_key: apiKey } : {};
+export async function requestResumeTask(kind, id, { apiKey, cloudToken } = {}) {
+  const body = {
+    ...(apiKey ? { api_key: apiKey } : {}),
+    ...(cloudToken ? { cloud_token: cloudToken } : {}),
+  };
   const response = await fetch(getActivityResumeUrl(kind, id), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

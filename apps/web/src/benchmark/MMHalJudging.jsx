@@ -7,6 +7,7 @@ import {
 } from '../../../../shared/tasks.mjs';
 import { UiIcon } from '../components/UiIcon.jsx';
 import { HelpTooltip } from '../components/HelpTooltip.jsx';
+import { CloudGpuPanel } from '../components/CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
 import { notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 import { usePolling } from './usePolling.js';
@@ -46,6 +47,9 @@ export function MMHalJudging({ backend, run, onSaved }) {
   const [apiModel, setApiModel] = useState(GEMINI_DEFAULTS.model);
   const [apiKey, setApiKey] = useState('');
   const [localModel, setLocalModel] = useState(MMHAL_LOCAL_JUDGES[0].id);
+  const [cloudPlatform, setCloudPlatform] = useState('colab');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudToken, setCloudToken] = useState('');
   const [submittingAuto, setSubmittingAuto] = useState(false);
   const [pendingJobId, setPendingJobId] = useState(null);
   const [autoError, setAutoError] = useState('');
@@ -85,11 +89,15 @@ export function MMHalJudging({ backend, run, onSaved }) {
   const providerMeta = API_PROVIDER_PRESETS[provider] ?? GEMINI_DEFAULTS;
   const localMeta = MMHAL_LOCAL_JUDGES.find((item) => item.id === localModel) ?? MMHAL_LOCAL_JUDGES[0];
   const apiKeyConfigured = Boolean(statusPoll.data?.api_key_configured);
+  const cloudStatus = statusPoll.data?.cloud_gpu_status ?? null;
+  const effectiveCloudUrl = (cloudUrl || cloudStatus?.cloud_url_default || '').trim();
   const apiReady = mode !== 'api' || (
     Boolean(baseUrl.trim())
     && Boolean(apiModel.trim())
     && (Boolean(apiKey.trim()) || apiKeyConfigured)
   );
+  const cloudReady = mode !== 'cloud' || Boolean(effectiveCloudUrl);
+  const readyToStart = apiReady && cloudReady;
 
   function onProviderChange(nextProvider) {
     setProvider(nextProvider);
@@ -102,7 +110,7 @@ export function MMHalJudging({ backend, run, onSaved }) {
 
   async function startAutoJudge(event) {
     event.preventDefault();
-    if (!supportsAuto || busy || !apiReady) return;
+    if (!supportsAuto || busy || !readyToStart) return;
     setSubmittingAuto(true);
     setAutoError('');
     try {
@@ -114,10 +122,18 @@ export function MMHalJudging({ backend, run, onSaved }) {
           model: apiModel.trim(),
           ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
         }
-        : {
-          mode: 'local',
-          local_model: localModel,
-        };
+        : mode === 'cloud'
+          ? {
+            mode: 'cloud',
+            local_model: localModel,
+            cloud_platform: cloudPlatform,
+            ...(effectiveCloudUrl ? { cloud_url: effectiveCloudUrl } : {}),
+            ...(cloudToken.trim() ? { cloud_token: cloudToken.trim() } : {}),
+          }
+          : {
+            mode: 'local',
+            local_model: localModel,
+          };
       const started = await backend.startMMHalAutoJudging(run.run_id, payload);
       setPendingJobId(started.job_id);
       notifyActivityChanged();
@@ -148,7 +164,10 @@ export function MMHalJudging({ backend, run, onSaved }) {
     setControllingAuto(true);
     setAutoError('');
     try {
-      const started = await requestResumeTask('judge', run.run_id, { apiKey: apiKey.trim() || undefined });
+      const started = await requestResumeTask('judge', run.run_id, {
+        apiKey: apiKey.trim() || undefined,
+        cloudToken: cloudToken.trim() || undefined,
+      });
       setPendingJobId(started.job_id);
       statusPoll.refresh();
     } catch (err) {
@@ -221,10 +240,12 @@ export function MMHalJudging({ backend, run, onSaved }) {
               </select>
             </div>
             <p className="detect-mode-hint">
-              <UiIcon name={mode === 'api' ? 'sparkles' : 'shield'} size={16} />
+              <UiIcon name={mode === 'api' ? 'sparkles' : mode === 'cloud' ? 'cloud' : 'shield'} size={16} />
               <span>{mode === 'api'
-                ? 'Gọi API chấm tự động từng mẫu mà không chiếm GPU cục bộ; phù hợp với Gemini 2.5 Flash hoặc Pro.'
-                : 'Chạy model cục bộ ngay trên máy, miễn phí và không gửi dữ liệu ra ngoài.'}</span>
+                ? 'Gọi API chấm tự động từng mẫu mà không chiếm GPU cục bộ; phù hợp với Gemini Flash hoặc Pro.'
+                : mode === 'cloud'
+                  ? 'Chạy mô hình giám khảo mã nguồn mở trên GPU Cloud (Google Colab / Kaggle) — 0% GPU cục bộ.'
+                  : 'Chạy model cục bộ ngay trên máy, miễn phí và không gửi dữ liệu ra ngoài.'}</span>
             </p>
           </div>
 
@@ -270,29 +291,49 @@ export function MMHalJudging({ backend, run, onSaved }) {
               </div>
             </div>
           ) : (
-            <div className="detect-api-grid mmhal-local-grid">
-              <div className="detect-field detect-field-wide">
-                <span className="field-label-row">
-                  <label htmlFor="b06-local-judge">Chọn mô hình giám khảo cục bộ</label>
-                  <HelpTooltip {...TOOLTIPS.b06LocalJudge} />
-                </span>
-                <select id="b06-local-judge" value={localModel} disabled={busy} onChange={(event) => setLocalModel(event.target.value)}>
-                  {MMHAL_LOCAL_JUDGES.map((item) => (
-                    <option key={item.id} value={item.id}>{item.label}</option>
-                  ))}
-                </select>
+            <>
+              <div className="detect-api-grid mmhal-local-grid">
+                <div className="detect-field detect-field-wide">
+                  <span className="field-label-row">
+                    <label htmlFor="b06-local-judge">
+                      {mode === 'cloud' ? 'Chọn mô hình giám khảo chạy trên GPU Cloud' : 'Chọn mô hình giám khảo cục bộ'}
+                    </label>
+                    <HelpTooltip {...TOOLTIPS.b06LocalJudge} />
+                  </span>
+                  <select id="b06-local-judge" value={localModel} disabled={busy} onChange={(event) => setLocalModel(event.target.value)}>
+                    {MMHAL_LOCAL_JUDGES.map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <p className="field-hint detect-field-wide">{localMeta.note}</p>
               </div>
-              <p className="field-hint detect-field-wide">{localMeta.note}</p>
-            </div>
+              {mode === 'cloud' && (
+                <CloudGpuPanel
+                  idPrefix="b06-judge"
+                  platform={cloudPlatform}
+                  onPlatformChange={setCloudPlatform}
+                  url={cloudUrl}
+                  onUrlChange={setCloudUrl}
+                  token={cloudToken}
+                  onTokenChange={setCloudToken}
+                  status={cloudStatus}
+                  disabled={busy}
+                  allowKaggleCli={false}
+                />
+              )}
+            </>
           )}
 
           <div className="mmhal-judge-actions">
-            <button type="submit" className="primary" disabled={busy || !apiReady}>
+            <button type="submit" className="primary" disabled={busy || !readyToStart}>
               {autoRunning
                 ? 'Đang chấm điểm…'
                 : mode === 'api'
                   ? 'Chấm điểm bằng giám khảo API'
-                  : 'Chấm điểm bằng mô hình cục bộ'}
+                  : mode === 'cloud'
+                    ? 'Chấm điểm trên GPU Cloud (Colab/Kaggle)'
+                    : 'Chấm điểm bằng GPU cục bộ'}
             </button>
             {autoRunning && (
               <button
@@ -316,6 +357,11 @@ export function MMHalJudging({ backend, run, onSaved }) {
             )}
           </div>
 
+          {mode === 'cloud' && !cloudReady && (
+            <p className="notice detect-status">
+              Nhập <strong>Cloud GPU Worker URL</strong> (từ Google Colab / Kaggle Notebook) hoặc đặt <code>VLM_CLOUD_GPU_URL</code> trong <code>.env</code> để chấm điểm trên GPU Cloud.
+            </p>
+          )}
           {mode === 'api' && !apiReady && (
             <p className="notice detect-status">
               Nhập API key (hoặc đặt <code>GEMINI_API_KEY</code> / <code>MMHAL_API_KEY</code> trong <code>.env</code>) để chạy giám khảo API.
