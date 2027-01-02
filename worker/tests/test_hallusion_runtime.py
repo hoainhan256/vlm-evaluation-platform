@@ -18,20 +18,26 @@ except ImportError:
 from worker.hallusion.fixtures import build_fixture_contract_d
 from worker.hallusion.ocr_check import OcrLine
 from worker.hallusion.model_runtime import (
+    IMAGE_CACHE_MAXSIZE,
     HallusionModelRuntime,
     _AutoHFAdapter,
+    build_mirrored_prompt,
     build_pa2_ocr_grounded_prompt,
+    clear_image_cache,
+    image_cache_info,
 )
 from worker.hallusion.perturb import GRAY_PIXEL_VALUE, SWAP_SEED, build_swap_map, make_gray_image
 from worker.hallusion.probs import (
     NO_TOKEN_VARIANTS,
     YES_TOKEN_VARIANTS,
+    average_yes_no_probs,
     extract_yes_no_probs,
     find_single_token_ids,
 )
 from worker.hallusion.runner import (
     _extract_pa2_ocr_lines,
     _load_sample_ids_file,
+    _sha256_file,
     audit_outputs,
     main as runner_main,
     merge_jsonl,
@@ -57,6 +63,7 @@ from worker.hallusion.vcd import (
     add_diffusion_noise,
     build_sigmoid_schedule,
     noise_seed,
+    vcd_one_step_shared,
 )
 from worker.model_adapters import GenerationRequest, GenerationResult, ModelAdapterError, ModelInputError
 from worker.model_adapters.mmhal_models import MMHAL_MODELS, MMHalModel, MMHalModelAdapter
@@ -229,6 +236,8 @@ class FakeRuntime:
         self.generate_calls = []
         self.score_calls = []
         self.vcd_calls = []
+        self.vcd_fast_calls = []
+        self.sym_pilot_calls = []
         self.closed = False
 
     def build_prompt(self, question):
@@ -276,6 +285,46 @@ class FakeRuntime:
             "yes_no_probs": make_probs(0.7),
             "prompt": prompt_text,
             "elapsed_ms": 2.5,
+            "finish_reason": "stop",
+            "generated_tokens": 1,
+        }
+
+    def vcd_fast_generate(self, prompt_text, image_path, *, alpha, beta, noise_step, seed, sample_id):
+        self.vcd_fast_calls.append(
+            {
+                "prompt": prompt_text,
+                "image_path": image_path,
+                "alpha": alpha,
+                "beta": beta,
+                "noise_step": noise_step,
+                "seed": seed,
+                "sample_id": sample_id,
+            }
+        )
+        if any(token in prompt_text for token in self.fail_vcd_on):
+            raise ModelAdapterError("synthetic vcd_fast failure")
+        return {
+            "raw_response": "Yes",
+            "yes_no_probs": make_probs(0.65),
+            "prompt": prompt_text,
+            "elapsed_ms": 1.25,
+            "finish_reason": "stop",
+            "generated_tokens": 1,
+        }
+
+    def sym_pilot_yesno(self, prompt_text, image_path=None, *, image=None):
+        self.sym_pilot_calls.append({"prompt": prompt_text, "image_path": image_path, "image": image})
+        if any(token in prompt_text for token in self.fail_score_on):
+            raise ModelAdapterError("synthetic sym_pilot failure")
+        mirrored = prompt_text.replace("Yes or No", "No or Yes")
+        first = make_probs(0.3)
+        second = make_probs(0.7)
+        combined = average_yes_no_probs((first, second))
+        return {
+            "raw_response": "Yes" if combined["p_yes"] >= 0.5 else "No",
+            "yes_no_probs": combined,
+            "prompt": mirrored,
+            "elapsed_ms": 1.75,
             "finish_reason": "stop",
             "generated_tokens": 1,
         }
@@ -1407,6 +1456,58 @@ class MergeTests(unittest.TestCase):
             records = read_jsonl(merged, validator=validate_contract_b_record)
             self.assertEqual(len(records), 4)
 
+    def test_merge_rejects_mixed_engine_records_and_keeps_engine_homogeneous(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            fast_one = root / "fast_one.jsonl"
+            fast_two = root / "fast_two.jsonl"
+            sym = root / "sym.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=fast_one,
+                mode="vcd_fast",
+                baseline_path=baseline_output,
+                limit=2,
+            )
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=fast_two,
+                mode="vcd_fast",
+                baseline_path=baseline_output,
+                offset=2,
+            )
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=sym,
+                mode="sym_pilot",
+                baseline_path=baseline_output,
+                offset=2,
+                limit=2,
+            )
+            merged = root / "merged.jsonl"
+            summary = merge_jsonl([fast_one, fast_two], merged)
+            self.assertEqual(summary["total"], 5)
+            merged_records = read_jsonl(merged, validator=validate_contract_d_record)
+            self.assertEqual({record["engine"] for record in merged_records}, {"vcd_fast"})
+            with self.assertRaisesRegex(ValueError, "engine"):
+                merge_jsonl([fast_one, sym], root / "mixed.jsonl")
+            tampered = copy.deepcopy(read_jsonl(fast_one, validator=validate_contract_d_record))
+            for record in tampered:
+                record.pop("engine", None)
+            tampered_path = root / "fast_missing_engine.jsonl"
+            write_jsonl(tampered_path, tampered, validator=validate_contract_d_record)
+            with self.assertRaisesRegex(ValueError, "engine"):
+                merge_jsonl([tampered_path, fast_two], root / "mixed_engine.jsonl")
+
     def test_merge_rejects_output_equal_to_input(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -2013,6 +2114,7 @@ class StubAdapterRuntimeTests(unittest.TestCase):
             self.assertEqual(result["generated_tokens"], 2)
             self.assertEqual(len(model.forward_calls), 4)
             self.assertEqual(model.logit_keep, [1, 1, 1, 1])
+            self.assertNotIn("logits_to_keep", model.forward_calls[0]["keys"])
             self.assertTrue(model.forward_calls[0]["has_image_key"])
             self.assertTrue(model.forward_calls[1]["has_image_key"])
             self.assertFalse(model.forward_calls[2]["has_image_key"])
@@ -2953,6 +3055,874 @@ class TestPa2PromptAndSelectiveRunner(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, 0)
+
+
+class Stage3FastEngineUnitTests(unittest.TestCase):
+    @unittest.skipUnless(torch is not None, "torch is not installed")
+    def test_vcd_one_step_shared_is_unclipped_linear_blend(self):
+        orig = torch.tensor([[-5.0, 10.0, 2.0]])
+        noisy = torch.tensor([[5.0, -3.0, 1.0]])
+        blended = vcd_one_step_shared(orig, noisy, alpha=2.0, beta=0.1)
+        expected = (1.0 + 2.0) * orig - 2.0 * noisy
+        self.assertTrue(torch.allclose(blended, expected, atol=1e-6))
+        self.assertTrue(torch.isfinite(blended).all())
+        self.assertAlmostEqual(float(blended[0, 0].item()), -25.0, places=5)
+        self.assertAlmostEqual(float(blended[0, 1].item()), 36.0, places=5)
+        identity = vcd_one_step_shared(orig, noisy, alpha=0.0)
+        self.assertTrue(torch.allclose(identity, orig, atol=1e-6))
+        with self.assertRaises(ValueError):
+            vcd_one_step_shared(orig, noisy, alpha=-0.1)
+        with self.assertRaises(ValueError):
+            vcd_one_step_shared(orig, noisy, alpha=float("nan"))
+        with self.assertRaises(ValueError):
+            vcd_one_step_shared(orig, noisy, alpha=1.0, beta=1.5)
+        with self.assertRaises(ValueError):
+            vcd_one_step_shared(orig, noisy[0], alpha=1.0)
+
+    @unittest.skipUnless(torch is not None, "torch is not installed")
+    def test_vcd_schedule_helpers_use_lru_cache(self):
+        build_sigmoid_schedule.cache_clear()
+        noise_seed.cache_clear()
+        try:
+            first_schedule = build_sigmoid_schedule()
+            second_schedule = build_sigmoid_schedule()
+            self.assertIs(first_schedule, second_schedule)
+            self.assertEqual(build_sigmoid_schedule.cache_info().misses, 1)
+            self.assertGreaterEqual(build_sigmoid_schedule.cache_info().hits, 1)
+            first_seed = noise_seed(42, "sample-a")
+            second_seed = noise_seed(42, "sample-a")
+            self.assertEqual(first_seed, second_seed)
+            self.assertNotEqual(first_seed, noise_seed(42, "sample-b"))
+            self.assertEqual(noise_seed.cache_info().misses, 2)
+            self.assertGreaterEqual(noise_seed.cache_info().hits, 1)
+        finally:
+            build_sigmoid_schedule.cache_clear()
+            noise_seed.cache_clear()
+
+    @unittest.skipUnless(torch is not None, "torch is not installed")
+    def test_probs_token_id_lookup_uses_lru_cache_and_returns_copies(self):
+        find_single_token_ids.cache_clear()
+        try:
+            tokenizer = FakeTokenizer()
+            first = find_single_token_ids(tokenizer, YES_TOKEN_VARIANTS)
+            first.append(999)
+            second = find_single_token_ids(tokenizer, YES_TOKEN_VARIANTS)
+            self.assertEqual(second, [11, 12, 15])
+            info = find_single_token_ids.cache_info()
+            self.assertEqual(info.misses, 1)
+            self.assertGreaterEqual(info.hits, 1)
+        finally:
+            find_single_token_ids.cache_clear()
+
+        class UnhashableTokenizer(FakeTokenizer):
+            __hash__ = None
+
+        unhashable = UnhashableTokenizer()
+        self.assertEqual(
+            find_single_token_ids(unhashable, YES_TOKEN_VARIANTS),
+            [11, 12, 15],
+        )
+
+    def test_average_yes_no_probs_keeps_contract_d_fields(self):
+        combined = average_yes_no_probs((make_probs(0.2), make_probs(0.8)))
+        self.assertAlmostEqual(combined["p_yes"], 0.5, places=9)
+        self.assertAlmostEqual(combined["p_no"], 0.5, places=9)
+        self.assertAlmostEqual(combined["p_yes_raw"], 0.45, places=9)
+        self.assertAlmostEqual(
+            combined["margin"],
+            combined["logit_yes"] - combined["logit_no"],
+            places=9,
+        )
+        self.assertEqual(combined["variant_count"], 2)
+        self.assertEqual(combined["yes_token_ids"], [11])
+        self.assertEqual(combined["no_token_ids"], [14])
+        with self.assertRaises(ValueError):
+            average_yes_no_probs(())
+        with self.assertRaises(ValueError):
+            average_yes_no_probs(({"p_yes": 1.2},))
+        with self.assertRaises(ValueError):
+            average_yes_no_probs(({"p_yes": float("nan")},))
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class Stage3RuntimeFastPathTests(unittest.TestCase):
+    def _write_image(self, root):
+        path = Path(root) / "in.png"
+        Image.new("RGB", (6, 4), (10, 20, 30)).save(path)
+        return path
+
+    def _make_runtime(self, processor, model, slug="smolvlm2-2.2b-instruct"):
+        runtime = HallusionModelRuntime(slug, env="local", device="cpu")
+        runtime._adapter = types.SimpleNamespace(
+            _processor=processor,
+            _model=model,
+            _dtype=torch.float32,
+        )
+        runtime._torch = torch
+        return runtime
+
+    def test_score_and_vcd_forward_use_logits_to_keep_last_token(self):
+        class TrimmedScoreModel(StubScoreModel):
+            def __call__(self, **kwargs):
+                output = super().__call__(**kwargs)
+                if kwargs.get("logits_to_keep") == 1:
+                    output.logits = output.logits[:, -1:, :]
+                return output
+
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = self._write_image(folder)
+            model = TrimmedScoreModel()
+            processor = StubAutoProcessor(image_key="pixel_values")
+            runtime = self._make_runtime(processor, model)
+            probs = runtime.score_yesno("Is it yes?", image_path)
+            self.assertGreater(probs["p_yes"], 0.5)
+            self.assertEqual(model.calls[-1]["logits_to_keep"], 1)
+            self.assertEqual(tuple(model.calls[-1]["input_ids"].shape), (1, 3))
+
+            vcd_model = StubVcdModel("pixel_values")
+            vcd_runtime = self._make_runtime(StubAutoProcessor(image_key="pixel_values"), vcd_model)
+            result = vcd_runtime.vcd_generate("Is it yes?", image_path, max_new_tokens=1, sample_id="s1")
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertIn("logits_to_keep", vcd_model.forward_calls[0]["keys"])
+
+    def test_image_cache_reuses_346_slot_lru_and_invalidates_on_change(self):
+        self.assertEqual(IMAGE_CACHE_MAXSIZE, 346)
+        clear_image_cache()
+        try:
+            runtime = HallusionModelRuntime("smolvlm2-2.2b-instruct", env="local", device="cpu")
+            with tempfile.TemporaryDirectory() as folder:
+                image_path = self._write_image(folder)
+                first = runtime._load_pil_image(image_path, None)
+                second = runtime._load_pil_image(image_path, None)
+                self.assertIs(first, second)
+                info = image_cache_info()
+                self.assertEqual(info.misses, 1)
+                self.assertGreaterEqual(info.hits, 1)
+                self.assertLessEqual(info.currsize, IMAGE_CACHE_MAXSIZE)
+                replacement = Path(folder) / "replacement.png"
+                Image.new("RGB", (11, 7), (200, 100, 50)).save(replacement)
+                replacement.replace(image_path)
+                third = runtime._load_pil_image(image_path, None)
+                self.assertIsNot(first, third)
+                self.assertEqual(third.size, (11, 7))
+                self.assertGreaterEqual(image_cache_info().misses, 2)
+        finally:
+            clear_image_cache()
+
+    def test_sym_pilot_averages_standard_and_mirrored_prompts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = self._write_image(folder)
+            model = StubScoreModel()
+            processor = StubAutoProcessor(image_key="pixel_values")
+            runtime = self._make_runtime(processor, model)
+            result = runtime.sym_pilot_yesno(
+                "Is it yes?\nAnswer with Yes or No only.",
+                image_path,
+            )
+            self.assertEqual(len(model.calls), 2)
+            self.assertEqual(len(processor.calls), 2)
+            self.assertIn("No or Yes", processor.calls[1]["text"])
+            self.assertIn("Yes or No", processor.calls[0]["text"])
+            probs = result["yes_no_probs"]
+            self.assertEqual(probs["variant_count"], 2)
+            self.assertAlmostEqual(probs["p_yes"] + probs["p_no"], 1.0, places=9)
+            self.assertAlmostEqual(
+                probs["margin"],
+                probs["logit_yes"] - probs["logit_no"],
+                places=9,
+            )
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertEqual(result["prompt"], build_mirrored_prompt("Is it yes?\nAnswer with Yes or No only."))
+
+    def test_vcd_fast_generate_uses_two_forwards_and_inference_mode(self):
+        class InferenceAwareVcdModel(StubVcdModel):
+            def __init__(self, image_key):
+                super().__init__(image_key)
+                self.inference_flags = []
+
+            def __call__(self, **kwargs):
+                self.inference_flags.append(torch.is_inference_mode_enabled())
+                return super().__call__(**kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            image_path = self._write_image(folder)
+            model = InferenceAwareVcdModel("pixel_values")
+            runtime = self._make_runtime(StubAutoProcessor(image_key="pixel_values"), model)
+            result = runtime.vcd_fast_generate(
+                "Is it yes?",
+                image_path,
+                alpha=1.0,
+                beta=0.1,
+                noise_step=500,
+                seed=42,
+                sample_id="s1",
+            )
+            self.assertEqual(result["raw_response"], "Yes")
+            self.assertEqual(result["generated_tokens"], 1)
+            self.assertGreater(result["yes_no_probs"]["p_yes"], 0.9)
+            self.assertEqual(len(model.prepare_calls), 2)
+            self.assertEqual(len(model.forward_calls), 2)
+            self.assertEqual(model.inference_flags, [True, True])
+            for call in model.prepare_calls:
+                self.assertTrue(call["is_first_iteration"])
+                self.assertIsNone(call["next_sequence_length"])
+                self.assertTrue(call["has_image_key"])
+            for call in model.forward_calls:
+                self.assertIn("logits_to_keep", call["keys"])
+                self.assertNotIn("num_logits_to_keep", call["keys"])
+            with self.assertRaises(ModelInputError):
+                runtime.vcd_fast_generate("Is it yes?", None)
+
+
+@unittest.skipUnless(Image is not None, "PIL is not installed")
+class Stage3RunnerModeTests(unittest.TestCase):
+    def _run_baseline_and_perturb(self, root, src, img_dir):
+        baseline_output = root / "baseline.jsonl"
+        perturb_output = root / "perturb.jsonl"
+        run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+        run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=perturb_output, mode="perturb")
+        return baseline_output, perturb_output
+
+    def test_vcd_fast_runner_mode_writes_contract_d_and_audits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output, perturb_output = self._run_baseline_and_perturb(root, src, img_dir)
+            baseline_records = {
+                record["sample_id"]: record
+                for record in read_jsonl(baseline_output, validator=validate_contract_a_record)
+            }
+            output = root / "vcd_fast.jsonl"
+            runtime = FakeRuntime()
+            summary = run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="vcd_fast",
+                baseline_path=baseline_output,
+                alpha=0.4,
+                noise_step=400,
+            )
+            self.assertEqual((summary["total"], summary["completed"], summary["failed"]), (5, 5, 0))
+            self.assertEqual(len(runtime.vcd_fast_calls), 4)
+            self.assertEqual(runtime.vcd_calls, [])
+            for call in runtime.vcd_fast_calls:
+                self.assertEqual((call["alpha"], call["noise_step"]), (0.4, 400))
+                self.assertEqual(call["seed"], 42)
+            records = read_jsonl(output, validator=validate_contract_d_record)
+            self.assertEqual(len(records), 5)
+            for record in records:
+                self.assertEqual(record["mode"], "vcd")
+                self.assertEqual(record["engine"], "vcd_fast")
+                self.assertEqual(record["vcd_config"]["alpha"], 0.4)
+                self.assertEqual(record["vcd_config"]["noise_step"], 400)
+                if record["visual_input"] == 0:
+                    self.assertFalse(record["vcd_config"]["applied"])
+                    base = baseline_records[record["sample_id"]]
+                    self.assertEqual(record["raw_response"], base["raw_response"])
+                    self.assertEqual(record["yes_no_probs"], base["yes_no_probs"])
+                else:
+                    self.assertTrue(record["vcd_config"]["applied"])
+                    self.assertEqual(record["raw_response"], "Yes")
+            audit = audit_outputs(
+                baseline_output,
+                perturb_output,
+                output,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=5,
+            )
+            self.assertEqual(audit["status"], "passed")
+
+    def test_sym_pilot_runner_mode_averages_and_validates_contract_d(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output, perturb_output = self._run_baseline_and_perturb(root, src, img_dir)
+            output = root / "sym_pilot.jsonl"
+            runtime = FakeRuntime()
+            summary = run_inference(
+                runtime,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="sym_pilot",
+                baseline_path=baseline_output,
+            )
+            self.assertEqual((summary["total"], summary["completed"], summary["failed"]), (5, 5, 0))
+            self.assertEqual(len(runtime.sym_pilot_calls), 4)
+            records = read_jsonl(output, validator=validate_contract_d_record)
+            self.assertEqual(len(records), 5)
+            for record in records:
+                self.assertEqual(record["mode"], "vcd")
+                self.assertEqual(record["engine"], "sym_pilot")
+                self.assertEqual(record["sym_pilot_config"]["prompt_variants"], ["standard", "mirrored"])
+                self.assertEqual(record["sym_pilot_config"]["aggregation"], "mean")
+                if record["visual_input"] == 0:
+                    self.assertFalse(record["vcd_config"]["applied"])
+                else:
+                    self.assertTrue(record["vcd_config"]["applied"])
+                    probs = record["yes_no_probs"]
+                    self.assertAlmostEqual(probs["p_yes"], 0.5, places=6)
+                    self.assertAlmostEqual(probs["p_no"], 0.5, places=6)
+            audit = audit_outputs(
+                baseline_output,
+                perturb_output,
+                output,
+                expected_baseline=5,
+                expected_perturb=4,
+                expected_vcd=5,
+            )
+            self.assertEqual(audit["status"], "passed")
+
+    def test_sym_pilot_fallback_without_native_method_scores_two_prompts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(FakeRuntime(), dataset_path=src, image_dir=img_dir, output_path=baseline_output, mode="baseline")
+            delegate = FakeRuntime()
+            score_only = types.SimpleNamespace(
+                spec=delegate.spec,
+                build_prompt=delegate.build_prompt,
+                runtime_info=delegate.runtime_info,
+                generate_yesno=delegate.generate_yesno,
+                score_yesno=delegate.score_yesno,
+            )
+            output = root / "sym_fallback.jsonl"
+            summary = run_inference(
+                score_only,
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=output,
+                mode="sym_pilot",
+                baseline_path=baseline_output,
+            )
+            self.assertEqual(summary["completed"], 5)
+            self.assertEqual(len(delegate.score_calls), 8)
+            prompts = [call["prompt"] for call in delegate.score_calls]
+            self.assertTrue(any("No or Yes" in prompt for prompt in prompts))
+            records = read_jsonl(output, validator=validate_contract_d_record)
+            visual = [record for record in records if record["visual_input"] != 0]
+            self.assertEqual({record["engine"] for record in records}, {"sym_pilot"})
+            for record in visual:
+                self.assertAlmostEqual(record["yes_no_probs"]["p_yes"], 0.6, places=6)
+                self.assertEqual(record["raw_response"], "Yes")
+
+    def test_resume_fast_modes_skip_completed_and_reject_cross_engine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, img_dir = write_fixture_dataset(root)
+            baseline_output = root / "baseline.jsonl"
+            run_inference(
+                FakeRuntime(),
+                dataset_path=src,
+                image_dir=img_dir,
+                output_path=baseline_output,
+                mode="baseline",
+            )
+            for mode in ("vcd_fast", "sym_pilot"):
+                output = root / f"{mode}.jsonl"
+                runtime = FakeRuntime()
+                run_inference(
+                    runtime,
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode=mode,
+                    baseline_path=baseline_output,
+                )
+                resumed_runtime = FakeRuntime()
+                resumed = run_inference(
+                    resumed_runtime,
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=output,
+                    mode=mode,
+                    baseline_path=baseline_output,
+                    resume=True,
+                )
+                self.assertEqual((resumed["skipped"], resumed["completed"], resumed["failed"]), (5, 0, 0))
+                self.assertEqual(resumed_runtime.vcd_fast_calls, [])
+                self.assertEqual(resumed_runtime.sym_pilot_calls, [])
+                other_mode = "sym_pilot" if mode == "vcd_fast" else "vcd_fast"
+                with self.assertRaisesRegex(ValueError, "engine"):
+                    run_inference(
+                        FakeRuntime(),
+                        dataset_path=src,
+                        image_dir=img_dir,
+                        output_path=output,
+                        mode=other_mode,
+                        baseline_path=baseline_output,
+                        resume=True,
+                    )
+            sym_output = root / "sym_pilot.jsonl"
+            tampered = read_jsonl(sym_output)
+            for record in tampered:
+                record["sym_pilot_config"] = {"prompt_variants": ["standard"], "aggregation": "mean"}
+            write_jsonl(root / "tampered_sym.jsonl", tampered, validator=validate_contract_d_record)
+            with self.assertRaisesRegex(ValueError, "sym_pilot_config"):
+                run_inference(
+                    FakeRuntime(),
+                    dataset_path=src,
+                    image_dir=img_dir,
+                    output_path=root / "tampered_sym.jsonl",
+                    mode="sym_pilot",
+                    baseline_path=baseline_output,
+                    resume=True,
+                )
+
+    def test_fsync_is_batched_every_25_rows_and_sha_cache_reuses_stat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rows = []
+            for index in range(30):
+                rows.append(
+                    {
+                        "category": "VS",
+                        "subcategory": "chart",
+                        "visual_input": "0",
+                        "set_id": str(index),
+                        "figure_id": "0",
+                        "question_id": "0",
+                        "question": f"Is statement {index} correct?",
+                        "gt_answer": "1",
+                        "gt_answer_details": "synthetic fixture",
+                        "filename": None,
+                    }
+                )
+            src = root / "HallusionBench.json"
+            src.write_text(json.dumps(rows), encoding="utf-8")
+            output = root / "baseline30.jsonl"
+            runtime = FakeRuntime()
+            with mock.patch("worker.hallusion.runner.os.fsync") as fsync_mock:
+                summary = run_inference(
+                    runtime,
+                    dataset_path=src,
+                    output_path=output,
+                    mode="baseline",
+                )
+            self.assertEqual(summary["completed"], 30)
+            # 1 atomic empty-file init + one batch at row 25 + final partial batch of 5.
+            self.assertEqual(fsync_mock.call_count, 3)
+            records = read_jsonl(output, validator=validate_contract_a_record)
+            self.assertEqual(len(records), 30)
+
+            _sha256_file.cache_clear()
+            try:
+                image_path = root / "sha.bin"
+                image_path.write_bytes(b"abc")
+                first = _sha256_file(image_path)
+                self.assertEqual(first, hashlib.sha256(b"abc").hexdigest())
+                second = _sha256_file(image_path)
+                self.assertEqual(second, first)
+                info = _sha256_file.cache_info()
+                self.assertEqual(info.misses, 1)
+                self.assertGreaterEqual(info.hits, 1)
+                image_path.write_bytes(b"abcd")
+                third = _sha256_file(image_path)
+                self.assertEqual(third, hashlib.sha256(b"abcd").hexdigest())
+                self.assertNotEqual(third, first)
+                self.assertGreaterEqual(_sha256_file.cache_info().misses, 2)
+            finally:
+                _sha256_file.cache_clear()
+
+
+QWEN25_REVISION = "cc594898137f460bfe9f0759e9844b3ce807cfb5"
+
+
+def write_qwen25_models_config(
+    root,
+    *,
+    adapter="qwen2_5_vl",
+    slug="qwen2.5-vl-7b-instruct",
+    repo_id="Qwen/Qwen2.5-VL-7B-Instruct",
+):
+    root_path = Path(root)
+    root_path.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).resolve().parents[2] / "worker" / "hallusion" / "models.json"
+    config = json.loads(source.read_text(encoding="utf-8-sig"))
+    config["models"].append(
+        {
+            "slug": slug,
+            "label": "Qwen2.5-VL 7B Instruct",
+            "repo_id": repo_id,
+            "revision": QWEN25_REVISION,
+            "adapter": adapter,
+            "params": "7B",
+            "default_dtype": "bfloat16",
+            "supports_text_only": True,
+            "python_env": None,
+            "trust_remote_code": False,
+        }
+    )
+    target = root_path / "models.json"
+    target.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    return target, slug
+
+
+class StubQwen25Processor(StubMMHalProcessor):
+    def __init__(self, *, direct=True):
+        super().__init__(fail_text=False)
+        self.direct = direct
+        self.template_calls = []
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
+        return_tensors=None,
+        return_dict=None,
+    ):
+        self.template_calls.append(
+            {
+                "tokenize": tokenize,
+                "return_tensors": return_tensors,
+                "return_dict": return_dict,
+            }
+        )
+        if tokenize:
+            if not self.direct:
+                raise TypeError("processor does not support tokenized chat templates")
+            return RejectingBatch(
+                {
+                    "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+                    "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+                    "pixel_values": torch.full((1, 2, 2, 2), 0.5, dtype=torch.float32),
+                    "image_grid_thw": torch.tensor([[1, 2, 2]], dtype=torch.long),
+                }
+            )
+        return "qwen25 prompt"
+
+    def __call__(self, text=None, images=None, padding=True, return_tensors="pt", **kwargs):
+        self.calls.append({"text": text, "images": images})
+        data = {
+            "input_ids": torch.tensor([[5, 6, 7]], dtype=torch.long),
+            "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+        }
+        if images is not None:
+            data["pixel_values"] = torch.full((1, 2, 2, 2), 0.5, dtype=torch.float32)
+            data["image_grid_thw"] = torch.tensor([[1, 2, 2]], dtype=torch.long)
+        return RejectingBatch(data)
+
+
+@unittest.skipUnless(torch is not None and Image is not None, "torch and PIL are required")
+class Stage3Qwen25SupportTests(unittest.TestCase):
+    def _write_image(self, root):
+        path = Path(root) / "qwen25.png"
+        Image.new("RGB", (6, 4), (10, 20, 30)).save(path)
+        return path
+
+    def test_qwen25_profile_config_factory_and_aliases(self):
+        profile = MMHAL_MODELS["qwen2.5-vl-7b-instruct"]
+        self.assertEqual(profile.repo, "Qwen/Qwen2.5-VL-7B-Instruct")
+        self.assertEqual(profile.revision, QWEN25_REVISION)
+        self.assertEqual(profile.architecture, "qwen2_5_vl")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config_path, slug = write_qwen25_models_config(root, adapter="qwen2.5-vl")
+            runtime = HallusionModelRuntime(slug, env="kaggle", device="cuda:0", models_path=config_path)
+            self.assertEqual(runtime.spec["revision"], QWEN25_REVISION)
+            adapter = runtime._create_adapter()
+            self.assertIsInstance(adapter, MMHalModelAdapter)
+            self.assertEqual(adapter.profile.architecture, "qwen2_5_vl")
+            self.assertEqual(adapter.profile.repo, "Qwen/Qwen2.5-VL-7B-Instruct")
+            self.assertTrue(adapter.allow_float16_fallback)
+
+            alias_path, alias_slug = write_qwen25_models_config(
+                root / "alias", adapter="qwen3", slug="qwen25-alias"
+            )
+            alias_runtime = HallusionModelRuntime(
+                alias_slug, env="kaggle", device="cuda:0", models_path=alias_path
+            )
+            alias_adapter = alias_runtime._create_adapter()
+            self.assertEqual(alias_adapter.profile.architecture, "qwen2_5_vl")
+
+    def test_qwen25_loader_uses_qwen2_5_class_with_bf16_guard_and_fp16_fallback(self):
+        calls = []
+
+        class FakeQwen25:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                calls.append((repo, kwargs))
+                if kwargs.get("attn_implementation") == "sdpa":
+                    raise ValueError("sdpa unsupported on this runtime")
+                model = cls()
+                model.repo = repo
+                return model
+
+            def eval(self):
+                return self
+
+        class FakeQwen3:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                raise AssertionError("Qwen3 loader must not be used for Qwen2.5-VL")
+
+        class FakeAutoModelForCausalLM:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                raise AssertionError("Phi4 loader must not be used for Qwen2.5-VL")
+
+        class FakeProcessor:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                return types.SimpleNamespace(repo=repo)
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.AutoModelForCausalLM = FakeAutoModelForCausalLM
+        fake_transformers.AutoProcessor = FakeProcessor
+        fake_transformers.Qwen3VLForConditionalGeneration = FakeQwen3
+        fake_transformers.Qwen2_5_VLForConditionalGeneration = FakeQwen25
+        gib = 1024 ** 3
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}), mock.patch.object(
+            torch.cuda, "is_available", return_value=True
+        ), mock.patch.object(
+            torch.cuda, "device", return_value=contextlib.nullcontext()
+        ), mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(16 * gib, 16 * gib)
+        ), mock.patch.object(
+            torch.cuda, "is_bf16_supported", return_value=False
+        ), mock.patch.object(
+            torch.cuda, "empty_cache"
+        ):
+            strict = MMHalModelAdapter(
+                MMHAL_MODELS["qwen2.5-vl-7b-instruct"],
+                device="cuda:0",
+                cache_dir=None,
+                local_files_only=True,
+            )
+            with self.assertRaises(ModelAdapterError):
+                strict.load()
+            self.assertEqual(calls, [])
+            strict.close()
+
+            fallback = MMHalModelAdapter(
+                MMHAL_MODELS["qwen2.5-vl-7b-instruct"],
+                device="cuda:0",
+                cache_dir=None,
+                local_files_only=True,
+                allow_float16_fallback=True,
+            )
+            fallback.load()
+            self.assertIsNotNone(fallback._model)
+            self.assertEqual(
+                [(repo, call["dtype"], call["attn_implementation"]) for repo, call in calls],
+                [
+                    ("Qwen/Qwen2.5-VL-7B-Instruct", torch.float16, "sdpa"),
+                    ("Qwen/Qwen2.5-VL-7B-Instruct", torch.float16, "eager"),
+                ],
+            )
+            for _, call in calls:
+                self.assertEqual(call["revision"], QWEN25_REVISION)
+                self.assertEqual(call["device_map"], "auto")
+                self.assertEqual(call["max_memory"][0], max(4 * gib, 16 * gib - int(1.5 * gib)))
+            fallback.close()
+
+    def test_qwen25_runtime_prepare_direct_template_and_processor_fallback(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                image_path = self._write_image(root)
+                config_path, slug = write_qwen25_models_config(root)
+                runtime = HallusionModelRuntime(
+                    slug, env="kaggle", device="cpu", models_path=config_path
+                )
+                processor = StubQwen25Processor(direct=direct)
+                model = StubScoreModel()
+                runtime._adapter = types.SimpleNamespace(
+                    _processor=processor,
+                    _model=model,
+                    _dtype=torch.float32,
+                )
+                runtime._torch = torch
+                probs = runtime.score_yesno("Is it yes?", image_path)
+                self.assertGreater(probs["p_yes"], 0.5)
+                call = model.calls[-1]
+                self.assertIn("pixel_values", call)
+                self.assertIn("image_grid_thw", call)
+                self.assertTrue(any(entry["tokenize"] is True for entry in processor.template_calls))
+                if direct:
+                    self.assertEqual(processor.calls, [])
+                else:
+                    self.assertTrue(processor.calls[-1]["images"])
+                    self.assertTrue(any(entry["tokenize"] is False for entry in processor.template_calls))
+
+    def test_qwen25_adapter_generate_and_vcd_fast_image_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image_path = self._write_image(root)
+            adapter = MMHalModelAdapter(
+                MMHAL_MODELS["qwen2.5-vl-7b-instruct"],
+                device="cpu",
+                cache_dir=None,
+                local_files_only=True,
+            )
+            adapter._torch = torch
+            adapter._model = StubGenerateModel()
+            adapter._processor = StubQwen25Processor(direct=True)
+            result = adapter.generate(
+                GenerationRequest(
+                    sample_id="s1",
+                    question="Is it yes?",
+                    image_path=image_path,
+                    max_new_tokens=2,
+                )
+            )
+            self.assertEqual(result.raw_response, "Yes")
+            self.assertEqual(result.prompt, "qwen25 prompt")
+            self.assertIn("pixel_values", adapter._model.calls[-1])
+            self.assertIn("image_grid_thw", adapter._model.calls[-1])
+            adapter.close()
+
+            config_path, slug = write_qwen25_models_config(root)
+            runtime = HallusionModelRuntime(
+                slug, env="kaggle", device="cpu", models_path=config_path
+            )
+            processor = StubQwen25Processor(direct=True)
+            vcd_model = StubVcdModel("pixel_values")
+            runtime._adapter = types.SimpleNamespace(
+                _processor=processor,
+                _model=vcd_model,
+                _dtype=torch.float32,
+            )
+            runtime._torch = torch
+            fast = runtime.vcd_fast_generate(
+                "Is it yes?",
+                image_path,
+                alpha=1.0,
+                beta=0.1,
+                noise_step=500,
+                seed=42,
+                sample_id="s1",
+            )
+            self.assertEqual(fast["raw_response"], "Yes")
+            self.assertGreater(fast["yes_no_probs"]["p_yes"], 0.9)
+            self.assertEqual(len(vcd_model.forward_calls), 2)
+            self.assertIn("pixel_values", vcd_model.forward_calls[0]["keys"])
+            self.assertIn("image_grid_thw", vcd_model.forward_calls[0]["keys"])
+
+
+@unittest.skipUnless(torch is not None, "torch is required")
+class Stage3MMHalEngineTests(unittest.TestCase):
+    def _run_qwen_load(self, fake_qwen, *, available_gib=16):
+        class FakeAutoModelForCausalLM:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                raise AssertionError("Phi4 path should not be used")
+
+        class FakeProcessor:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                return types.SimpleNamespace(repo=repo)
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.AutoModelForCausalLM = FakeAutoModelForCausalLM
+        fake_transformers.AutoProcessor = FakeProcessor
+        fake_transformers.Qwen3VLForConditionalGeneration = fake_qwen
+        gib = 1024 ** 3
+        adapter = MMHalModelAdapter(
+            MMHAL_MODELS["qwen3-vl-4b-instruct"],
+            device="cuda:0",
+            cache_dir=None,
+            local_files_only=True,
+        )
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}), mock.patch.object(
+            torch.cuda, "is_available", return_value=True
+        ), mock.patch.object(
+            torch.cuda, "device", return_value=contextlib.nullcontext()
+        ), mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(available_gib * gib, available_gib * gib)
+        ), mock.patch.object(
+            torch.cuda, "is_bf16_supported", return_value=True
+        ), mock.patch.object(
+            torch.cuda, "empty_cache"
+        ):
+            adapter.load()
+            self.assertIsNotNone(adapter._model)
+            adapter.close()
+        return adapter
+
+    def test_mmhal_gpu_budget_formula_removes_8gib_cap(self):
+        calls = []
+
+        class FakeQwen3:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                calls.append(kwargs)
+                return cls()
+
+            def __init__(self):
+                self.repo = ""
+
+            def eval(self):
+                return self
+
+        self._run_qwen_load(FakeQwen3, available_gib=16)
+        gib = 1024 ** 3
+        expected_budget = max(4 * gib, 16 * gib - int(1.5 * gib))
+        self.assertEqual(calls[0]["max_memory"][0], expected_budget)
+        self.assertGreater(expected_budget, 8 * gib)
+        self.assertEqual(calls[0]["attn_implementation"], "sdpa")
+
+    def test_mmhal_qwen3_sdpa_falls_back_to_eager(self):
+        calls = []
+
+        class FakeQwen3:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("attn_implementation") == "sdpa":
+                    raise ValueError("sdpa unsupported on this runtime")
+                return cls()
+
+            def __init__(self):
+                self.repo = ""
+
+            def eval(self):
+                return self
+
+        self._run_qwen_load(FakeQwen3, available_gib=12)
+        self.assertEqual([call["attn_implementation"] for call in calls], ["sdpa", "eager"])
+
+    def test_mmhal_generate_uses_inference_mode_without_per_sample_empty_cache(self):
+        class InferenceAwareGenerateModel(StubGenerateModel):
+            def __init__(self):
+                super().__init__()
+                self.inference_flags = []
+
+            def generate(self, **kwargs):
+                self.inference_flags.append(torch.is_inference_mode_enabled())
+                return super().generate(**kwargs)
+
+        adapter = MMHalModelAdapter(
+            MMHAL_MODELS["qwen3-vl-4b-instruct"],
+            device="cpu",
+            cache_dir=None,
+            local_files_only=True,
+        )
+        adapter._torch = torch
+        adapter._model = InferenceAwareGenerateModel()
+        adapter._processor = StubMMHalProcessor(fail_text=True)
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), mock.patch.object(
+            torch.cuda, "empty_cache"
+        ) as empty_cache:
+            for index in range(3):
+                result = adapter.generate(
+                    GenerationRequest(
+                        sample_id=f"s{index}",
+                        question="Is it yes?",
+                        max_new_tokens=2,
+                        allow_text_only=True,
+                    )
+                )
+                self.assertEqual(result.raw_response, "Yes")
+            self.assertEqual(adapter._model.inference_flags, [True, True, True])
+            empty_cache.assert_not_called()
+            adapter.close()
+            empty_cache.assert_called_once()
 
 
 if __name__ == "__main__":

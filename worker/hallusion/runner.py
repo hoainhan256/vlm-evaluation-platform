@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -13,9 +14,15 @@ from typing import Any, Mapping, Sequence
 from worker.datasets import get_dataset_adapter
 from worker.model_adapters import ModelAdapterError, ModelInputError
 
-from .model_runtime import HallusionModelRuntime, _bbox_xyxy, build_pa2_ocr_grounded_prompt
+from .model_runtime import (
+    HallusionModelRuntime,
+    _bbox_xyxy,
+    build_mirrored_prompt,
+    build_pa2_ocr_grounded_prompt,
+)
 from .ocr_check import RapidOcrBackend
 from .perturb import SWAP_SEED, build_swap_map, make_gray_image
+from .probs import average_yes_no_probs
 from .schemas import (
     HallusionSchemaError,
     atomic_write_json,
@@ -35,11 +42,14 @@ _MODE_VALIDATORS = {
     "baseline": validate_contract_a_record,
     "perturb": validate_contract_b_record,
     "vcd": validate_contract_d_record,
+    "vcd_fast": validate_contract_d_record,
+    "sym_pilot": validate_contract_d_record,
     "pa2_ocr_grounded": validate_pa2_record,
 }
 _DEFAULT_EXPECTED_TOTAL = {"baseline": 1129, "vcd": 1129, "perturb": 951}
 _PA2_SUBCATEGORIES = frozenset({"ocr", "table"})
-_RUN_MODES = ("baseline", "perturb", "vcd", "pa2")
+_RUN_MODES = ("baseline", "perturb", "vcd", "vcd_fast", "sym_pilot", "pa2")
+_FSYNC_BATCH_ROWS = 25
 
 
 def _visual_input(sample: Any) -> int:
@@ -58,6 +68,9 @@ def _record_mode(mode: str) -> str:
         return "pa2_ocr_grounded"
     if mode == "pa2_ocr_grounded":
         return "pa2_ocr_grounded"
+    if mode in {"vcd_fast", "sym_pilot"}:
+        # Fast/pilot mitigations stay Contract D compatible on disk.
+        return "vcd"
     return mode
 
 
@@ -151,8 +164,25 @@ def _extract_pa2_ocr_lines(
     return [dict(line) for line in lines], (width, height)
 
 
+@lru_cache(maxsize=4096)
+def _sha256_file_cached(resolved_path: str, mtime_ns: int, ctime_ns: int, size: int) -> str:
+    del mtime_ns, ctime_ns, size  # part of the cache key only
+    return hashlib.sha256(Path(resolved_path).read_bytes()).hexdigest()
+
+
 def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    target = Path(path)
+    stat_result = target.stat()
+    return _sha256_file_cached(
+        str(target.resolve()),
+        int(stat_result.st_mtime_ns),
+        int(stat_result.st_ctime_ns),
+        int(stat_result.st_size),
+    )
+
+
+_sha256_file.cache_info = _sha256_file_cached.cache_info  # type: ignore[attr-defined]
+_sha256_file.cache_clear = _sha256_file_cached.cache_clear  # type: ignore[attr-defined]
 
 
 def _error_text(exc: BaseException) -> str:
@@ -393,6 +423,174 @@ def _vcd_record(
         return _mark_failed(record, _error_text(exc), _elapsed_since(started))
 
 
+def _call_runtime_vcd_fast(
+    runtime: Any,
+    prompt_text: str,
+    image_path: Path,
+    *,
+    alpha: float,
+    beta: float,
+    noise_step: int,
+    seed: int,
+    sample_id: str,
+) -> Mapping[str, Any]:
+    kwargs = {
+        "alpha": float(alpha),
+        "beta": float(beta),
+        "noise_step": int(noise_step),
+        "seed": int(seed),
+        "sample_id": sample_id,
+    }
+    for name in ("vcd_fast_generate", "vcd_generate_fast"):
+        method = getattr(runtime, name, None)
+        if callable(method):
+            return method(prompt_text, image_path, **kwargs)
+    return runtime.vcd_generate(prompt_text, image_path, **kwargs)
+
+
+def _call_runtime_sym_pilot(runtime: Any, prompt_text: str, image_path: Path) -> Mapping[str, Any]:
+    for name in ("sym_pilot_yesno", "sym_pilot_generate", "sym_pilot_score", "symmetrize_yesno"):
+        method = getattr(runtime, name, None)
+        if callable(method):
+            result = method(prompt_text, image_path)
+            if isinstance(result, Mapping):
+                return result
+    # Fallback for runtimes that only implement score_yesno: average the
+    # standard and answer-order mirrored prompts exactly like the native path.
+    first = runtime.score_yesno(prompt_text, image_path)
+    mirrored_prompt = build_mirrored_prompt(prompt_text)
+    second = runtime.score_yesno(mirrored_prompt, image_path)
+    combined = average_yes_no_probs((first, second))
+    return {
+        "raw_response": "Yes" if combined["p_yes"] >= 0.5 else "No",
+        "yes_no_probs": combined,
+        "prompt": mirrored_prompt,
+        "finish_reason": "stop",
+        "generated_tokens": 1,
+    }
+
+
+def _v0_vcd_copy(
+    sample: Any,
+    baseline_by_id: Mapping[str, Mapping[str, Any]],
+    run_id: str,
+    *,
+    alpha: float,
+    beta: float,
+    noise_step: int,
+    seed: int,
+    engine: str,
+) -> dict[str, Any]:
+    base = dict(baseline_by_id[sample.sample_id])
+    base["run_id"] = run_id
+    base["mode"] = "vcd"
+    base["vcd_config"] = _vcd_config(alpha, beta, noise_step, seed, applied=False)
+    base["engine"] = engine
+    return base
+
+
+def _vcd_fast_record(
+    sample: Any,
+    runtime: Any,
+    run_id: str,
+    dataset_revision: str,
+    baseline_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    alpha: float,
+    beta: float,
+    noise_step: int,
+    seed: int,
+) -> dict[str, Any]:
+    prompt_text = runtime.build_prompt(sample.question)
+    if _visual_input(sample) == 0:
+        return _v0_vcd_copy(
+            sample,
+            baseline_by_id,
+            run_id,
+            alpha=alpha,
+            beta=beta,
+            noise_step=noise_step,
+            seed=seed,
+            engine="vcd_fast",
+        )
+    record = _new_base_record(sample, runtime, run_id, dataset_revision, prompt_text, "vcd")
+    record["vcd_config"] = _vcd_config(alpha, beta, noise_step, seed, applied=True)
+    record["engine"] = "vcd_fast"
+    started = perf_counter()
+    problem = _image_problem(sample)
+    if problem is not None:
+        return _mark_failed(record, problem, _elapsed_since(started))
+    image_path = Path(sample.image_path)
+    try:
+        record["image_sha256"] = _sha256_file(image_path)
+    except OSError as exc:
+        return _mark_failed(record, _error_text(exc), _elapsed_since(started))
+    try:
+        result = _call_runtime_vcd_fast(
+            runtime,
+            prompt_text,
+            image_path,
+            alpha=alpha,
+            beta=beta,
+            noise_step=noise_step,
+            seed=seed,
+            sample_id=sample.sample_id,
+        )
+        return _complete_record(record, result, started)
+    except Exception as exc:
+        return _mark_failed(record, _error_text(exc), _elapsed_since(started))
+
+
+def _sym_pilot_record(
+    sample: Any,
+    runtime: Any,
+    run_id: str,
+    dataset_revision: str,
+    baseline_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    alpha: float,
+    beta: float,
+    noise_step: int,
+    seed: int,
+) -> dict[str, Any]:
+    prompt_text = runtime.build_prompt(sample.question)
+    sym_config = {
+        "prompt_variants": ["standard", "mirrored"],
+        "aggregation": "mean",
+    }
+    if _visual_input(sample) == 0:
+        record = _v0_vcd_copy(
+            sample,
+            baseline_by_id,
+            run_id,
+            alpha=alpha,
+            beta=beta,
+            noise_step=noise_step,
+            seed=seed,
+            engine="sym_pilot",
+        )
+        record["sym_pilot_config"] = dict(sym_config)
+        return record
+    record = _new_base_record(sample, runtime, run_id, dataset_revision, prompt_text, "vcd")
+    record["vcd_config"] = _vcd_config(alpha, beta, noise_step, seed, applied=True)
+    record["engine"] = "sym_pilot"
+    record["sym_pilot_config"] = dict(sym_config)
+    started = perf_counter()
+    problem = _image_problem(sample)
+    if problem is not None:
+        return _mark_failed(record, problem, _elapsed_since(started))
+    image_path = Path(sample.image_path)
+    try:
+        record["image_sha256"] = _sha256_file(image_path)
+    except OSError as exc:
+        return _mark_failed(record, _error_text(exc), _elapsed_since(started))
+    try:
+        result = _call_runtime_sym_pilot(runtime, prompt_text, image_path)
+        return _complete_record(record, result, started)
+    except Exception as exc:
+        return _mark_failed(record, _error_text(exc), _elapsed_since(started))
+
+
 def _pa2_record(
     sample: Any,
     runtime: Any,
@@ -475,6 +673,7 @@ def _validate_resume_records(
     noise_step: int,
     seed: int,
 ) -> None:
+    expected_mode = _record_mode(mode)
     for record in records:
         sample_id = record["sample_id"]
         if record["run_id"] != run_id:
@@ -485,9 +684,9 @@ def _validate_resume_records(
             raise ValueError(f"Resume record {sample_id} model_id/model_revision does not match runtime")
         if record["dataset_revision"] != dataset_revision:
             raise ValueError(f"Resume record {sample_id} dataset_revision does not match dataset")
-        if record["mode"] != mode:
+        if record["mode"] != expected_mode:
             raise ValueError(f"Resume record {sample_id} mode does not match {mode}")
-        if mode == "vcd":
+        if mode in {"vcd", "vcd_fast", "sym_pilot"}:
             config = record["vcd_config"]
             actual = (
                 config["alpha"],
@@ -499,6 +698,13 @@ def _validate_resume_records(
             expected = (float(alpha), float(beta), int(noise_step), VCD_SCHEDULE_NAME, int(seed))
             if actual != expected:
                 raise ValueError(f"Resume record {sample_id} vcd_config does not match requested hyperparameters")
+        if mode in {"vcd_fast", "sym_pilot"} and record.get("engine") != mode:
+            raise ValueError(f"Resume record {sample_id} engine does not match {mode}")
+        if mode == "sym_pilot" and record.get("sym_pilot_config") != {
+            "prompt_variants": ["standard", "mirrored"],
+            "aggregation": "mean",
+        }:
+            raise ValueError(f"Resume record {sample_id} sym_pilot_config does not match requested pilot")
 
 
 def run_inference(
@@ -584,9 +790,9 @@ def run_inference(
     end = None if limit is None else offset + limit
     samples = target_samples[offset:end]
     baseline_by_id: dict[str, dict[str, Any]] = {}
-    if mode == "vcd":
+    if mode in {"vcd", "vcd_fast", "sym_pilot"}:
         if baseline_input is None:
-            raise ValueError("vcd mode requires baseline_path with Contract A records")
+            raise ValueError(f"{mode} mode requires baseline_path with Contract A records")
         baseline_records = read_jsonl(baseline_input, validator=validate_contract_a_record)
         _validate_baseline_matches(baseline_records, runtime, dataset_revision)
         baseline_by_id = {record["sample_id"]: record for record in baseline_records}
@@ -621,7 +827,7 @@ def run_inference(
                     + ", ".join(out_of_split[:5])
                 )
         _validate_resume_records(
-            record_mode,
+            mode,
             list(existing.values()),
             runtime,
             run_id,
@@ -648,6 +854,7 @@ def run_inference(
         "split": split,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    written_since_sync = 0
     with output_path.open("a", encoding="utf-8", newline="\n") as handle:
         for sample in samples:
             if sample.sample_id in completed_ids:
@@ -669,6 +876,30 @@ def run_inference(
                     noise_step=noise_step,
                     seed=seed,
                 )
+            elif mode == "vcd_fast":
+                candidate = _vcd_fast_record(
+                    sample,
+                    runtime,
+                    run_id,
+                    dataset_revision,
+                    baseline_by_id,
+                    alpha=alpha,
+                    beta=beta,
+                    noise_step=noise_step,
+                    seed=seed,
+                )
+            elif mode == "sym_pilot":
+                candidate = _sym_pilot_record(
+                    sample,
+                    runtime,
+                    run_id,
+                    dataset_revision,
+                    baseline_by_id,
+                    alpha=alpha,
+                    beta=beta,
+                    noise_step=noise_step,
+                    seed=seed,
+                )
             else:
                 candidate = _pa2_record(
                     sample,
@@ -680,12 +911,18 @@ def run_inference(
                 )
             record = validator(candidate)
             handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+            written_since_sync += 1
+            if written_since_sync >= _FSYNC_BATCH_ROWS:
+                handle.flush()
+                os.fsync(handle.fileno())
+                written_since_sync = 0
             if record["status"] == "completed":
                 summary["completed"] += 1
             else:
                 summary["failed"] += 1
+        if written_since_sync:
+            handle.flush()
+            os.fsync(handle.fileno())
     return summary
 
 
@@ -710,6 +947,8 @@ def _validate_merge_consistency(mode: str, records: Sequence[Mapping[str, Any]])
     revision = records[0]["model_revision"]
     dataset_revision = records[0]["dataset_revision"]
     expected_mode = records[0]["mode"]
+    expected_engine = records[0].get("engine") if mode == "vcd" else None
+    expected_sym_config = records[0].get("sym_pilot_config") if mode == "vcd" else None
     vcd_cfg = records[0]["vcd_config"] if mode == "vcd" else None
     expected_vcd = (
         (vcd_cfg["alpha"], vcd_cfg["beta"], vcd_cfg["noise_step"], vcd_cfg["schedule"], vcd_cfg["seed"])
@@ -734,6 +973,10 @@ def _validate_merge_consistency(mode: str, records: Sequence[Mapping[str, Any]])
                 raise ValueError(
                     f"Inconsistent vcd_config hyperparameters in merged inputs at {record['sample_id']}"
                 )
+            if record.get("engine") != expected_engine:
+                raise ValueError(f"engine mismatch in merged inputs at {record['sample_id']}")
+            if record.get("sym_pilot_config") != expected_sym_config:
+                raise ValueError(f"sym_pilot_config mismatch in merged inputs at {record['sample_id']}")
 
 
 def merge_jsonl(
@@ -1017,7 +1260,7 @@ def write_kaggle_notebook(
         'IMAGE_DIR = "/kaggle/input/hallusionbench/data"\n',
         'OUTPUT = f"/kaggle/working/artifacts/hallusion/{MODEL_SLUG}/{MODE}_shard_{OFFSET}_{LIMIT}.jsonl"\n',
         'BASE = "/kaggle/input/hallusionbench-baseline/baseline_records.jsonl"\n',
-        'BASELINE_ARG = f"--baseline {BASE}" if MODE == "vcd" else ""\n',
+        'BASELINE_ARG = f"--baseline {BASE}" if MODE == "vcd" or MODE in ("vcd_fast", "sym_pilot") else ""\n',
     ]
     run_cell = [
         "!pip install -q -r worker/requirements-smolvlm2.txt\n",
@@ -1112,7 +1355,11 @@ def _build_parser() -> argparse.ArgumentParser:
     notebook_parser = subparsers.add_parser("kaggle-notebook")
     notebook_parser.add_argument("--output", required=True, type=Path)
     notebook_parser.add_argument("--model", default="smolvlm2-2.2b-instruct")
-    notebook_parser.add_argument("--mode", choices=("baseline", "perturb", "vcd"), default="baseline")
+    notebook_parser.add_argument(
+        "--mode",
+        choices=("baseline", "perturb", "vcd", "vcd_fast", "sym_pilot", "pa2"),
+        default="baseline",
+    )
     notebook_parser.add_argument("--offset", type=int, default=0)
     notebook_parser.add_argument("--limit", type=int, default=300)
     audit_parser = subparsers.add_parser("audit")

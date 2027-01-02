@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 import gc
 import json
@@ -18,6 +19,7 @@ class MMHalModel:
     max_new_tokens: int
     prompt_template_id: str
     python_env: str | None = None
+    architecture: str = "qwen3_vl"
 
     def snapshot_is_cached(self) -> bool:
         home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
@@ -46,6 +48,11 @@ MMHAL_MODELS = {
     "phi4-multimodal-instruct": MMHalModel(
         "microsoft/Phi-4-multimodal-instruct", "93f923e1a7727d1c4f446756212d9d3e8fcc5d81",
         "Phi-4 Multimodal Instruct", "5,6 tỷ tham số", 256, "mmhal-phi4-notebook-v1", "VLM_PHI4_PYTHON",
+    ),
+    "qwen2.5-vl-7b-instruct": MMHalModel(
+        "Qwen/Qwen2.5-VL-7B-Instruct", "cc594898137f460bfe9f0759e9844b3ce807cfb5",
+        "Qwen2.5-VL 7B Instruct", "7B", 512, "mmhal-qwen25-kaggle-v1",
+        architecture="qwen2_5_vl",
     ),
 }
 
@@ -86,7 +93,14 @@ class MMHalModelAdapter:
             from transformers import AutoModelForCausalLM, AutoProcessor
 
             if not phi:
-                from transformers import Qwen3VLForConditionalGeneration
+                if self.profile.architecture == "qwen2_5_vl":
+                    from transformers import Qwen2_5_VLForConditionalGeneration as QwenVLCausalLM
+                elif self.profile.architecture == "qwen3_vl":
+                    from transformers import Qwen3VLForConditionalGeneration as QwenVLCausalLM
+                else:
+                    raise ModelAdapterError(
+                        f"Unsupported Qwen architecture: {self.profile.architecture!r}"
+                    )
 
             device = torch.device(self.device)
             if device.type != "cuda" or not torch.cuda.is_available() or device.index is None:
@@ -95,7 +109,7 @@ class MMHalModelAdapter:
             with torch.cuda.device(device):
                 gib = 1024 ** 3
                 available, _ = torch.cuda.mem_get_info(device)
-                gpu_budget = min(8 * gib, available - 2 * gib)
+                gpu_budget = max(4 * gib, available - int(1.5 * gib))
                 if gpu_budget < gib:
                     raise ModelAdapterError("Less than 3 GiB of GPU memory is free for this model")
                 shared = {
@@ -123,10 +137,29 @@ class MMHalModelAdapter:
                     elif self.allow_float16_fallback:
                         model_dtype = torch.float16
                     else:
-                        raise ModelAdapterError("Qwen3 MMHal requires native BF16")
-                    self._model = Qwen3VLForConditionalGeneration.from_pretrained(
-                        self.profile.repo, dtype=model_dtype, **shared, **load_options,
-                    ).eval()
+                        raise ModelAdapterError(
+                            f"{self.profile.label} MMHal requires native BF16"
+                        )
+                    qwen_kwargs = {
+                        "dtype": model_dtype,
+                        **shared,
+                        **load_options,
+                    }
+                    try:
+                        self._model = QwenVLCausalLM.from_pretrained(
+                            self.profile.repo,
+                            attn_implementation="sdpa",
+                            **qwen_kwargs,
+                        ).eval()
+                    except (ImportError, TypeError, ValueError, RuntimeError) as sdpa_exc:
+                        try:
+                            self._model = QwenVLCausalLM.from_pretrained(
+                                self.profile.repo,
+                                attn_implementation="eager",
+                                **qwen_kwargs,
+                            ).eval()
+                        except (ImportError, TypeError, ValueError, RuntimeError):
+                            raise sdpa_exc
         except (ImportError, OSError, ValueError, RuntimeError) as exc:
             self.close()
             raise ModelAdapterError(f"Could not load {self.profile.repo}: {exc}") from exc
@@ -153,7 +186,6 @@ class MMHalModelAdapter:
                     with original:
                         prompt = f"<|user|><|image_1|>{request.question}<|end|><|assistant|>"
                         original.thumbnail((720, 720), Image.Resampling.LANCZOS)
-                        self._torch.cuda.empty_cache()
                         inputs = self._processor(text=prompt, images=original, return_tensors="pt")
                 inputs = move_inputs_to(inputs, self._model.device)
             elif original is None:
@@ -175,7 +207,7 @@ class MMHalModelAdapter:
             if request.output_scores:
                 generate_kwargs["return_dict_in_generate"] = True
                 generate_kwargs["output_scores"] = True
-            with self._torch.no_grad():
+            with self._torch.inference_mode():
                 outputs = self._model.generate(**inputs, **generate_kwargs)
             sequence = outputs.sequences if hasattr(outputs, "sequences") else outputs
             tokens = sequence[:, inputs["input_ids"].shape[1]:]
@@ -203,7 +235,6 @@ class MMHalModelAdapter:
             reason = "length"
         if self.profile.python_env:
             del inputs, sequence, tokens
-            self._torch.cuda.empty_cache()
         return GenerationResult(
             request.sample_id,
             text,
@@ -226,7 +257,24 @@ class MMHalModelAdapter:
                 {"type": "image", "image": resized}, {"type": "text", "text": question},
             ]}]
             prompt = self._processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            raw = self._processor(text=[prompt], images=[resized], padding=True, return_tensors="pt")
+            raw = None
+            if self.profile.architecture == "qwen2_5_vl":
+                # Qwen2.5-VL's processor natively expands image placeholders when
+                # apply_chat_template is called in tokenize=True mode.
+                try:
+                    raw = self._processor.apply_chat_template(
+                        messages,
+                        tokenize=True,
+                        add_generation_prompt=True,
+                        return_tensors="pt",
+                        return_dict=True,
+                    )
+                    if not isinstance(raw, Mapping) or "input_ids" not in raw:
+                        raw = None
+                except (AttributeError, TypeError, ValueError):
+                    raw = None
+            if raw is None:
+                raw = self._processor(text=[prompt], images=[resized], padding=True, return_tensors="pt")
             return prompt, move_inputs_to(raw, self.device)
         finally:
             if resized is not image:

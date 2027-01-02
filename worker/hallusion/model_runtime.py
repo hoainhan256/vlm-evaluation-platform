@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 import inspect
 import math
 import os
@@ -12,7 +13,7 @@ from worker.model_adapters import GenerationRequest, GenerationResult, ModelAdap
 from worker.model_adapters.mmhal_models import MMHalModel, MMHalModelAdapter
 from worker.model_adapters.smolvlm2 import SmolVLM2Adapter, SmolVLM2Config
 
-from .probs import extract_yes_no_probs
+from .probs import average_yes_no_probs, extract_yes_no_probs
 from .schemas import HallusionSchemaError, get_model_spec, load_models_config
 from .vcd import (
     VCD_DEFAULT_ALPHA,
@@ -20,7 +21,84 @@ from .vcd import (
     VCD_DEFAULT_NOISE_STEP,
     VCDLogitsProcessor,
     add_diffusion_noise,
+    vcd_one_step_shared,
 )
+
+# HallusionBench has 346 unique images shared by 1129 questions; keeping the
+# decoded RGB images in a small LRU avoids reopening/redecoding the same file
+# for every question while bounding memory to the dataset's unique image count.
+IMAGE_CACHE_MAXSIZE = 346
+
+_QWEN3_ADAPTER_KINDS = frozenset({"qwen3", "qwen3_vl", "qwen3-vl"})
+_QWEN25_ADAPTER_KINDS = frozenset(
+    {"qwen2_5_vl", "qwen2_5-vl", "qwen2.5-vl", "qwen25", "qwen2.5"}
+)
+_QWEN_ADAPTER_KINDS = _QWEN3_ADAPTER_KINDS | _QWEN25_ADAPTER_KINDS
+
+
+def _qwen_architecture(kind: str, spec: Mapping[str, Any]) -> str | None:
+    """Resolve the MMHal Qwen loader family from the models.json entry."""
+    if kind not in _QWEN_ADAPTER_KINDS:
+        return None
+    if kind in _QWEN25_ADAPTER_KINDS:
+        return "qwen2_5_vl"
+    repo_id = str(spec.get("repo_id", "")).lower()
+    if "qwen2.5-vl" in repo_id or "qwen2_5-vl" in repo_id:
+        return "qwen2_5_vl"
+    return "qwen3_vl"
+
+
+@lru_cache(maxsize=IMAGE_CACHE_MAXSIZE)
+def _open_rgb_image_cached(path_str: str, mtime_ns: int, size: int) -> Any:
+    del mtime_ns, size  # part of the cache key only
+    from PIL import Image
+
+    with Image.open(path_str) as source:
+        return source.convert("RGB")
+
+
+def image_cache_info() -> Any:
+    return _open_rgb_image_cached.cache_info()
+
+
+def clear_image_cache() -> None:
+    _open_rgb_image_cached.cache_clear()
+
+
+def _accepts_forward_kwarg(model: Any, name: str) -> bool:
+    target = getattr(model, "forward", None)
+    if not callable(target):
+        target = model
+    try:
+        signature = inspect.signature(target)
+    except (TypeError, ValueError):
+        return False
+    parameters = signature.parameters
+    if name in parameters:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values())
+
+
+def _last_token_logits(logits: Any) -> Any:
+    if getattr(logits, "ndim", 0) == 2:
+        return logits
+    return logits[:, -1, :]
+
+
+def build_mirrored_prompt(prompt_text: str) -> str:
+    """Return a presentation-mirrored Yes/No prompt (no GT / no API)."""
+    text = str(prompt_text)
+    replacements = (
+        ("Answer with Yes or No only.", "Answer with No or Yes only."),
+        ("answer with yes or no only.", "answer with no or yes only."),
+        ("Yes or No", "No or Yes"),
+        ("yes or no", "no or yes"),
+        ("YES or NO", "NO or YES"),
+    )
+    for source, target in replacements:
+        if source in text:
+            return text.replace(source, target)
+    return text.rstrip() + "\nAnswer with No or Yes only."
 
 _VCD_IMAGE_KEYS = (
     "pixel_values",
@@ -239,6 +317,7 @@ def _prepare_vcd_inputs(
         "decoder_attention_mask",
         "decoder_position_ids",
         "num_logits_to_keep",
+        "logits_to_keep",
     ):
         call_extra.pop(reserved, None)
     prepare = getattr(model, "prepare_inputs_for_generation", None)
@@ -254,6 +333,10 @@ def _prepare_vcd_inputs(
             prepared["position_ids"] = position_ids
         if cache_position is not None:
             prepared["cache_position"] = cache_position
+        if _accepts_forward_kwarg(model, "logits_to_keep"):
+            prepared["logits_to_keep"] = 1
+        elif _accepts_forward_kwarg(model, "num_logits_to_keep"):
+            prepared["num_logits_to_keep"] = 1
         return prepared
 
     def allowed(name: str) -> bool:
@@ -294,13 +377,30 @@ def _prepare_vcd_inputs(
         for key, value in call_extra.items():
             if allowed(key):
                 call_kwargs[key] = value
-    if accepted is not None and "num_logits_to_keep" in accepted:
-        call_kwargs["num_logits_to_keep"] = 1
+    wants_num_logits = _accepts_forward_kwarg(model, "num_logits_to_keep")
+    wants_logits = _accepts_forward_kwarg(model, "logits_to_keep")
+    if accepted is not None:
+        if wants_num_logits and "num_logits_to_keep" in accepted:
+            call_kwargs["num_logits_to_keep"] = 1
+        elif wants_logits and "logits_to_keep" in accepted:
+            call_kwargs["logits_to_keep"] = 1
+        elif has_var_kw:
+            if wants_logits:
+                call_kwargs["logits_to_keep"] = 1
+            elif wants_num_logits:
+                call_kwargs["num_logits_to_keep"] = 1
     prepared = prepare(input_ids, **call_kwargs)
     if not isinstance(prepared, dict):
         prepared = dict(prepared)
     if "num_logits_to_keep" in prepared and prepared["num_logits_to_keep"] is None:
         prepared["num_logits_to_keep"] = 1
+    if "logits_to_keep" in prepared and prepared["logits_to_keep"] is None:
+        prepared["logits_to_keep"] = 1
+    if "logits_to_keep" not in prepared and "num_logits_to_keep" not in prepared:
+        if wants_logits:
+            prepared["logits_to_keep"] = 1
+        elif wants_num_logits:
+            prepared["num_logits_to_keep"] = 1
     return prepared
 
 
@@ -529,7 +629,8 @@ class HallusionModelRuntime:
                 model_id=self.spec["repo_id"],
             )
             return SmolVLM2Adapter(config)
-        if kind in {"qwen3", "phi4"}:
+        qwen_architecture = _qwen_architecture(kind, self.spec)
+        if kind == "phi4" or qwen_architecture is not None:
             profile = MMHalModel(
                 repo=self.spec["repo_id"],
                 revision=self.spec["revision"],
@@ -538,6 +639,7 @@ class HallusionModelRuntime:
                 max_new_tokens=self.generation_defaults["max_new_tokens"],
                 prompt_template_id="hallusionbench-shared-v1",
                 python_env=self.spec.get("python_env"),
+                architecture=qwen_architecture or "qwen3_vl",
             )
             return MMHalModelAdapter(
                 profile,
@@ -575,8 +677,6 @@ class HallusionModelRuntime:
         return getattr(processor, "tokenizer", None) or processor
 
     def _load_pil_image(self, image_path: Any, image: Any) -> Any:
-        from PIL import Image
-
         if image is not None:
             return image
         if image_path is None:
@@ -584,8 +684,15 @@ class HallusionModelRuntime:
         target = Path(image_path)
         if not target.is_file():
             raise ModelInputError("Input image file does not exist")
-        with Image.open(target) as source:
-            return source.convert("RGB")
+        try:
+            stat_result = target.stat()
+            return _open_rgb_image_cached(
+                str(target.resolve()),
+                int(stat_result.st_mtime_ns),
+                int(stat_result.st_size),
+            )
+        except OSError as exc:
+            raise ModelInputError(f"Input image file could not be read: {exc}") from exc
 
     def _prepare_inputs(self, prompt_text: str, image_path: Any = None, *, image: Any = None) -> dict[str, Any]:
         self.load()
@@ -610,26 +717,45 @@ class HallusionModelRuntime:
                 raw = processor(text=rendered, images=[pil], return_tensors="pt")
             dtype = getattr(adapter, "_dtype", None)
             return _move_inputs(raw, model.device, dtype)
-        if kind == "qwen3":
+        qwen_architecture = _qwen_architecture(kind, self.spec)
+        if qwen_architecture is not None:
             content = []
             resized = None
             if pil is not None:
                 resized = _resize_longest(pil, 1024)
                 content.append({"type": "image", "image": resized})
             content.append({"type": "text", "text": prompt_text})
+            messages = [{"role": "user", "content": content}]
             try:
                 rendered = processor.apply_chat_template(
-                    [{"role": "user", "content": content}],
+                    messages,
                     tokenize=False,
                     add_generation_prompt=True,
                 )
-                if pil is None:
+                raw = None
+                if qwen_architecture == "qwen2_5_vl" and pil is not None:
+                    # Qwen2.5-VL expands vision placeholders directly inside
+                    # apply_chat_template when tokenize=True + return_dict=True.
                     try:
-                        raw = processor(text=[rendered], padding=True, return_tensors="pt")
-                    except (TypeError, ValueError):
-                        raw = self._tokenizer()(rendered, return_tensors="pt")
-                else:
-                    raw = processor(text=[rendered], images=[resized], padding=True, return_tensors="pt")
+                        candidate = processor.apply_chat_template(
+                            messages,
+                            tokenize=True,
+                            add_generation_prompt=True,
+                            return_tensors="pt",
+                            return_dict=True,
+                        )
+                        if isinstance(candidate, Mapping) and "input_ids" in candidate:
+                            raw = candidate
+                    except (AttributeError, TypeError, ValueError):
+                        raw = None
+                if raw is None:
+                    if pil is None:
+                        try:
+                            raw = processor(text=[rendered], padding=True, return_tensors="pt")
+                        except (TypeError, ValueError):
+                            raw = self._tokenizer()(rendered, return_tensors="pt")
+                    else:
+                        raw = processor(text=[rendered], images=[resized], padding=True, return_tensors="pt")
             finally:
                 if resized is not None and resized is not pil:
                     resized.close()
@@ -676,10 +802,172 @@ class HallusionModelRuntime:
         torch = self._torch
         model = self._adapter._model
         inputs = self._prepare_inputs(prompt_text, image_path, image=image)
+        forward_kwargs = dict(inputs)
+        forward_kwargs["use_cache"] = False
+        if _accepts_forward_kwarg(model, "logits_to_keep"):
+            forward_kwargs["logits_to_keep"] = 1
+        elif _accepts_forward_kwarg(model, "num_logits_to_keep"):
+            forward_kwargs["num_logits_to_keep"] = 1
         with torch.inference_mode():
-            outputs = model(**inputs, use_cache=False)
-        logits = outputs.logits[:, -1, :]
+            outputs = model(**forward_kwargs)
+        logits = _last_token_logits(outputs.logits)
         return extract_yes_no_probs(logits[0], self._tokenizer())
+
+    def sym_pilot_yesno(
+        self,
+        prompt_text: str,
+        image_path: Any = None,
+        *,
+        image: Any = None,
+    ) -> dict[str, Any]:
+        """Pilot Symmetrization: average standard and label-order mirrored prompts."""
+        started = perf_counter()
+        first = self.score_yesno(prompt_text, image_path, image=image)
+        mirrored_prompt = build_mirrored_prompt(prompt_text)
+        second = self.score_yesno(mirrored_prompt, image_path, image=image)
+        combined = average_yes_no_probs((first, second))
+        return {
+            "raw_response": "Yes" if combined["p_yes"] >= 0.5 else "No",
+            "yes_no_probs": combined,
+            "prompt": mirrored_prompt,
+            "elapsed_ms": (perf_counter() - started) * 1000,
+            "finish_reason": "stop",
+            "generated_tokens": 1,
+        }
+
+    # Compatibility aliases for the Stage 3B pilot mode naming.
+    sym_pilot_generate = sym_pilot_yesno
+    sym_pilot_score = sym_pilot_yesno
+
+    def _prepare_vcd_one_step_inputs(
+        self,
+        torch: Any,
+        base: Mapping[str, Any],
+        noisy_base: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        model = self._adapter._model
+        prepare = getattr(model, "prepare_inputs_for_generation", None)
+        if not callable(prepare):
+            return dict(base), dict(noisy_base)
+        try:
+            signature = inspect.signature(prepare)
+        except (TypeError, ValueError):
+            signature = None
+        accepted: set[str] | None = None
+        has_var_kw = True
+        style = "legacy"
+        if signature is not None:
+            params = signature.parameters
+            accepted = set(params)
+            has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+            if "next_sequence_length" in accepted or "is_first_iteration" in accepted:
+                style = "v5"
+
+        def _prepare(mapping: Mapping[str, Any]) -> dict[str, Any]:
+            input_ids = mapping["input_ids"]
+            extra = {key: value for key, value in mapping.items() if key != "input_ids"}
+            if "position_ids" not in extra:
+                attention_mask = extra.get("attention_mask")
+                if (
+                    attention_mask is not None
+                    and hasattr(attention_mask, "shape")
+                    and getattr(attention_mask, "dim", lambda: 0)() == 2
+                ):
+                    inferred = attention_mask.long().cumsum(-1) - 1
+                    inferred = inferred.masked_fill(attention_mask == 0, 1)
+                    extra["position_ids"] = inferred
+            prompt_len = int(input_ids.shape[-1])
+            cache_position = torch.arange(prompt_len, dtype=torch.long, device=input_ids.device)
+            return _prepare_vcd_inputs(
+                model,
+                input_ids,
+                past_key_values=None,
+                attention_mask=extra.get("attention_mask"),
+                position_ids=extra.get("position_ids"),
+                cache_position=cache_position,
+                extra=extra,
+                first_step=True,
+                use_cache=False,
+                style=style,
+                accepted=accepted,
+                has_var_kw=has_var_kw,
+            )
+
+        return _prepare(base), _prepare(noisy_base)
+
+    def vcd_fast_generate(
+        self,
+        prompt_text: str,
+        image_path: Any,
+        *,
+        alpha: float = VCD_DEFAULT_ALPHA,
+        beta: float = VCD_DEFAULT_BETA,
+        noise_step: int = VCD_DEFAULT_NOISE_STEP,
+        seed: int = 42,
+        sample_id: str = "",
+        max_new_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """One-step unclipped VCD fast path (Stage 3A Fast Engine).
+
+        Prepares the prompt/image inputs once, runs one original forward and
+        one diffusion-noised forward, then blends the first-token logits with
+        :func:`vcd_one_step_shared`.  No autoregressive decoding loop is used,
+        so runtime is two forwards total instead of up to ``2 * max_tokens``.
+        """
+        del max_new_tokens  # one-step path always scores a single position
+        self.load()
+        if image_path is None:
+            raise ModelInputError("VCD requires an input image")
+        started = perf_counter()
+        torch = self._torch
+        model = self._adapter._model
+        tokenizer = self._tokenizer()
+        base = self._prepare_inputs(prompt_text, image_path)
+        image_key = None
+        for candidate in _VCD_IMAGE_INPUT_CANDIDATES:
+            if base.get(candidate) is not None:
+                image_key = candidate
+                break
+        if image_key is None:
+            raise ModelInputError("VCD model inputs contain no image tensor")
+        noisy_base = dict(base)
+        noisy_base[image_key] = add_diffusion_noise(
+            base[image_key], noise_step, seed=seed, sample_id=sample_id
+        )
+        orig_inputs, noisy_inputs = self._prepare_vcd_one_step_inputs(torch, base, noisy_base)
+        wants_logits = _accepts_forward_kwarg(model, "logits_to_keep")
+        wants_num_logits = _accepts_forward_kwarg(model, "num_logits_to_keep")
+        for mapping in (orig_inputs, noisy_inputs):
+            for key in ("logits_to_keep", "num_logits_to_keep"):
+                if key in mapping and mapping[key] is None:
+                    mapping[key] = 1
+            if "logits_to_keep" not in mapping and "num_logits_to_keep" not in mapping:
+                if wants_logits:
+                    mapping["logits_to_keep"] = 1
+                elif wants_num_logits:
+                    mapping["num_logits_to_keep"] = 1
+        with torch.inference_mode():
+            out_orig = model(**orig_inputs)
+            out_noisy = model(**noisy_inputs)
+        orig_logits = _last_token_logits(out_orig.logits)
+        noisy_logits = _last_token_logits(out_noisy.logits)
+        blended = vcd_one_step_shared(orig_logits, noisy_logits, alpha=alpha, beta=beta)
+        probs = extract_yes_no_probs(
+            blended[0] if getattr(blended, "ndim", 0) == 2 else blended,
+            tokenizer,
+        )
+        raw_response = "Yes" if probs["p_yes"] >= probs["p_no"] else "No"
+        return {
+            "raw_response": raw_response,
+            "yes_no_probs": probs,
+            "prompt": prompt_text,
+            "elapsed_ms": (perf_counter() - started) * 1000,
+            "finish_reason": "stop",
+            "generated_tokens": 1,
+        }
+
+    # Compatibility alias for callers using the alternative word order.
+    vcd_generate_fast = vcd_fast_generate
 
     def _is_oom_error(self, exc: BaseException) -> bool:
         torch = self._torch

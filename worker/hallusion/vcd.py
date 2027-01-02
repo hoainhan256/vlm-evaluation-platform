@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import math
 from typing import Any
@@ -13,6 +14,7 @@ VCD_BETA_MIN = 1e-5
 VCD_BETA_MAX = 0.5e-2
 
 
+@lru_cache(maxsize=8)
 def build_sigmoid_schedule(num_steps: int = VCD_DEFAULT_NUM_STEPS) -> dict[str, Any]:
     import torch
 
@@ -33,6 +35,7 @@ def build_sigmoid_schedule(num_steps: int = VCD_DEFAULT_NUM_STEPS) -> dict[str, 
     }
 
 
+@lru_cache(maxsize=4096)
 def noise_seed(seed: int, sample_id: str) -> int:
     payload = f"{int(seed)}:{sample_id}".encode("utf-8")
     digest = hashlib.sha256(payload).digest()
@@ -86,3 +89,35 @@ class VCDLogitsProcessor:
         plausible = log_probs_orig >= cutoff
         blended = (1.0 + self.alpha) * orig - self.alpha * noisy
         return torch.where(plausible, blended, torch.full_like(blended, float("-inf")))
+
+
+def vcd_one_step_shared(
+    orig_logits: Any,
+    noisy_logits: Any,
+    alpha: float = VCD_DEFAULT_ALPHA,
+    beta: float | None = None,
+) -> Any:
+    """One-step *unclipped* VCD blend (Stage 3 Fast Engine).
+
+    Unlike :class:`VCDLogitsProcessor`, this intentionally does not mask
+    low-probability plausible tokens.  It is used by the one-step fast path
+    where only the first-token distribution is needed for Yes/No scoring, so
+    both branches share the same prompt preparation and run a single decoding
+    step.  ``beta`` is accepted for API parity with the VCD configuration and
+    validated when provided, but the unclipped blend does not depend on it.
+    """
+    alpha_value = float(alpha)
+    if not math.isfinite(alpha_value) or alpha_value < 0.0:
+        raise ValueError("alpha must be a finite non-negative number")
+    if beta is not None:
+        beta_value = float(beta)
+        if not math.isfinite(beta_value) or not 0.0 <= beta_value <= 1.0:
+            raise ValueError("beta must be a finite number within [0, 1]")
+    if tuple(orig_logits.shape) != tuple(noisy_logits.shape):
+        raise ValueError(
+            "orig_logits and noisy_logits must have the same shape: "
+            f"{tuple(orig_logits.shape)} != {tuple(noisy_logits.shape)}"
+        )
+    orig = orig_logits.float()
+    noisy = noisy_logits.float()
+    return (1.0 + alpha_value) * orig - alpha_value * noisy
