@@ -21,8 +21,9 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
-DEFAULT_TIMEOUT_SEC = 600
+DEFAULT_TIMEOUT_SEC = 900
 PING_TIMEOUT_SEC = 20
+ASYNC_POLL_SEC = 2.0
 MAX_IMAGE_SIDE = 1280
 
 
@@ -151,6 +152,85 @@ def ping_cloud_worker(
     return _http_json(f"{root}/health", method="GET", token=auth, timeout=timeout, http_post=http_post)
 
 
+def _post_job_or_sync(
+    root: str,
+    endpoint: str,
+    payload: dict[str, Any],
+    *,
+    token: str = "",
+    timeout: int = DEFAULT_TIMEOUT_SEC,
+    http_post: Callable[[str, dict[str, str], bytes, int], tuple[int, str]] | None = None,
+    poll_sec: float = ASYNC_POLL_SEC,
+) -> dict[str, Any]:
+    """Use async /jobs/submit + short-poll to bypass Cloudflare 120s HTTP 524 proxy timeout."""
+    if http_post is not None:
+        return _http_json(
+            f"{root}{endpoint}",
+            method="POST",
+            payload=payload,
+            token=token,
+            timeout=timeout,
+            http_post=http_post,
+        )
+    try:
+        submitted = _http_json(
+            f"{root}/jobs/submit",
+            method="POST",
+            payload={"endpoint": endpoint, "payload": payload},
+            token=token,
+            timeout=min(45, timeout),
+        )
+    except CloudWorkerError as err:
+        if err.status == 404:
+            # Older Colab notebook without /jobs/submit: fall back to direct sync POST.
+            return _http_json(
+                f"{root}{endpoint}",
+                method="POST",
+                payload=payload,
+                token=token,
+                timeout=timeout,
+            )
+        raise
+
+    job_id = str(submitted.get("job_id") or "").strip()
+    if not job_id:
+        raise CloudWorkerError("GPU Cloud Worker thiếu job_id khi nhận tác vụ bất đồng bộ.")
+
+    deadline = time.monotonic() + max(30, int(timeout))
+    transient_errors = 0
+    while time.monotonic() < deadline:
+        try:
+            state = _http_json(
+                f"{root}/jobs/{job_id}",
+                method="GET",
+                token=token,
+                timeout=30,
+            )
+            transient_errors = 0
+        except CloudWorkerError as err:
+            if err.status in (401, 403, 404):
+                raise
+            transient_errors += 1
+            if transient_errors >= 6:
+                raise
+            time.sleep(min(5.0, poll_sec * transient_errors))
+            continue
+
+        status = str(state.get("status") or "").lower()
+        if status == "completed":
+            result = state.get("result")
+            if not isinstance(result, dict):
+                raise CloudWorkerError("GPU Cloud Worker hoàn tất nhưng thiếu dữ liệu kết quả.")
+            return result
+        if status == "failed":
+            raise CloudWorkerError(str(state.get("error") or "GPU Cloud Worker gặp lỗi khi xử lý lô."))
+        time.sleep(poll_sec)
+
+    raise CloudWorkerError(
+        f"Hết thời gian chờ GPU Cloud Worker xử lý lô ({timeout}s). Kiểm tra log Cell 3 trên Colab/Kaggle."
+    )
+
+
 def remote_detect_slot(
     slot: str,
     items: list[tuple[str, str, str, Image.Image]],
@@ -176,10 +256,10 @@ def remote_detect_slot(
         if tasks and str(iid) in tasks:
             entry["tasks"] = list(tasks[str(iid)])
         encoded_items.append(entry)
-    resp = _http_json(
-        f"{root}/detect/slot",
-        method="POST",
-        payload={"slot": slot, "platform": platform, "items": encoded_items},
+    resp = _post_job_or_sync(
+        root,
+        "/detect/slot",
+        {"slot": slot, "platform": platform, "items": encoded_items},
         token=auth,
         timeout=timeout,
         http_post=http_post,
@@ -203,10 +283,10 @@ def remote_judge_mmhal(
     """Run B06 MMHal 0-6 rubric judging on Colab/Kaggle GPU."""
     root = normalize_cloud_url(base_url)
     auth = resolve_cloud_token(token)
-    return _http_json(
-        f"{root}/judge/mmhal",
-        method="POST",
-        payload={
+    return _post_job_or_sync(
+        root,
+        "/judge/mmhal",
+        {
             "local_model": local_model,
             "platform": platform,
             "samples": samples,
@@ -233,10 +313,10 @@ def remote_infer_batch(
     """Run VLM inference for a batch of samples on Colab/Kaggle GPU."""
     root = normalize_cloud_url(base_url)
     auth = resolve_cloud_token(token)
-    return _http_json(
-        f"{root}/infer/batch",
-        method="POST",
-        payload={
+    return _post_job_or_sync(
+        root,
+        "/infer/batch",
+        {
             "model_id": model_id,
             "model_revision": model_revision,
             "adapter": adapter,

@@ -421,12 +421,66 @@ def create_server(
 ) -> ThreadingHTTPServer:
     rt = runtime or CloudGpuRuntime()
     expected_token = str(token or "").strip()
+    jobs_lock = threading.Lock()
+    jobs: dict[str, dict[str, Any]] = {}
+
+    def _dispatch_sync(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        ep = str(endpoint or "").strip().rstrip("/")
+        if ep == "/detect/slot":
+            return rt.run_detect_slot(payload.get("slot", ""), payload.get("items") or [])
+        if ep == "/judge/mmhal":
+            return rt.run_judge_mmhal(str(payload.get("local_model") or "qwen3-4b"), payload.get("samples") or [])
+        if ep == "/infer/batch":
+            return rt.run_infer_batch(payload)
+        raise ValueError(f"Unsupported endpoint: {endpoint!r}")
+
+    def _submit_async_job(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        ep = str(endpoint or "").strip().rstrip("/")
+        if ep not in ("/detect/slot", "/judge/mmhal", "/infer/batch"):
+            raise ValueError(f"Unsupported async endpoint: {endpoint!r}")
+        job_id = secrets.token_hex(8)
+        entry: dict[str, Any] = {
+            "job_id": job_id,
+            "endpoint": ep,
+            "status": "running",
+            "started_at": time.monotonic(),
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
+        with jobs_lock:
+            jobs[job_id] = entry
+            if len(jobs) > 64:
+                oldest_done = [
+                    k for k, v in jobs.items()
+                    if v.get("status") in ("completed", "failed")
+                ]
+                for old_key in oldest_done[: max(0, len(jobs) - 32)]:
+                    jobs.pop(old_key, None)
+
+        def _worker() -> None:
+            try:
+                res = _dispatch_sync(ep, payload)
+                with jobs_lock:
+                    entry["status"] = "completed"
+                    entry["result"] = res
+                    entry["finished_at"] = time.monotonic()
+            except Exception as err:
+                with jobs_lock:
+                    entry["status"] = "failed"
+                    entry["error"] = f"{type(err).__name__}: {err}"
+                    entry["finished_at"] = time.monotonic()
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"job_id": job_id, "status": "running"}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:
-            # Never log headers/tokens; keep concise timestamped stdout logs.
+            # Suppress noisy GET /jobs/<id> poll lines while keeping all real request logs.
+            if self.command == "GET" and self.path.startswith("/jobs/"):
+                return
             print(f"[cloud-gpu] {self.command} {self.path} -> {args[1] if len(args) > 1 else ''}", flush=True)
 
         def _send_json(self, status: int, body: dict[str, Any]) -> None:
@@ -472,10 +526,33 @@ def create_server(
             return data
 
         def do_GET(self) -> None:
-            if self.path.rstrip("/") == "/health":
+            path = self.path.rstrip("/")
+            if path == "/health":
                 if not self._check_auth():
                     return
                 self._send_json(200, rt.health())
+                return
+            if path.startswith("/jobs/"):
+                if not self._check_auth():
+                    return
+                job_id = path[len("/jobs/"):].strip()
+                with jobs_lock:
+                    entry = jobs.get(job_id)
+                    if entry is None:
+                        snap = None
+                    else:
+                        end_t = entry["finished_at"] if entry["finished_at"] is not None else time.monotonic()
+                        snap = {
+                            "job_id": entry["job_id"],
+                            "status": entry["status"],
+                            "elapsed_sec": round(max(0.0, end_t - entry["started_at"]), 1),
+                            "error": entry["error"],
+                            **({"result": entry["result"]} if entry["status"] == "completed" else {}),
+                        }
+                if snap is None:
+                    self._send_json(404, {"error": "Job not found."})
+                    return
+                self._send_json(200, snap)
                 return
             self._send_json(404, {"error": "Not found."})
 
@@ -487,16 +564,16 @@ def create_server(
                 return
             path = self.path.rstrip("/")
             try:
-                if path == "/detect/slot":
-                    res = rt.run_detect_slot(body.get("slot", ""), body.get("items") or [])
-                    self._send_json(200, res)
+                if path == "/jobs/submit":
+                    ep = str(body.get("endpoint") or "")
+                    payload = body.get("payload")
+                    if not isinstance(payload, dict):
+                        raise ValueError("Missing payload object for /jobs/submit.")
+                    accepted = _submit_async_job(ep, payload)
+                    self._send_json(202, accepted)
                     return
-                if path == "/judge/mmhal":
-                    res = rt.run_judge_mmhal(str(body.get("local_model") or "qwen3-4b"), body.get("samples") or [])
-                    self._send_json(200, res)
-                    return
-                if path == "/infer/batch":
-                    res = rt.run_infer_batch(body)
+                if path in ("/detect/slot", "/judge/mmhal", "/infer/batch"):
+                    res = _dispatch_sync(path, body)
                     self._send_json(200, res)
                     return
                 self._send_json(404, {"error": "Not found."})
