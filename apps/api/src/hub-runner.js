@@ -334,27 +334,39 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
           });
         } else if (spec.execution === 'kaggle') await remote(job, specBytes, directory, setPhase, setRemote, signal);
         else {
+          const isRemoteExec = ['api', 'cloud', 'colab', 'kaggle_live'].includes(spec.execution);
           const phaseName = spec.execution === 'api'
             ? 'api_inference'
             : ['cloud', 'colab', 'kaggle_live'].includes(spec.execution)
               ? 'cloud_inference'
               : 'inference';
           await setPhase(phaseName);
+          const progressFile = join(runDir, 'hub-progress.json');
+          const checkpointFile = join(runDir, 'hub-checkpoint.json');
           try {
             const executable = spec.execution === 'local' && spec.model.adapter === 'phi4'
               ? env.VLM_PHI4_PYTHON : python;
+            const mergedExtraEnv = {
+              ...(extraEnv && Object.keys(extraEnv).length ? extraEnv : {}),
+              VLM_HUB_PROGRESS_FILE: progressFile,
+              VLM_HUB_CHECKPOINT_FILE: checkpointFile,
+            };
             const invokeOpts = {
-              timeout: inferenceTimeout,
-              ...(extraEnv && Object.keys(extraEnv).length ? { extraEnv } : {}),
+              timeout: isRemoteExec ? Math.max(inferenceTimeout, 4 * 60 * 60 * 1000) : inferenceTimeout,
+              extraEnv: mergedExtraEnv,
+              ...(signal ? { signal } : {}),
             };
             await invoke(executable, ['-m', 'worker.hub_benchmark', specPath, join(directory, outputName)], invokeOpts);
           } catch (error) {
-            console.error('Hub worker failed', job.job_id, error.code);
+            if (signal?.aborted) throw error;
+            const detail = String(error?.stderr || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '';
+            console.error('Hub worker failed', job.job_id, error.code, detail.slice(0, 200));
+            const authHint = /401|403|Token/i.test(detail) ? ` (${detail.slice(0, 140)})` : '';
             throw new Error(
               spec.execution === 'api'
-                ? 'Chạy suy luận bằng Mô hình API thất bại. Kiểm tra lại API key, Model ID và Base URL.'
+                ? `Chạy suy luận bằng Mô hình API thất bại. Kiểm tra lại API key, Model ID và Base URL.${authHint}`
                 : ['cloud', 'colab', 'kaggle_live'].includes(spec.execution)
-                  ? 'Chạy suy luận trên GPU Cloud (Colab/Kaggle) thất bại. Kiểm tra lại URL tunnel, Token và Notebook.'
+                  ? `Chạy suy luận trên GPU Cloud (Colab/Kaggle) thất bại. Kiểm tra lại URL tunnel, Token và Notebook.${authHint}`
                   : 'Worker Local thất bại. Kiểm tra môi trường Python, khả năng nạp model và bộ nhớ.',
             );
           }
@@ -387,6 +399,8 @@ export function createHubRunner({ root, python, invoke, env, inferenceTimeout, p
         } finally {
           await rm(adjacent, { force: true });
         }
+        await rm(join(runDir, 'hub-progress.json'), { force: true }).catch(() => {});
+        await rm(join(runDir, 'hub-checkpoint.json'), { force: true }).catch(() => {});
         return bundle;
       } finally {
         await rm(directory, { recursive: true, force: true });

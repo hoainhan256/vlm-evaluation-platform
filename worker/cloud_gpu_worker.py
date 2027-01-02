@@ -297,21 +297,76 @@ class CloudGpuRuntime:
             cache_key = f"infer:{model_id}@{revision or 'main'}"
 
             def _load() -> tuple[Any, Any]:
-                dtype = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else (
-                    torch.float16 if torch.cuda.is_available() else torch.float32
+                has_cuda = torch.cuda.is_available()
+                vram_gb = 0.0
+                if has_cuda:
+                    vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / 1e9
+                else:
+                    print("[cloud-gpu] WARNING: CUDA not available! Inference on CPU will be very slow. Enable T4 GPU in Colab Runtime.", flush=True)
+                compute_dtype = (
+                    torch.bfloat16
+                    if (has_cuda and torch.cuda.is_bf16_supported())
+                    else (torch.float16 if has_cuda else torch.float32)
                 )
                 kwargs: dict[str, Any] = {"trust_remote_code": False}
                 if revision:
                     kwargs["revision"] = revision
-                proc = AutoProcessor.from_pretrained(model_id, **kwargs)
-                mdl = AutoModelForImageTextToText.from_pretrained(
-                    model_id,
-                    dtype=dtype,
-                    device_map="auto" if torch.cuda.is_available() else None,
-                    **kwargs,
-                ).eval()
+
+                # Cap visual token explosion on Qwen-VL / dynamic-resolution models while keeping OCR sharp.
+                proc_kwargs = dict(kwargs)
+                max_pix = int(os.getenv("VLM_CLOUD_MAX_PIXELS") or str(768 * 28 * 28))
+                min_pix = int(os.getenv("VLM_CLOUD_MIN_PIXELS") or str(256 * 28 * 28))
+                try:
+                    proc = AutoProcessor.from_pretrained(
+                        model_id, min_pixels=min_pix, max_pixels=max_pix, **proc_kwargs,
+                    )
+                except TypeError:
+                    proc = AutoProcessor.from_pretrained(model_id, **proc_kwargs)
+                    img_proc = getattr(proc, "image_processor", None)
+                    if img_proc is not None and hasattr(img_proc, "max_pixels"):
+                        img_proc.max_pixels = max_pix
+
+                env_4bit = str(os.getenv("VLM_CLOUD_LOAD_IN_4BIT", "auto")).strip().lower()
+                want_4bit = has_cuda and (
+                    env_4bit in ("1", "true", "yes")
+                    or (env_4bit == "auto" and vram_gb <= 18.0)
+                )
+                quant_cfg = None
+                if want_4bit:
+                    try:
+                        from transformers import BitsAndBytesConfig
+
+                        quant_cfg = BitsAndBytesConfig(
+                            load_in_4bit=True,
+                            bnb_4bit_quant_type="nf4",
+                            bnb_4bit_use_double_quant=True,
+                            bnb_4bit_compute_dtype=compute_dtype,
+                        )
+                    except Exception:
+                        quant_cfg = None
+
+                load_kwargs: dict[str, Any] = dict(kwargs)
+                if quant_cfg is not None:
+                    load_kwargs["quantization_config"] = quant_cfg
+                    load_kwargs["device_map"] = {"": 0}
+                elif has_cuda:
+                    load_kwargs["dtype"] = compute_dtype
+                    load_kwargs["device_map"] = {"": 0}
+                else:
+                    load_kwargs["dtype"] = compute_dtype
+
+                t_load = time.perf_counter()
+                mdl = AutoModelForImageTextToText.from_pretrained(model_id, **load_kwargs).eval()
+                hw_after = gpu_hardware_info()
+                print(
+                    f"[cloud-gpu] Loaded {model_id} in {time.perf_counter() - t_load:.1f}s | "
+                    f"4bit={quant_cfg is not None} | dtype={compute_dtype} | "
+                    f"gpu={hw_after['gpu']} ({hw_after['vram_allocated_gb']:.1f}/{hw_after['vram_gb']:.1f} GB)",
+                    flush=True,
+                )
                 return mdl, proc
 
+            t_batch = time.perf_counter()
             model, processor = self._acquire(cache_key, _load)
             outputs: list[dict[str, Any]] = []
             with torch.inference_mode():
@@ -341,6 +396,14 @@ class CloudGpuRuntime:
                     finally:
                         for im in imgs:
                             im.close()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elapsed = time.perf_counter() - t_batch
+            per_item = elapsed / max(1, len(items))
+            print(
+                f"[cloud-gpu] infer_batch done: {len(items)} items in {elapsed:.1f}s ({per_item:.2f}s/sample)",
+                flush=True,
+            )
             return {
                 "model_id": model_id,
                 "model_revision": revision or "main",

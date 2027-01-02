@@ -333,10 +333,26 @@ export async function createLocalPilot(store, env = process.env, {
     const { runner, runner_config, all_sample_ids, recovering, ...view } = job;
     if (job.progress) return view;
     const run = job.status === 'queued' ? null : await getRun(job.run_id);
+    let liveHubProgress = null;
+    if (job.runner === 'hf-benchmark' && job.status === 'running' && !run) {
+      try {
+        const rawProg = JSON.parse(await readFile(join(root, job.run_id, 'hub-progress.json'), 'utf8'));
+        if (Number.isInteger(rawProg.outputs) && Number.isInteger(rawProg.requested)) {
+          liveHubProgress = {
+            requested: rawProg.requested,
+            outputs: rawProg.outputs,
+            failed: Number.isInteger(rawProg.failed) ? rawProg.failed : 0,
+            running: Number.isInteger(rawProg.running) ? rawProg.running : 1,
+          };
+        }
+      } catch {
+        // Progress file not created yet.
+      }
+    }
     return {
       ...view,
       phase: job.status === 'running' && run?.status !== 'queued' && run ? 'inference' : job.phase,
-      progress: progressOf(job, run),
+      progress: liveHubProgress ?? progressOf(job, run),
     };
   }
 
@@ -607,7 +623,23 @@ export async function createLocalPilot(store, env = process.env, {
   }
 
   // A poll also recovers a submission made just as the previous drain finished.
+  // Never blindly auto-resume a remote Cloud/API job whose ephemeral token was cleared on restart.
   for (const job of (await managedJobs()).filter((item) => item.status === 'running')) {
+    const exec = String(job.runner_config?.execution || job.execution || '').toLowerCase();
+    const isRemoteTunnel = ['cloud', 'colab', 'kaggle_live'].includes(exec)
+      && job.runner_config?.cloud_platform !== 'kaggle_api'
+      && !hasCloudEnvToken();
+    const isRemoteApi = exec === 'api' && !hasJudgeEnvKey();
+    if (job.runner === 'hf-benchmark' && (isRemoteTunnel || isRemoteApi)) {
+      await store.updateJob(job.job_id, {
+        status: 'failed',
+        paused: true,
+        phase: 'paused',
+        finished_at: new Date().toISOString(),
+        error: 'Server vừa khởi động lại nên token Cloud/API trong RAM đã hết hạn. Các mẫu đã lưu vẫn giữ nguyên — hãy nhập lại token/key và bấm Tiếp tục.',
+      }, 'running');
+      continue;
+    }
     await store.updateJob(job.job_id, { status: 'queued', phase: 'queued', recovering: true }, 'running');
   }
   const timer = setInterval(kick, 1000);
@@ -1061,6 +1093,16 @@ export async function createLocalPilot(store, env = process.env, {
             });
           }
         }
+      } else if (kind === 'infer') {
+        const existingSecrets = ephemeralInferSecrets.get(job.job_id) || {};
+        const nextSecrets = {
+          ...existingSecrets,
+          ...(providedKey ? { api_key: providedKey } : {}),
+          ...(providedCloudToken ? { cloud_token: providedCloudToken } : {}),
+          ...(providedKaggleUsername ? { kaggle_username: providedKaggleUsername } : {}),
+          ...(providedKaggleKey ? { kaggle_key: providedKaggleKey } : {}),
+        };
+        if (Object.keys(nextSecrets).length) ephemeralInferSecrets.set(job.job_id, nextSecrets);
       }
       const resumed = await store.updateJob(job.job_id, {
         status: 'queued',

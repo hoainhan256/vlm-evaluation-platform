@@ -182,8 +182,65 @@ def read_samples(spec):
         yield sample_id, question.strip(), reference if isinstance(reference, str) else None, metadata, {1: prepared}
 
 
-def run(spec, output_dir):
+def _write_progress_file(progress_path: Path | None, *, requested: int, completed_rows: list[dict], current_sample_id: str | None = None) -> None:
+    if progress_path is None:
+        return
+    try:
+        outputs = sum(1 for r in completed_rows if r.get("status") == "completed")
+        failed = sum(1 for r in completed_rows if r.get("status") == "failed")
+        done = outputs + failed
+        payload = {
+            "requested": requested,
+            "outputs": outputs,
+            "failed": failed,
+            "running": 1 if done < requested else 0,
+            "current_sample_id": current_sample_id,
+        }
+        tmp = progress_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(progress_path)
+    except OSError:
+        pass
+
+
+def _load_checkpoint(checkpoint_path: Path | None, spec_sha: str) -> dict[str, dict]:
+    if checkpoint_path is None or not checkpoint_path.is_file():
+        return {}
+    try:
+        saved = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        if saved.get("spec_sha256") != spec_sha:
+            return {}
+        return {
+            row["sample_id"]: row
+            for row in (saved.get("samples") or [])
+            if isinstance(row, dict) and row.get("sample_id") and row.get("status") == "completed"
+        }
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_checkpoint(checkpoint_path: Path | None, spec_sha: str, rows: list[dict]) -> None:
+    if checkpoint_path is None:
+        return
+    try:
+        tmp = checkpoint_path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"spec_sha256": spec_sha, "samples": rows}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(checkpoint_path)
+    except OSError:
+        pass
+
+
+def run(spec, output_dir, *, spec_sha: str = ""):
     execution = str(spec.get("execution") or "local").strip().lower()
+    progress_env = os.environ.get("VLM_HUB_PROGRESS_FILE", "").strip()
+    progress_path = Path(progress_env) if progress_env else None
+    checkpoint_env = os.environ.get("VLM_HUB_CHECKPOINT_FILE", "").strip()
+    checkpoint_path = Path(checkpoint_env) if checkpoint_env else None
+    total_requested = len(spec["sample_ids"])
+
     if execution in ("api", "cloud", "colab", "kaggle_live"):
         from d03 import cloud_client
         from worker.api_infer import infer_via_vision_api
@@ -192,12 +249,101 @@ def run(spec, output_dir):
         first = next(samples, None)
         if first is None:
             raise ValueError("The pinned split contains no samples")
+        prior_by_id = _load_checkpoint(checkpoint_path, spec_sha) if spec_sha else {}
         completed = []
         api_cfg = spec.get("api_config") or {}
         cloud_cfg = spec.get("cloud_config") or {}
         api_state = {"active_model": api_cfg.get("model") or ""}
         cloud_hw = None
+        cloud_batch_size = max(1, min(16, int(os.environ.get("VLM_CLOUD_INFER_BATCH_SIZE") or "8")))
+        pending_cloud_batch = []
+        consecutive_cloud_errors = 0
+
+        def _flush_cloud_batch() -> None:
+            nonlocal cloud_hw, consecutive_cloud_errors
+            if not pending_cloud_batch:
+                return
+            batch_items = [entry["payload"] for entry in pending_cloud_batch]
+            try:
+                remote = cloud_client.remote_infer_batch(
+                    model_id=spec["model"]["id"],
+                    model_revision=spec["model"].get("revision"),
+                    adapter=spec["model"].get("adapter"),
+                    max_new_tokens=spec["max_new_tokens"],
+                    platform=str(cloud_cfg.get("platform") or ("kaggle_live" if execution == "kaggle_live" else "colab")),
+                    base_url=cloud_cfg.get("url") or None,
+                    items=batch_items,
+                )
+                consecutive_cloud_errors = 0
+                cloud_hw = remote.get("hardware") or cloud_hw
+                out_by_id = {
+                    str(item.get("sample_id")): item
+                    for item in (remote.get("outputs") or [])
+                    if isinstance(item, dict)
+                }
+                for entry in pending_cloud_batch:
+                    row = entry["row"]
+                    sid = row["sample_id"]
+                    out_row = out_by_id.get(sid) or {}
+                    answer = str(out_row.get("response") or "")
+                    if out_row.get("status") == "completed" and answer.strip():
+                        row["response"] = answer
+                    else:
+                        err_msg = out_row.get("error") or "empty cloud generation"
+                        row.update(status="failed", error=f"Inference failed: {str(err_msg)[:160]}")
+                        if entry["has_images"] and "image_sha256" not in row:
+                            entry["target"].unlink(missing_ok=True)
+                    completed.append(row)
+                    print(f"{sid}: {row['status']}", flush=True)
+            except cloud_client.CloudWorkerError as err:
+                if err.status in (401, 403):
+                    raise RuntimeError(str(err)) from None
+                consecutive_cloud_errors += 1
+                if consecutive_cloud_errors >= 3:
+                    raise RuntimeError(f"GPU Cloud Worker lỗi liên tiếp 3 lô: {err}") from None
+                for entry in pending_cloud_batch:
+                    row = entry["row"]
+                    row.update(status="failed", error=f"Inference failed: {type(err).__name__}: {str(err)[:160]}")
+                    completed.append(row)
+                    print(f"{row['sample_id']}: {row['status']}", flush=True)
+            except Exception as err:
+                for entry in pending_cloud_batch:
+                    row = entry["row"]
+                    row.update(status="failed", error=f"Inference failed: {type(err).__name__}: {str(err)[:160]}")
+                    completed.append(row)
+                    print(f"{row['sample_id']}: {row['status']}", flush=True)
+            finally:
+                pending_cloud_batch.clear()
+                _write_progress_file(
+                    progress_path,
+                    requested=total_requested,
+                    completed_rows=completed,
+                    current_sample_id=completed[-1]["sample_id"] if completed else None,
+                )
+                if spec_sha:
+                    _save_checkpoint(checkpoint_path, spec_sha, completed)
+
+        _write_progress_file(progress_path, requested=total_requested, completed_rows=completed)
+
         for sample_id, question, reference, metadata, images in chain([first], samples):
+            target = output_dir / f"{sample_id}.png"
+            cached_row = prior_by_id.get(sample_id)
+            if cached_row is not None:
+                with ExitStack() as stack:
+                    for image in images.values():
+                        stack.enter_context(image)
+                    if images and not target.is_file():
+                        save_image_preview(images, target)
+                completed.append(cached_row)
+                if len(completed) % cloud_batch_size == 0:
+                    _write_progress_file(
+                        progress_path,
+                        requested=total_requested,
+                        completed_rows=completed,
+                        current_sample_id=sample_id,
+                    )
+                continue
+
             row = {
                 "sample_id": sample_id, "question": question,
                 "reference": reference, "metadata": metadata, "status": "completed", "response": None,
@@ -205,7 +351,6 @@ def run(spec, output_dir):
             with ExitStack() as stack:
                 for image in images.values():
                     stack.enter_context(image)
-                target = output_dir / f"{sample_id}.png"
                 if images:
                     save_image_preview(images, target)
                     if target.stat().st_size <= 12 * 1024 * 1024:
@@ -223,8 +368,8 @@ def run(spec, output_dir):
                 if mmmu or "options" in metadata:
                     prompt += "\nAnswer with only the option letter."
                 img_list = [images[idx] for idx in sorted(images)]
-                try:
-                    if execution == "api":
+                if execution == "api":
+                    try:
                         answer, _active = infer_via_vision_api(
                             prompt=prompt,
                             images=img_list,
@@ -234,35 +379,34 @@ def run(spec, output_dir):
                             max_new_tokens=spec["max_new_tokens"],
                             model_state=api_state,
                         )
-                    else:
-                        remote = cloud_client.remote_infer_batch(
-                            model_id=spec["model"]["id"],
-                            model_revision=spec["model"].get("revision"),
-                            adapter=spec["model"].get("adapter"),
-                            max_new_tokens=spec["max_new_tokens"],
-                            platform=str(cloud_cfg.get("platform") or ("kaggle_live" if execution == "kaggle_live" else "colab")),
-                            base_url=cloud_cfg.get("url") or None,
-                            items=[{
-                                "sample_id": sample_id,
-                                "question": prompt,
-                                "images_b64": [cloud_client.encode_pil_image(im) for im in img_list],
-                            }],
-                        )
-                        cloud_hw = remote.get("hardware") or cloud_hw
-                        out_row = (remote.get("outputs") or [{}])[0]
-                        if out_row.get("status") != "completed" or not str(out_row.get("response") or "").strip():
-                            raise ValueError(out_row.get("error") or "empty cloud generation")
-                        answer = str(out_row["response"])
-                    if not answer.strip():
-                        raise ValueError("empty generation")
-                    row["response"] = answer
-                except Exception as error:
-                    row.update(status="failed", error=f"Inference failed: {type(error).__name__}: {str(error)[:160]}")
-                finally:
-                    if images and "image_sha256" not in row:
-                        target.unlink(missing_ok=True)
-            completed.append(row)
-            print(f"{sample_id}: {row['status']}", flush=True)
+                        if not answer.strip():
+                            raise ValueError("empty generation")
+                        row["response"] = answer
+                    except Exception as error:
+                        row.update(status="failed", error=f"Inference failed: {type(error).__name__}: {str(error)[:160]}")
+                    finally:
+                        if images and "image_sha256" not in row:
+                            target.unlink(missing_ok=True)
+                    completed.append(row)
+                    print(f"{sample_id}: {row['status']}", flush=True)
+                    _write_progress_file(progress_path, requested=total_requested, completed_rows=completed, current_sample_id=sample_id)
+                    if spec_sha and len(completed) % 4 == 0:
+                        _save_checkpoint(checkpoint_path, spec_sha, completed)
+                else:
+                    pending_cloud_batch.append({
+                        "row": row,
+                        "target": target,
+                        "has_images": bool(images),
+                        "payload": {
+                            "sample_id": sample_id,
+                            "question": prompt,
+                            "images_b64": [cloud_client.encode_pil_image(im, max_side=1024) for im in img_list],
+                        },
+                    })
+                    if len(pending_cloud_batch) >= cloud_batch_size:
+                        _flush_cloud_batch()
+
+        _flush_cloud_batch()
         if len(completed) != len(spec["sample_ids"]):
             raise ValueError("The pinned split contains fewer samples than requested")
         runtime = (
@@ -371,6 +515,7 @@ def run(spec, output_dir):
                     target.unlink(missing_ok=True)
         completed.append(row)
         print(f"{sample_id}: {row['status']}", flush=True)
+        _write_progress_file(progress_path, requested=total_requested, completed_rows=completed, current_sample_id=sample_id)
     if len(completed) != len(spec["sample_ids"]):
         raise ValueError("The pinned split contains fewer samples than requested")
     if adapter is not None:
@@ -387,10 +532,11 @@ def main(spec_path, output_path):
         os.environ["HF_HUB_CACHE"] = os.environ["VLM_HF_CACHE_DIR"]
     spec_bytes = Path(spec_path).read_bytes()
     spec = json.loads(spec_bytes)
+    spec_sha = hashlib.sha256(spec_bytes).hexdigest()
     target = Path(output_path)
-    rows, runtime = run(spec, target.parent)
+    rows, runtime = run(spec, target.parent, spec_sha=spec_sha)
     result = {
-        "run_id": spec["run_id"], "spec_sha256": hashlib.sha256(spec_bytes).hexdigest(),
+        "run_id": spec["run_id"], "spec_sha256": spec_sha,
         "model": spec["model"], "dataset": spec["dataset"], "runtime": runtime, "samples": rows,
     }
     temporary = target.with_suffix(".tmp")
