@@ -448,7 +448,7 @@ def create_server(
 def build_cloud_notebook(
     platform: str = "colab",
     *,
-    repo_url: str = "https://github.com/hiephoa-vlm/vlm-evaluation-platform.git",
+    repo_url: str = "https://github.com/hoainhan256/vlm-evaluation-platform.git",
     branch: str = "main",
     port: int = 8765,
 ) -> dict[str, Any]:
@@ -504,7 +504,7 @@ def build_cloud_notebook(
 
     cell3_start = "\n".join([
         "# Cell 3: Khởi động GPU Cloud Worker + mở HTTPS Tunnel",
-        "import os, re, secrets, subprocess, sys, time",
+        "import os, re, secrets, subprocess, sys, threading, time",
         "os.environ['HF_HUB_OFFLINE'] = '0'",
         f"os.environ['VLM_CLOUD_PLATFORM'] = {plat!r}",
         "TOKEN = os.environ.get('VLM_CLOUD_GPU_TOKEN') or ('vlm-cloud-' + secrets.token_urlsafe(24))",
@@ -519,13 +519,14 @@ def build_cloud_notebook(
         "    m = re.search(r'(https://[a-z0-9-]+\\.trycloudflare\\.com)', line)",
         "    if m:",
         "        public_url = m.group(1)",
-        "        print('=' * 72)",
-        f"        print('GPU CLOUD WORKER ({title}) ĐÃ SẴN SÀNG!')",
-        "        print('Cloud GPU Worker URL :', public_url)",
-        "        print('Cloud Auth Token     :', TOKEN)",
-        "        print('=' * 72)",
-        "        print('Giữ cell này đang chạy trong suốt quá trình Detect / Judge / Inference.')",
+        "        print('=' * 72, flush=True)",
+        f"        print('GPU CLOUD WORKER ({title}) ĐÃ SẴN SÀNG!', flush=True)",
+        "        print('Cloud GPU Worker URL :', public_url, flush=True)",
+        "        print('Cloud Auth Token     :', TOKEN, flush=True)",
+        "        print('=' * 72, flush=True)",
+        "        print('Giữ cell này đang chạy trong suốt quá trình Detect / Judge / Inference.', flush=True)",
         "        break",
+        "threading.Thread(target=lambda: [None for _ in tunnel.stdout], daemon=True).start()",
         "try:",
         "    worker_proc.wait()",
         "except KeyboardInterrupt:",
@@ -539,7 +540,7 @@ def build_cloud_notebook(
         "metadata": {
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
-            **({"accelerator": "GPU"} if plat == "colab" else {}),
+            **({"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"}} if plat == "colab" else {}),
         },
         "cells": [
             {"cell_type": "markdown", "id": "intro", "metadata": {}, "source": intro_md},
@@ -556,7 +557,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--token", default="")
     parser.add_argument("--export-notebook", choices=("colab", "kaggle"), default=None)
-    parser.add_argument("--repo-url", default="https://github.com/hiephoa-vlm/vlm-evaluation-platform.git")
+    parser.add_argument("--repo-url", default="https://github.com/hoainhan256/vlm-evaluation-platform.git")
     parser.add_argument("--branch", default="main")
     args = parser.parse_args()
 

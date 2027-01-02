@@ -6,7 +6,7 @@ import {
   verifyKaggleCredentials,
 } from './kaggle-api.js';
 
-const DEFAULT_REPO_URL = 'https://github.com/hiephoa-vlm/vlm-evaluation-platform.git';
+const DEFAULT_REPO_URL = 'https://github.com/hoainhan256/vlm-evaluation-platform.git';
 const DEFAULT_BRANCH = 'main';
 const DEFAULT_PORT = 8765;
 
@@ -145,7 +145,7 @@ export function buildCloudNotebook(platform = 'colab', {
     '# Cell 1: Kiểm tra GPU và cài đặt gói cần thiết',
     'import os, stat, subprocess, sys, urllib.request',
     "subprocess.run(['nvidia-smi'], check=False)",
-    "pkgs = ['transformers>=4.49,<5.30', 'accelerate>=1.2', 'bitsandbytes>=0.45', 'timm', 'einops', 'sentencepiece', 'pillow', 'huggingface_hub']",
+    "pkgs = ['transformers>=5.20.0,<5.30', 'accelerate>=1.10', 'bitsandbytes>=0.49', 'huggingface_hub>=0.30', 'hf_transfer', 'num2words', 'timm', 'einops', 'sentencepiece', 'pillow']",
     "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', *pkgs], check=True)",
     "cf = '/usr/local/bin/cloudflared' if os.access('/usr/local/bin', os.W_OK) else './cloudflared'",
     'if not os.path.exists(cf):',
@@ -170,7 +170,7 @@ export function buildCloudNotebook(platform = 'colab', {
 
   const cell3 = [
     '# Cell 3: Khởi động GPU Cloud Worker + mở HTTPS Tunnel',
-    'import os, re, secrets, subprocess, sys, time',
+    'import os, re, secrets, subprocess, sys, threading, time',
     "os.environ['HF_HUB_OFFLINE'] = '0'",
     `os.environ['VLM_CLOUD_PLATFORM'] = ${JSON.stringify(plat)}`,
     "TOKEN = os.environ.get('VLM_CLOUD_GPU_TOKEN') or ('vlm-cloud-' + secrets.token_urlsafe(24))",
@@ -183,13 +183,14 @@ export function buildCloudNotebook(platform = 'colab', {
     'for line in tunnel.stdout:',
     "    m = re.search(r'(https://[a-z0-9-]+\\.trycloudflare\\.com)', line)",
     '    if m:',
-    "        print('=' * 72)",
-    `        print('GPU CLOUD WORKER (${title}) ĐÃ SẴN SÀNG!')`,
-    "        print('Cloud GPU Worker URL :', m.group(1))",
-    "        print('Cloud Auth Token     :', TOKEN)",
-    "        print('=' * 72)",
-    "        print('Giữ cell này đang chạy trong suốt quá trình Detect / Judge / Inference.')",
+    "        print('=' * 72, flush=True)",
+    `        print('GPU CLOUD WORKER (${title}) ĐÃ SẴN SÀNG!', flush=True)`,
+    "        print('Cloud GPU Worker URL :', m.group(1), flush=True)",
+    "        print('Cloud Auth Token     :', TOKEN, flush=True)",
+    "        print('=' * 72, flush=True)",
+    "        print('Giữ cell này đang chạy trong suốt quá trình Detect / Judge / Inference.', flush=True)",
     '        break',
+    'threading.Thread(target=lambda: [None for _ in tunnel.stdout], daemon=True).start()',
     'try:',
     '    worker_proc.wait()',
     'except KeyboardInterrupt:',
@@ -203,7 +204,7 @@ export function buildCloudNotebook(platform = 'colab', {
     metadata: {
       kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' },
       language_info: { name: 'python' },
-      ...(plat === 'colab' ? { accelerator: 'GPU' } : {}),
+      ...(plat === 'colab' ? { accelerator: 'GPU', colab: { provenance: [], gpuType: 'T4' } } : {}),
     },
     cells: [
       { cell_type: 'markdown', id: 'intro', metadata: {}, source: introMd },
