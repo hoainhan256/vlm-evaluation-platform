@@ -275,13 +275,10 @@ export function RunHistoryHub({
                     <div className="history-card-top">
                       <span className={`history-state-pill ${!alreadyDetected ? 'is-ready' : remaining > 0 ? 'is-partial' : 'is-done'}`}>
                         {!alreadyDetected
-                          ? 'Chưa Detect · Sẵn sàng'
+                          ? 'Benchmark · Sẵn sàng Detect'
                           : remaining > 0
                             ? `Đã Detect ${detected}/${outputs} · còn ${remaining} mẫu`
                             : `Đã Detect đủ (${detected}/${outputs})`}
-                      </span>
-                      <span className={`arch-badge is-compact ${detectorTone(profile)}`}>
-                        Tự động: {detectorShortLabel(profile)}
                       </span>
                       {scoreText && <span className="history-score-pill">{scoreText}</span>}
                       <kbd title={item.run_id}>{shortRunId(item.run_id)}</kbd>
@@ -292,7 +289,7 @@ export function RunHistoryHub({
                     <p className="history-card-meta">
                       Đầu ra Benchmark: <strong>{outputs}/{requested} mẫu</strong>
                       {' · '}
-                      {profile.label}
+                      Khi chuyển sang Detect sẽ tự nhận diện: <strong>{detectorShortLabel(profile)}</strong>
                     </p>
                   </div>
                   <div className="history-card-actions">

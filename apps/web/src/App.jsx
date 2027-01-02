@@ -238,7 +238,7 @@ export function App({
         )}
         {run && (
           <>
-            {runArchitecture && (
+            {runArchitecture && (detectMode || runArchitecture.detected_count > 0) && (
               <div className={`run-arch-strip is-${runArchitecture.tone}`}>
                 <span className={`arch-badge is-${runArchitecture.tone}`}>
                   <UiIcon name={runArchitecture.group === 'tri-jury' ? 'shield' : runArchitecture.group === 'hallusion' ? 'scanEye' : 'layers'} size={16} />
