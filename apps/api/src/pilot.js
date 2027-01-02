@@ -1871,6 +1871,7 @@ export async function createLocalPilot(store, env = process.env, {
   return {
     router,
     getRun,
+    listSidecars: (run) => detector.listSidecars(run),
     listRuns: async () => {
       const ids = new Set((await managedJobs()).map((job) => job.run_id));
       try {

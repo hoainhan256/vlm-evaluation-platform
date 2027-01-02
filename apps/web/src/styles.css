@@ -2490,6 +2490,302 @@ body { margin: 0; }
   border: 1px solid #e2e8f0;
 }
 
+/* Separated Detect History vs Benchmark History Hub */
+.app-shell .history-hub {
+  margin-bottom: 18px;
+  padding: 18px 20px;
+  background: #fff;
+  border-color: #dce2f4;
+}
+.history-hub-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.history-hub-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 1.08rem;
+  color: #172554;
+}
+.history-hub-title h2 .ui-icon { color: #634ce0; }
+.history-hub-sub {
+  margin: 0;
+  font-size: .85rem;
+  color: #52627d;
+}
+.history-collapse-btn {
+  flex: none;
+  padding: 6px 12px;
+  font-size: .8rem;
+}
+.history-hub-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e6eaf5;
+}
+.history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.history-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border: 1px solid #d7dcf0;
+  border-radius: 12px;
+  background: #f6f7fd;
+  color: #36415c;
+  font-size: .86rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.history-tab:hover {
+  border-color: #a99cf2;
+  background: #f0edff;
+}
+.history-tab.is-active {
+  border-color: #6f4ef6;
+  background: linear-gradient(135deg, #6f4ef6, #4b6bfb);
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(96, 80, 240, .22);
+}
+.history-tab-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .08);
+  font-size: .76rem;
+  font-variant-numeric: tabular-nums;
+}
+.history-tab.is-active .history-tab-count {
+  background: rgba(255, 255, 255, .24);
+  color: #fff;
+}
+.history-ready-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #d1fae5;
+  color: #065f46;
+  font-size: .72rem;
+  font-weight: 700;
+}
+.history-tab.is-active .history-ready-pill {
+  background: rgba(209, 250, 229, .95);
+  color: #065f46;
+}
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.history-filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .8rem;
+  font-weight: 600;
+  color: #4b5875;
+}
+.history-filter-field select {
+  min-width: 170px;
+  padding: 6px 10px;
+  font-size: .82rem;
+}
+.history-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.history-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border: 1px solid #e1e6f4;
+  border-radius: 12px;
+  background: #fbfcff;
+  transition: border-color 150ms, background-color 150ms, box-shadow 150ms;
+}
+.history-card:hover {
+  border-color: #c3c0f3;
+  background: #f6f5ff;
+}
+.history-card.is-selected {
+  border-color: #7655f7;
+  background: #f1eeff;
+  box-shadow: inset 3px 0 #7655f7;
+}
+.history-card.is-ready-highlight:not(.is-selected) {
+  border-color: #a7e3d6;
+  background: #f4fdf9;
+}
+.history-card-main {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.history-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.history-card-top kbd {
+  color: #64748b;
+  font-size: .74rem;
+}
+.history-card-title {
+  font-size: .95rem;
+  color: #172554;
+  overflow-wrap: anywhere;
+}
+.history-dot { color: #94a3b8; margin: 0 3px; }
+.history-card-meta {
+  margin: 0;
+  font-size: .82rem;
+  color: #52627d;
+}
+.history-state-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .73rem;
+  font-weight: 700;
+}
+.history-state-pill.is-done {
+  background: #e6f6ee;
+  color: #157347;
+  border: 1px solid #b6e3cd;
+}
+.history-state-pill.is-partial {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.history-state-pill.is-ready {
+  background: #cffafe;
+  color: #0e7490;
+  border: 1px solid #67e8f9;
+}
+.history-score-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #5b21b6;
+  font-size: .73rem;
+  font-weight: 650;
+}
+.history-sidecar-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.history-sidecar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid #d5dcf0;
+  border-radius: 999px;
+  background: #fff;
+  color: #3b4968;
+  font-size: .75rem;
+  cursor: pointer;
+}
+.history-sidecar-pill:hover {
+  border-color: #8b7bf1;
+  background: #f5f3ff;
+}
+.history-sidecar-pill.is-active {
+  border-color: #6f4ef6;
+  background: #6f4ef6;
+  color: #fff;
+}
+.history-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.history-viewing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #e9e4ff;
+  color: #4f37c2;
+  font-size: .78rem;
+  font-weight: 700;
+}
+.history-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.history-empty p { margin: 0; font-size: .88rem; color: #475569; }
+.results-detect-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-top: 14px;
+  padding: 12px 16px;
+  border: 1px solid #c5e7ef;
+  border-radius: 13px;
+  background: linear-gradient(110deg, #f3f0ff 0%, #eaf9fc 100%);
+}
+.results-detect-handoff strong { display: block; color: #172554; font-size: .92rem; }
+.results-detect-handoff p { margin: 2px 0 0; font-size: .83rem; color: #475569; }
+.results-detect-handoff button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+.monitor-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+.monitor-handoff-actions button, .monitor-handoff-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @keyframes pulse { 50% { opacity: .35; } }
 @keyframes route-enter { from { opacity: .75; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes surface-enter { from { opacity: .85; } to { opacity: 1; } }

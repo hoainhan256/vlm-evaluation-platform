@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
+import { classifyRunArchitecture, detectDatasetProfile } from '../../../shared/tasks.mjs';
 import { getJson } from './api';
 import { CaseDetail } from './components/CaseDetail';
 import { CaseList } from './components/CaseList';
 import { RunPicker } from './components/RunPicker';
+import { RunHistoryHub, hasDetectHistory } from './components/RunHistoryHub';
 import { MMHalDetect } from './components/MMHalDetect';
 import { DetectionSummary } from './components/DetectionSummary';
 import { UiIcon } from './components/UiIcon.jsx';
-import { HelpTooltip } from './components/HelpTooltip.jsx';
-import { TOOLTIPS } from './lib/tooltips.js';
 import { CASE_FILTERS, filterCases, pickDefaultCase, toCase } from './lib/cases';
 import { formatMetric } from './lib/format';
 import { readUrlState, writeUrlState } from './lib/url';
@@ -27,6 +26,7 @@ export function App({
   focusTarget = null,
   activeTasks = [],
   onActiveRunChange = null,
+  onOpenDetect = null,
 }) {
   const [initial] = useState(() => readUrlState());
   const [runs, setRuns] = useState(null);
@@ -40,7 +40,6 @@ export function App({
   const [detection, setDetection] = useState(null);
   const [detectViewBackend, setDetectViewBackend] = useState('');
   const [savedSidecars, setSavedSidecars] = useState([]);
-  const [archFilter, setArchFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [datasetFilter, setDatasetFilter] = useState('');
   const runUrlFor = useCallback((id, viewBackend = '') => {
@@ -51,7 +50,12 @@ export function App({
     getJson(runUrlFor(detectedId, detectViewBackend))
       .then((data) => setRun((current) => current?.run_id === detectedId ? data : current))
       .catch((err) => setError(err.message));
-  }, [runUrlFor, detectViewBackend]);
+    getJson('/api/runs')
+      .then(({ runs: allRuns }) => {
+        setRuns(detectMode ? allRuns.filter((item) => item.can_detect) : allRuns);
+      })
+      .catch(() => {});
+  }, [runUrlFor, detectViewBackend, detectMode]);
   const handleDetectState = useCallback((next) => {
     setDetection(next);
     if (next?.runId === runId && Array.isArray(next.savedSidecars)) {
@@ -84,11 +88,11 @@ export function App({
 
   useEffect(() => {
     if (!detectMode || !focusTarget?.runId) return;
-    setArchFilter('');
     setModelFilter('');
     setDatasetFilter('');
     setFilter('all');
     setError('');
+    setDetectViewBackend(focusTarget.backend ?? '');
     setRunId((current) => {
       if (current === focusTarget.runId) return current;
       setRun(null);
@@ -142,34 +146,40 @@ export function App({
   const canPreview = run?.source === 'worker'
     && (run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-'))
     && run.samples.some((sample) => sample.image_ref);
-  const canDetect = runs?.some((item) => item.run_id === run?.run_id && item.can_detect);
-  const archRuns = (runs ?? []).filter((item) => !archFilter || (item.architecture ?? classifyRunArchitecture(item)).group === archFilter);
-  const modelOptions = new Map(archRuns.map(({ model }) => [model.id, model.label]));
-  const modelRuns = archRuns.filter((item) => !modelFilter || item.model.id === modelFilter);
-  const datasetOptions = new Map(modelRuns.map(({ dataset }) => [dataset.id, dataset.id]));
+  const currentRunSummary = runs?.find((item) => item.run_id === run?.run_id) ?? null;
+  const canDetect = Boolean(currentRunSummary?.can_detect);
+  const modelRuns = (runs ?? []).filter((item) => !modelFilter || item.model.id === modelFilter);
   const visibleRuns = detectMode
     ? modelRuns.filter((item) => !datasetFilter || item.dataset.id === datasetFilter)
     : runs;
   const runArchitecture = run ? classifyRunArchitecture(run) : null;
 
-  function changeRun(nextRunId) {
-    if (nextRunId === runId) return;
+  function changeRun(nextRunId, nextBackend = '') {
+    if (nextRunId === runId) {
+      if (nextBackend !== detectViewBackend) setDetectViewBackend(nextBackend);
+      return;
+    }
     setError('');
     setRun(null);
     setCaseId('');
     setFilter('all');
-    setDetectViewBackend('');
+    setDetectViewBackend(nextBackend);
     setSavedSidecars([]);
     setRunId(nextRunId);
   }
 
-  function changeSelection(arch, model, dataset) {
-    setArchFilter(arch);
+  function sendRunToDetect(targetRunId) {
+    changeRun(targetRunId, '');
+    window.setTimeout(() => {
+      document.getElementById('detect-controls-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+  }
+
+  function changeFilterSelection(model, dataset) {
     setModelFilter(model);
     setDatasetFilter(dataset);
     const matching = runs.filter((item) =>
-      (!arch || (item.architecture ?? classifyRunArchitecture(item)).group === arch)
-      && (!model || item.model.id === model)
+      (!model || item.model.id === model)
       && (!dataset || item.dataset.id === dataset));
     if (!matching.some((item) => item.run_id === runId)) changeRun(matching[0]?.run_id ?? '');
   }
@@ -215,37 +225,16 @@ export function App({
         )}
 
         {detectMode && runs?.length > 0 && (
-          <div className="detect-filters">
-            <div className="run-select">
-              <span className="field-label-row">
-                <label htmlFor="detect-arch-filter">Kiến trúc phát hiện</label>
-                <HelpTooltip {...TOOLTIPS.architectureFilter} />
-              </span>
-              <select id="detect-arch-filter" value={archFilter} onChange={(event) => changeSelection(event.target.value, '', '')}>
-                <option value="">Tất cả ({runs.length})</option>
-                <option value="tri-jury">Tri-Jury v1 · Câu hỏi mở ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
-                <option value="hallusion">HallusionBench · Cặp ảnh nhị phân ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion').length})</option>
-                <option value="legacy">Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn ({runs.filter((item) => {
-                  const group = (item.architecture ?? classifyRunArchitecture(item)).group;
-                  return group !== 'tri-jury' && group !== 'hallusion';
-                }).length})</option>
-              </select>
-            </div>
-            <label className="run-select">
-              Mô hình
-              <select value={modelFilter} onChange={(event) => changeSelection(archFilter, event.target.value, '')}>
-                <option value="">Tất cả mô hình</option>
-                {[...modelOptions].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>
-            <label className="run-select">
-              Dataset
-              <select value={datasetFilter} onChange={(event) => changeSelection(archFilter, modelFilter, event.target.value)}>
-                <option value="">Tất cả dataset</option>
-                {[...datasetOptions].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>
-          </div>
+          <RunHistoryHub
+            runs={runs}
+            selectedRunId={runId}
+            selectedSidecarBackend={detectViewBackend}
+            modelFilter={modelFilter}
+            datasetFilter={datasetFilter}
+            onFilterChange={changeFilterSelection}
+            onSelectRun={changeRun}
+            onSendToDetect={sendRunToDetect}
+          />
         )}
         {run && (
           <>
@@ -290,6 +279,32 @@ export function App({
                   {run.benchmark.evaluated_samples} mẫu được chấm
                 </p>
               )}
+              {canDetect && onOpenDetect && (() => {
+                const prof = detectDatasetProfile(run);
+                const detectedAlready = hasDetectHistory(currentRunSummary);
+                const detectedCount = currentRunSummary?.detected_count ?? 0;
+                const outputs = run.progress?.outputs ?? 0;
+                return (
+                  <div className="results-detect-handoff">
+                    <div>
+                      <strong>{detectedAlready ? 'Đã có kết quả phát hiện ảo giác' : 'Sẵn sàng chuyển sang Detect ảo giác'}</strong>
+                      <p>
+                        {detectedAlready
+                          ? `Đã kiểm tra ${detectedCount}/${outputs} mẫu (${prof.label}). Mở trang Detect để xem chi tiết hoặc chạy thêm chế độ khác.`
+                          : `Lượt benchmark này đã có ${outputs} câu trả lời đầu ra. Hệ thống sẽ tự nhận diện và dùng ${prof.label}.`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className={detectedAlready ? 'secondary' : 'primary'}
+                      onClick={() => onOpenDetect(run.run_id)}
+                    >
+                      <UiIcon name="scanEye" size={16} />
+                      {detectedAlready ? 'Xem kết quả Detect →' : 'Chuyển sang Detect ảo giác →'}
+                    </button>
+                  </div>
+                );
+              })()}
             </section>}
 
             {detectMode && run.source === 'synthetic_demo' && (

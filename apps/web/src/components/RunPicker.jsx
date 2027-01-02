@@ -1,6 +1,7 @@
 import { classifyRunArchitecture } from '../../../../shared/tasks.mjs';
 import { HelpTooltip } from './HelpTooltip.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
+import { hasDetectHistory } from './RunHistoryHub.jsx';
 
 function optionText(item) {
   const arch = item.architecture ?? classifyRunArchitecture(item);
@@ -8,12 +9,8 @@ function optionText(item) {
 }
 
 export function RunPicker({ runs, value, onChange }) {
-  const triJuryRuns = runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury');
-  const hallusionRuns = runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion');
-  const legacyRuns = runs.filter((item) => {
-    const group = (item.architecture ?? classifyRunArchitecture(item)).group;
-    return group !== 'tri-jury' && group !== 'hallusion';
-  });
+  const detectedRuns = runs.filter(hasDetectHistory);
+  const benchmarkReadyRuns = runs.filter((item) => !hasDetectHistory(item));
 
   return (
     <div className="run-select">
@@ -22,23 +19,16 @@ export function RunPicker({ runs, value, onChange }) {
         <HelpTooltip {...TOOLTIPS.runPicker} tone="dark" />
       </span>
       <select id="run-picker-select" value={value} onChange={(event) => onChange(event.target.value)}>
-        {triJuryRuns.length > 0 && (
-          <optgroup label={`Tri-Jury v1 · Câu hỏi mở có ảnh (${triJuryRuns.length})`}>
-            {triJuryRuns.map((item) => (
+        {detectedRuns.length > 0 && (
+          <optgroup label={`Lịch sử chạy Detect · Đã có kết quả (${detectedRuns.length})`}>
+            {detectedRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}
           </optgroup>
         )}
-        {hallusionRuns.length > 0 && (
-          <optgroup label={`HallusionBench · Cặp ảnh nhị phân (${hallusionRuns.length})`}>
-            {hallusionRuns.map((item) => (
-              <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
-            ))}
-          </optgroup>
-        )}
-        {legacyRuns.length > 0 && (
-          <optgroup label={`Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn (${legacyRuns.length})`}>
-            {legacyRuns.map((item) => (
+        {benchmarkReadyRuns.length > 0 && (
+          <optgroup label={`Lịch sử Benchmark · Chưa Detect / Sẵn sàng (${benchmarkReadyRuns.length})`}>
+            {benchmarkReadyRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}
           </optgroup>

@@ -126,17 +126,26 @@ function App() {
     document.title = BASE_TITLE;
   }, [activeTasks, pausedTasks]);
 
+  const openRunInDetect = useCallback((targetRunId, backendName = null) => {
+    if (!targetRunId) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('run', targetRunId);
+    url.searchParams.delete('case');
+    url.searchParams.delete('filter');
+    window.history.replaceState(null, '', url);
+    setDetectFocus({ runId: targetRunId, backend: backendName, token: Date.now() });
+    go('detect');
+    window.setTimeout(() => {
+      document.getElementById('detect-controls-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 140);
+  }, [go]);
+
   const resumeTask = useCallback((task, { scrollOnly = false } = {}) => {
     if (!task) return;
     if (task.route === 'detect') {
       if (!scrollOnly) {
-        const url = new URL(window.location.href);
-        url.searchParams.set('run', task.run_id);
-        url.searchParams.delete('case');
-        url.searchParams.delete('filter');
-        window.history.replaceState(null, '', url);
-        setDetectFocus({ runId: task.run_id, backend: task.backend ?? null, token: Date.now() });
-        go('detect');
+        openRunInDetect(task.run_id, task.backend ?? null);
+        return;
       }
       window.setTimeout(() => {
         document.getElementById('detect-controls-heading')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -151,7 +160,7 @@ function App() {
         : document.querySelector('.job-detail');
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 100);
-  }, [go]);
+  }, [go, openRunInDetect]);
 
   const handleStopTask = useCallback(async (task) => {
     setBusyTaskId(task.id);
@@ -271,7 +280,10 @@ function App() {
         </div>
       )}
       {route.view === 'results' && (
-        <ResultsView onActiveRunChange={setCurrentRunId} />
+        <ResultsView
+          onActiveRunChange={setCurrentRunId}
+          onOpenDetect={openRunInDetect}
+        />
       )}
       {route.view === 'detect' && (
         <ResultsView
@@ -279,10 +291,18 @@ function App() {
           focusTarget={detectFocus}
           activeTasks={activeTasks}
           onActiveRunChange={setCurrentRunId}
+          onOpenDetect={openRunInDetect}
         />
       )}
       {route.view === 'create' && <CreateBenchmarkView backend={backend} onCreated={(job) => go('monitor', job.job_id)} />}
-      {route.view === 'monitor' && <MonitorView backend={backend} jobId={route.param} onSelect={(id) => go('monitor', id)} />}
+      {route.view === 'monitor' && (
+        <MonitorView
+          backend={backend}
+          jobId={route.param}
+          onSelect={(id) => go('monitor', id)}
+          onOpenDetect={openRunInDetect}
+        />
+      )}
       {route.view === 'detector-evaluation' && <DetectorEvaluation />}
     </div>
   );

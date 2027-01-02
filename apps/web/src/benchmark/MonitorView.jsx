@@ -237,7 +237,7 @@ function Results({ run }) {
   );
 }
 
-function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored, onJobsChanged }) {
+function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored, onJobsChanged, onOpenDetect }) {
   const [controlling, setControlling] = useState(false);
   const [controlError, setControlError] = useState('');
   const progress = summarizeProgress(job.progress);
@@ -365,9 +365,20 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         && canRetry && counts.completed > 0 && !counts.queued && !counts.running
         && <MMHalJudging key={`mmhal-judge-${run.run_id}`} run={run} backend={backend} onSaved={onScored} />}
       <Results run={run} />
-      {run?.source === 'worker' && (run.dataset.id === 'mmhal' || runSamples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)) && (
-        <p><a href={`?run=${encodeURIComponent(run.run_id)}#/results`}>{run.benchmark?.protocol === 'mmmu-pro-direct-v1'
-          ? 'Xem ảnh và đáp án từng mẫu' : 'Mở ảnh và kiểm tra từng mẫu'}</a></p>
+      {run?.source === 'worker' && counts.completed > 0 && (
+        <div className="monitor-handoff-actions">
+          {(run.dataset.id === 'mmhal' || runSamples.some((sample) => sample.metadata.hub_protocol && sample.image_ref)) && (
+            <a className="secondary" href={`?run=${encodeURIComponent(run.run_id)}#/results`}>
+              {run.benchmark?.protocol === 'mmmu-pro-direct-v1'
+                ? 'Xem ảnh và đáp án từng mẫu' : 'Mở ảnh và kết quả benchmark'}
+            </a>
+          )}
+          {onOpenDetect && (
+            <button type="button" className="primary" onClick={() => onOpenDetect(run.run_id)}>
+              <UiIcon name="scanEye" size={16} />Chuyển sang Detect ảo giác →
+            </button>
+          )}
+        </div>
       )}
       {run && runSamples.length > 0 && <SampleTable key={`sample-table-${run.run_id}`} samples={runSamples} />}
     </article>
@@ -389,7 +400,7 @@ function ResetControl({ backend, onDone }) {
   );
 }
 
-export function MonitorView({ backend, jobId, onSelect }) {
+export function MonitorView({ backend, jobId, onSelect, onOpenDetect = null }) {
   const [interval, setIntervalMs] = useState(FAST_MS);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState('');
@@ -464,7 +475,7 @@ export function MonitorView({ backend, jobId, onSelect }) {
         <div className="monitor-layout">
           <JobList jobs={jobs} selectedId={selected?.job_id} onSelect={onSelect} />
           {selected
-            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} onJobsChanged={() => { jobsPoll.refresh(); runPoll.refresh(); }} />
+            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} onJobsChanged={() => { jobsPoll.refresh(); runPoll.refresh(); }} onOpenDetect={onOpenDetect} />
             : <p className="notice notice-error" role="alert">Không tìm thấy job <code>{jobId}</code>. Chọn một job trong danh sách.</p>}
         </div>
       )}

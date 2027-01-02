@@ -10,17 +10,23 @@ import {
   isValidJobStatus,
 } from './job-contracts.js';
 
-function summary(run, pilot) {
+function summary(run, pilot, savedSidecars = []) {
   const { samples, ...details } = run;
   const detector_ids = [...new Set((samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
   const detected_count = (samples ?? []).filter((sample) => (sample.findings ?? []).length > 0).length;
   const dataset_profile = detectDatasetProfile(run);
   const architecture = classifyRunArchitecture({ ...details, detector_ids, detected_count, dataset_profile });
   const managedRun = run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-');
+  const compactSidecars = (savedSidecars ?? []).map(({ backend, detector_id, label, detected_count: count, total_count, updated_at }) => ({
+    backend, detector_id, label, detected_count: count, total_count, updated_at,
+  }));
+  const has_detect_history = detected_count > 0 || compactSidecars.some((item) => item.detected_count > 0);
   return {
     ...details,
     detector_ids,
     detected_count,
+    saved_sidecars: compactSidecars,
+    has_detect_history,
     dataset_profile,
     architecture,
     can_detect: Boolean(pilot && managedRun && canDetect(run)),
@@ -91,9 +97,12 @@ export function createApp(store, pilot = null, {
   // ====================================================
 
   app.get('/api/runs', async (_request, response) => {
-    response.json({
-      runs: [...await store.list(), ...await (pilot?.listRuns() ?? [])].map((run) => summary(run, pilot)),
-    });
+    const allRuns = [...await store.list(), ...await (pilot?.listRuns() ?? [])];
+    const runs = await Promise.all(allRuns.map(async (run) => {
+      const sidecars = pilot?.listSidecars ? await pilot.listSidecars(run).catch(() => []) : [];
+      return summary(run, pilot, sidecars);
+    }));
+    response.json({ runs });
   });
 
   app.get('/api/runs/:runId', async (request, response) => {

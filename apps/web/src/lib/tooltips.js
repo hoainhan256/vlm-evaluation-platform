@@ -275,22 +275,18 @@ export const TOOLTIPS = {
 
   runPicker: {
     label: 'Lượt chạy',
-    title: 'Chọn lượt benchmark đã lưu',
-    summary: 'Hệ thống tự phân tích bản chất dữ liệu của từng lượt chạy để chia vào đúng nhóm Detector — kể cả với dataset mới trên Hugging Face không mang tên MMHal hay HallusionBench.',
+    title: 'Phân loại Lịch sử Detect và Lịch sử Benchmark',
+    summary: 'Danh sách tách rõ 2 nhóm: các lượt đã có kết quả Detect ảo giác và các lượt Benchmark đã có đầu ra sẵn sàng chuyển sang Detect.',
     options: [
       {
-        name: 'Tri-Jury v1 · Câu hỏi mở có ảnh',
-        tag: 'Tự nhận diện câu hỏi mở',
-        when: 'MMHal-Bench và mọi dataset câu hỏi mở có ảnh tương tự (AMBER-gen, LLaVA-Bench, bộ tự tạo). Tự chạy Hội đồng 3 họ + GroundingDINO với GPU cục bộ, GPU Cloud hoặc API.',
+        name: 'Lịch sử chạy Detect (Đã có kết quả)',
+        tag: 'Xem / Chạy tiếp',
+        when: 'Mở lại các lượt đã phát hiện ảo giác để xem báo cáo, đối chiếu từng mẫu hoặc chạy tiếp các mẫu còn lại / thử chế độ khác.',
       },
       {
-        name: 'HallusionBench · Cặp ảnh nhị phân',
-        tag: 'Tự nhận diện cặp ảnh Yes/No',
-        when: 'HallusionBench và mọi dataset Yes/No có cấu trúc đối chứng cặp ảnh (pair_key / ảnh gốc vs ảnh sửa / mẫu v=0). Chạy 0% dùng đáp án chuẩn (D1 + D2 + OCR v2 + U5).',
-      },
-      {
-        name: 'Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn',
-        when: 'Các dataset trắc nghiệm (MMMU-Pro) hoặc Yes/No đơn lẻ có đáp án chuẩn (POPE, HOPE) dùng đối chiếu giao thức tức thì.',
+        name: 'Lịch sử Benchmark (Sẵn sàng Detect)',
+        tag: 'Chuyển sang Detect',
+        when: 'Các lượt benchmark đã sinh câu trả lời nhưng chưa detect. Chọn bất kỳ lượt nào — hệ thống tự nhận diện bản chất dữ liệu (Tri-Jury v1, HallusionBench hoặc tasks-v1).',
       },
     ],
   },
