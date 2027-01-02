@@ -276,42 +276,43 @@ export const TOOLTIPS = {
   runPicker: {
     label: 'Lượt chạy',
     title: 'Chọn lượt benchmark đã lưu',
-    summary: 'Danh sách được chia sẵn thành 3 nhóm: Kiến trúc Tri-Jury v1 (MMHal-Bench), Bộ phát hiện HallusionBench (D1+D2+OCR+U5) và Hệ thống cũ.',
+    summary: 'Hệ thống tự phân tích bản chất dữ liệu của từng lượt chạy để chia vào đúng nhóm Detector — kể cả với dataset mới trên Hugging Face không mang tên MMHal hay HallusionBench.',
     options: [
       {
-        name: 'Nhóm Kiến trúc Tri-Jury v1 (MMHal)',
-        tag: 'Câu hỏi mở',
-        when: 'Các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch kèm hộp tọa độ GroundingDINO. Hỗ trợ chạy GPU cục bộ, GPU Cloud (Kaggle/Colab) và Mô hình API.',
+        name: 'Tri-Jury v1 · Câu hỏi mở có ảnh',
+        tag: 'Tự nhận diện câu hỏi mở',
+        when: 'MMHal-Bench và mọi dataset câu hỏi mở có ảnh tương tự (AMBER-gen, LLaVA-Bench, bộ tự tạo). Tự chạy Hội đồng 3 họ + GroundingDINO với GPU cục bộ, GPU Cloud hoặc API.',
       },
       {
-        name: 'Nhóm Bộ phát hiện HallusionBench',
-        tag: 'D1 + D2 + OCR + U5',
-        when: 'Các lượt HallusionBench (cả lượt tạo trên web lẫn lượt hb-web-* trên đĩa) dùng bộ phát hiện xác suất không lộ đáp án chuẩn (0% GT leakage).',
+        name: 'HallusionBench · Cặp ảnh nhị phân',
+        tag: 'Tự nhận diện cặp ảnh Yes/No',
+        when: 'HallusionBench và mọi dataset Yes/No có cấu trúc đối chứng cặp ảnh (pair_key / ảnh gốc vs ảnh sửa / mẫu v=0). Chạy 0% dùng đáp án chuẩn (D1 + D2 + OCR v2 + U5).',
       },
       {
-        name: 'Nhóm Hệ thống cũ (tasks-v1)',
-        when: 'Các lượt benchmark nhị phân/trắc nghiệm khác (POPE, HOPE, MMMU-Pro) hoặc dữ liệu mẫu dùng cơ chế đối chiếu nhãn cũ.',
+        name: 'Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn',
+        when: 'Các dataset trắc nghiệm (MMMU-Pro) hoặc Yes/No đơn lẻ có đáp án chuẩn (POPE, HOPE) dùng đối chiếu giao thức tức thì.',
       },
     ],
   },
 
   architectureFilter: {
     label: 'Phân loại kiến trúc phát hiện',
-    title: 'Phân biệt các hệ thống Detector trong cùng nền tảng',
+    title: 'Cổng tự động nhận diện theo bản chất dữ liệu',
+    summary: 'Bạn không cần tự chọn loại detector: hệ thống tự đọc cấu trúc câu hỏi, cặp ảnh và đầu ra để định tuyến vào đúng kiến trúc phù hợp.',
     options: [
       {
-        name: 'Kiến trúc Tri-Jury v1 (MMHal)',
-        tag: 'Câu hỏi mở',
-        when: 'Lọc riêng các lượt MMHal-Bench dùng Hội đồng 3 họ đoản mạch (Qwen3-VL-4B + InternVL3.5-8B + DINO + Gemma-4 / Cloud GPU / API).',
+        name: 'Tri-Jury v1 (Câu hỏi mở có ảnh)',
+        tag: 'MMHal & dataset câu hỏi mở',
+        when: 'Tự áp dụng cho MMHal-Bench và bất kỳ dataset câu hỏi mở có ảnh nào (không có đáp án trắc nghiệm / không phải cặp Yes-No).',
       },
       {
-        name: 'Bộ phát hiện HallusionBench',
-        tag: 'D1 + D2 + OCR + U5',
-        when: 'Lọc riêng các lượt HallusionBench chạy bộ phát hiện xác suất single_sample / paired_audit kèm đối chứng cặp ảnh, OCR v2 và phân vùng U5.',
+        name: 'HallusionBench (Cặp ảnh nhị phân)',
+        tag: '0% dùng GT',
+        when: 'Tự áp dụng cho HallusionBench và bất kỳ dataset Yes/No nào có nhóm cặp ảnh đối chứng (pair_key) hoặc mẫu chỉ văn bản v=0.',
       },
       {
-        name: 'Hệ thống cũ',
-        when: 'Lọc các lượt chạy thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro) hoặc kết quả D03 phiên bản trước.',
+        name: 'Protocol tasks-v1',
+        when: 'Tự áp dụng cho dataset trắc nghiệm (A/B/C/D), Yes/No đơn lẻ có đáp án chuẩn (POPE, HOPE) hoặc bộ hỗn hợp.',
       },
     ],
   },

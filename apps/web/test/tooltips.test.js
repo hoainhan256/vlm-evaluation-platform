@@ -77,4 +77,30 @@ test('classifyRunArchitecture phân tách đúng kiến trúc Tri-Jury v1, Hallu
     detected_count: 0,
   });
   assert.equal(legacyDemo.group, 'legacy');
+
+  const unseenOpen = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'openbmb/AMBER-generative' },
+    progress: { outputs: 2 },
+    samples: [
+      { question: 'Describe this scene in detail.', image_ref: 'hub-images/hf-0000.png', reference: null, response: 'A red bus drives past a bakery.', metadata: { hub_protocol: 'inference' }, findings: [] },
+      { question: 'What is next to the table?', image_ref: 'hub-images/hf-0001.png', reference: 'A wooden chair.', response: 'There is a wooden chair beside the table.', metadata: { hub_protocol: 'inference' }, findings: [] },
+    ],
+  });
+  assert.equal(unseenOpen.group, 'tri-jury');
+  assert.equal(unseenOpen.profile.auto_detected, true);
+  assert.match(unseenOpen.badge, /Tự nhận diện/);
+
+  const unseenPaired = classifyRunArchitecture({
+    source: 'worker',
+    dataset: { id: 'customorg/MMVP-Pairs' },
+    progress: { outputs: 2 },
+    samples: [
+      { question: 'Is the clock showing 3:00?', image_ref: 'hub-images/hf-0000.png', reference: 'yes', response: 'Yes.', metadata: { pair_key: 'p1', hub_protocol: 'yes-no' }, findings: [] },
+      { question: 'Is the clock showing 3:00?', image_ref: 'hub-images/hf-0001.png', reference: 'no', response: 'Yes.', metadata: { pair_key: 'p1', hub_protocol: 'yes-no' }, findings: [] },
+    ],
+  });
+  assert.equal(unseenPaired.group, 'hallusion');
+  assert.equal(unseenPaired.profile.auto_detected, true);
+  assert.match(unseenPaired.badge, /Tự nhận diện/);
 });

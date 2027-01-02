@@ -18,6 +18,7 @@ import {
   TRI_JURY_PRESETS,
   TRI_JURY_SLOTS,
   deriveBackendFromSlots,
+  detectDatasetProfile,
   isHallusionBench,
   isMMHal,
   normalizeCloudPlatform,
@@ -1330,6 +1331,7 @@ export async function createLocalPilot(store, env = process.env, {
       mmhal_backends: MMHAL_BACKENDS,
       hallusion_backends: HALLUSION_BACKENDS,
       hallusion_summary: hallusion ? (state?.run_summary ?? null) : null,
+      dataset_profile: detectDatasetProfile(raw.run),
       api_defaults: {
         provider: GEMINI_DEFAULTS.provider,
         base_url: env.MMHAL_API_BASE_URL || GEMINI_DEFAULTS.base_url,

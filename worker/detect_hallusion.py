@@ -469,6 +469,29 @@ def run_hallusion_detection(
     else:
         # Degraded mode (Builder Call #3): run tier1 + d1 (+ optional OCR) without fabricating p_hallucination.
         contract_a_rows = [_bundle_sample_to_contract_a(bundle, s) for s in samples]
+        # For unseen paired-binary datasets that provide pair_key + distinct image_refs without explicit
+        # HallusionBench visual_input=1/2 tags, assign v=1 to the first image and v=2 to subsequent distinct
+        # images within each pair_key so D1 cross-image invariance runs automatically.
+        explicit_vis_pairs: set[str] = set()
+        for s, rec in zip(samples, contract_a_rows):
+            smeta = s.get("metadata") if isinstance(s.get("metadata"), Mapping) else {}
+            if smeta.get("visual_input") is not None and str(smeta.get("visual_input")).strip() in {"0", "1", "2"}:
+                explicit_vis_pairs.add(str(rec["pair_key"]))
+        pair_seen_imgs: dict[str, list[str]] = {}
+        for rec in contract_a_rows:
+            pk = str(rec["pair_key"])
+            if pk in explicit_vis_pairs or not rec.get("image_ref"):
+                continue
+            ref = str(rec["image_ref"])
+            seen = pair_seen_imgs.setdefault(pk, [])
+            if ref not in seen:
+                seen.append(ref)
+            idx = seen.index(ref)
+            if idx >= 1:
+                rec["visual_input"] = 2
+                rec["figure_key"] = f"{pk}-fig{idx + 1}"
+            else:
+                rec["figure_key"] = f"{pk}-fig1"
         tier1_by_sid = {r["sample_id"]: analyze_record(r) for r in contract_a_rows}
         d1_rows = detect_d1(contract_a_rows)
         d1_by_sid = _index_d1_by_sample(d1_rows)
@@ -597,6 +620,8 @@ def _sanitize_relative_ref(raw_ref: str) -> list[PurePosixPath]:
         raise ImageUnavailable("Path traversal rejected in HallusionBench image reference.")
     full = PurePosixPath(*parts)
     candidates = [full]
+    if parts[0] == "hub-images" and len(parts) > 1:
+        candidates.insert(0, PurePosixPath(*parts[1:]))
     prefix = ("datasets", "hallusionbench", "images")
     if tuple(parts[: len(prefix)]) == prefix and len(parts) > len(prefix):
         candidates.insert(0, PurePosixPath(*parts[len(prefix) :]))

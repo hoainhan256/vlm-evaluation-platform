@@ -2239,6 +2239,50 @@ body { margin: 0; }
   background: #ecfdf5;
   color: #065f46;
 }
+.auto-route-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  margin: 0 0 12px;
+  border-radius: 11px;
+  border: 1px solid #d7d4f2;
+  background: #f8f7ff;
+  font-size: .84rem;
+  color: #334155;
+}
+.auto-route-banner.is-tri-jury {
+  border-color: #c5e7ef;
+  background: linear-gradient(110deg, #f4f1ff 0%, #eefbfd 100%);
+}
+.auto-route-banner.is-hallusion {
+  border-color: #a7e3d6;
+  background: linear-gradient(110deg, #ecfdf5 0%, #eefbfd 100%);
+}
+.auto-route-banner.is-tasks-v1 {
+  border-color: #dce3ee;
+  background: #f8fafc;
+}
+.auto-route-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(118, 85, 247, .12);
+  color: #553cb8;
+  font-size: .74rem;
+  font-weight: 700;
+}
+.auto-route-banner.is-hallusion .auto-route-tag {
+  background: rgba(16, 185, 129, .14);
+  color: #065f46;
+}
+.auto-route-reason {
+  color: #475569;
+  line-height: 1.45;
+}
 .hallusion-audit {
   display: grid;
   gap: 12px;

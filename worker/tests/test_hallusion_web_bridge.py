@@ -397,6 +397,63 @@ class TestHallusionWebBridge(unittest.TestCase):
                     bundle, backend="single_sample", artifacts_dir=pack_dir, images_root=images_root
                 )
 
+    def test_unseen_paired_hub_dataset_infers_d1_pair_and_resolves_hub_images(self) -> None:
+        from worker.detect_hallusion import read_verified_hallusion_image, run_hallusion_detection
+
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            hub_dir = Path(tmp) / "hub-images"
+            hub_dir.mkdir(parents=True)
+            (hub_dir / "hf-0000.png").write_bytes(tiny_png)
+            (hub_dir / "hf-0001.png").write_bytes(tiny_png)
+            bundle = {
+                "schema_version": "1.0",
+                "run_id": "web-unseen-paired",
+                "source": "worker",
+                "status": "completed",
+                "progress": {"requested": 2, "outputs": 2},
+                "benchmark": None,
+                "model": {"id": "HuggingFaceTB/SmolVLM2-2.2B-Instruct", "label": "SmolVLM2", "revision": "rev1"},
+                "dataset": {"id": "customorg/MMVP-Contrast", "label": "MMVP Contrast", "revision": "sha256:test"},
+                "samples": [
+                    {
+                        "sample_id": "hf-0000",
+                        "question": "Is the butterfly facing left?",
+                        "image_ref": "hub-images/hf-0000.png",
+                        "reference": "yes",
+                        "response": "Yes.",
+                        "status": "completed",
+                        "evaluation": None,
+                        "findings": [],
+                        "metadata": {"pair_key": "pair-01", "hub_protocol": "yes-no"},
+                    },
+                    {
+                        "sample_id": "hf-0001",
+                        "question": "Is the butterfly facing left?",
+                        "image_ref": "hub-images/hf-0001.png",
+                        "reference": "no",
+                        "response": "Yes.",
+                        "status": "completed",
+                        "evaluation": None,
+                        "findings": [],
+                        "metadata": {"pair_key": "pair-01", "hub_protocol": "yes-no"},
+                    },
+                ],
+            }
+            img = read_verified_hallusion_image(bundle, "hf-0000", hub_dir)
+            self.assertEqual(img["content_type"], "image/png")
+
+            res = run_hallusion_detection(bundle, backend="paired_audit", artifacts_dir=None, images_root=hub_dir, enable_ocr=False)
+            self.assertEqual(len(res["rows"]), 2)
+            d1 = res["rows"][0]["audit"]["d1_pair"]
+            self.assertIsNotNone(d1)
+            self.assertEqual(d1["verdict"], "contradicted")
+            self.assertEqual(d1["invariant_flag"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

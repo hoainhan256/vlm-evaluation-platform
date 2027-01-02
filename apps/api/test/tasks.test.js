@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runPlan, planFor, mmhalType, isHallusionBench, HALLUSION_BACKENDS } from '../../../shared/tasks.mjs';
+import {
+  detectDatasetProfile,
+  runPlan,
+  planFor,
+  mmhalType,
+  isHallusionBench,
+  isMMHal,
+  HALLUSION_BACKENDS,
+} from '../../../shared/tasks.mjs';
 import { checkReferences } from '../src/protocol-detect.js';
 import { createPilotDetector, eligibleSample } from '../src/pilot-detect.js';
 import { createApp } from '../src/app.js';
@@ -461,6 +469,125 @@ test('hb-web-* disk runs work in STORAGE_MODE=fixture for /api/runs, /detect, an
   } finally {
     if (server) await new Promise((r) => server.close(r));
     if (pilot) await pilot.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Data-Profile Auto-Router routes unseen datasets by data nature without relying on dataset ID', async () => {
+  // 1. Unseen open-ended visual dataset -> auto-routed to Tri-Jury v1 with --tri-jury flag
+  const openRun = {
+    run_id: 'r-unseen-open',
+    source: 'worker',
+    dataset: { id: 'openbmb/AMBER-generative', label: 'AMBER Generative' },
+    model: { id: 'smolvlm2', revision: 'rev1' },
+    samples: [
+      { ...sample('Describe the objects in the street scene.', null, { hub_protocol: 'inference' }), sample_id: 'hf-0000', image_ref: 'hub-images/hf-0000.png', response: 'There is a red car next to a bicycle.', findings: [] },
+      { ...sample('What is the person holding?', 'An umbrella.', { hub_protocol: 'inference' }), sample_id: 'hf-0001', image_ref: 'hub-images/hf-0001.png', response: 'The person is holding a blue umbrella in the rain.', findings: [] },
+    ],
+  };
+  const openProfile = detectDatasetProfile(openRun);
+  assert.equal(openProfile.detector, 'tri-jury');
+  assert.equal(openProfile.profile, 'open-ended-visual');
+  assert.equal(openProfile.auto_detected, true);
+  assert.equal(isMMHal(openRun), true);
+  assert.equal(isHallusionBench(openRun), false);
+
+  // 2. Unseen paired-image Yes/No illusion dataset -> auto-routed to HallusionBench Detector (0% GT)
+  const pairedRun = {
+    run_id: 'r-unseen-paired',
+    source: 'worker',
+    dataset: { id: 'customorg/MMVP-Contrast', label: 'MMVP Contrast' },
+    model: { id: 'smolvlm2', revision: 'rev1' },
+    samples: [
+      { ...sample('Is the butterfly facing left?', 'yes', { pair_key: 'pair-01', hub_protocol: 'yes-no' }), sample_id: 'hf-0000', image_ref: 'hub-images/hf-0000.png', response: 'Yes.', findings: [] },
+      { ...sample('Is the butterfly facing left?', 'no', { pair_key: 'pair-01', hub_protocol: 'yes-no' }), sample_id: 'hf-0001', image_ref: 'hub-images/hf-0001.png', response: 'Yes.', findings: [] },
+    ],
+  };
+  const pairedProfile = detectDatasetProfile(pairedRun);
+  assert.equal(pairedProfile.detector, 'hallusion');
+  assert.equal(pairedProfile.profile, 'paired-binary-illusion');
+  assert.equal(pairedProfile.auto_detected, true);
+  assert.equal(isHallusionBench(pairedRun), true);
+  assert.equal(isMMHal(pairedRun), false);
+
+  // 3. Unseen single-image Yes/No with GT reference (POPE-like) -> tasks-v1 closed-binary
+  const singleBinRun = {
+    run_id: 'r-unseen-bin',
+    source: 'worker',
+    dataset: { id: 'customorg/Single-YN', label: 'Single YN' },
+    samples: [
+      { ...sample('Is there a dog in the image?', 'yes', { hub_protocol: 'yes-no' }), sample_id: 's1', image_ref: 'hub-images/hf-0000.png', response: 'Yes' },
+      { ...sample('Is there a bus in the image?', 'no', { hub_protocol: 'yes-no' }), sample_id: 's2', image_ref: 'hub-images/hf-0001.png', response: 'No' },
+    ],
+  };
+  assert.equal(detectDatasetProfile(singleBinRun).detector, 'tasks-v1');
+  assert.equal(detectDatasetProfile(singleBinRun).profile, 'closed-binary');
+
+  // 4. Unseen multiple-choice dataset -> tasks-v1 multiple-choice
+  const mcqRun = {
+    run_id: 'r-unseen-mcq',
+    source: 'worker',
+    dataset: { id: 'customorg/Science-MCQ', label: 'Science MCQ' },
+    samples: [
+      { ...sample('Which graph shows growth?', 'A', { options: ['Graph 1', 'Graph 2', 'Graph 3'] }), sample_id: 'm1', image_ref: 'hub-images/hf-0000.png', response: 'A' },
+    ],
+  };
+  assert.equal(detectDatasetProfile(mcqRun).detector, 'tasks-v1');
+  assert.equal(detectDatasetProfile(mcqRun).profile, 'multiple-choice');
+
+  // 5. End-to-end pilot-detect passes --tri-jury for unseen open-ended dataset and worker.detect_hallusion for unseen paired dataset
+  const root = await mkdtemp(join(tmpdir(), 'auto-route-'));
+  try {
+    const openBytes = Buffer.from(JSON.stringify(openRun));
+    await mkdir(join(root, openRun.run_id));
+    await writeFile(join(root, openRun.run_id, 'run-bundle.json'), openBytes);
+
+    const pairedBytes = Buffer.from(JSON.stringify(pairedRun));
+    await mkdir(join(root, pairedRun.run_id));
+    await writeFile(join(root, pairedRun.run_id, 'run-bundle.json'), pairedBytes);
+
+    const seenCalls = [];
+    const detector = createPilotDetector({
+      root,
+      invoke: async (args) => {
+        seenCalls.push(args);
+        if (args[1] === 'worker.detect_hallusion') {
+          return JSON.stringify({
+            detector_id: 'hallusion-detect-paired-v1',
+            model_id: 'smolvlm2',
+            model_revision: 'rev1',
+            hallusion_backend: 'paired_audit',
+            missing_inference_sample_ids: [],
+            run_summary: { detector_mode: 'paired_audit', degraded_mode: true },
+            rows: [
+              { sample_id: 'hf-0000', error: null, audit: { detector_mode: 'paired_audit', risk_band: 'excluded', degraded_mode: true }, findings: [{ detector_id: 'hallusion-detect-paired-v1', claim: 'D1 invariant', verdict: 'contradicted', evidence: 'Same Yes across pair' }] },
+              { sample_id: 'hf-0001', error: null, audit: { detector_mode: 'paired_audit', risk_band: 'excluded', degraded_mode: true }, findings: [{ detector_id: 'hallusion-detect-paired-v1', claim: 'D1 invariant', verdict: 'contradicted', evidence: 'Same Yes across pair' }] },
+            ],
+          });
+        }
+        return JSON.stringify({
+          detector_id: 'mmhal-tri-jury-v1',
+          model_id: 'tri-jury',
+          model_revision: 'rev',
+          missing_inference_sample_ids: [],
+          rows: [
+            { sample_id: 'hf-0000', error: null, audit: { outcome: 'supported', jury: { route: 'agree_clean', final_flag: false, tiebreaker_invoked: false } }, findings: [{ detector_id: 'mmhal-tri-jury-v1', claim: '[scene] red car', verdict: 'supported', evidence: 'Visible' }] },
+          ],
+        });
+      },
+    });
+
+    await detector.execute({ run: openRun, bytes: openBytes, fingerprint: createHash('sha256').update(openBytes).digest('hex') }, ['hf-0000']);
+    assert.equal(seenCalls[0][1], 'worker.detect_mmhal');
+    assert.ok(seenCalls[0].includes('--tri-jury'), 'Unseen open-ended dataset must pass --tri-jury to Python worker');
+    const openSidecar = JSON.parse(await readFile(join(root, openRun.run_id, 'd04-mmhal-tri-jury-v1.json'), 'utf8'));
+    assert.equal(openSidecar.detector_id, 'mmhal-tri-jury-v1');
+
+    await detector.execute({ run: pairedRun, bytes: pairedBytes, fingerprint: createHash('sha256').update(pairedBytes).digest('hex') }, ['hf-0000', 'hf-0001'], { backend: 'paired_audit' });
+    assert.equal(seenCalls[1][1], 'worker.detect_hallusion');
+    const pairedSidecar = JSON.parse(await readFile(join(root, pairedRun.run_id, 'd04-hallusion-detect-paired-v1.json'), 'utf8'));
+    assert.equal(pairedSidecar.detector_id, 'hallusion-detect-paired-v1');
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

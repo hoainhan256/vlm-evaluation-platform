@@ -199,8 +199,9 @@ def detect_mmhal(
     slot_api_models: dict[str, str] | None = None,
     cloud_config: dict | None = None,
     visual_mode: str = "local",
+    force_tri_jury: bool = False,
 ) -> dict:
-    grounded = is_mmhal(bundle)
+    grounded = bool(force_tri_jury or is_mmhal(bundle))
     if grounded:
         backend, method, model_id_str, model_rev_str, resolved_slot_modes = _resolve_mmhal_backend(
             mmhal_backend, api_config, slot_modes, cloud_config, slot_api_models,
@@ -510,6 +511,7 @@ def main() -> None:
     source.add_argument("--meta", type=Path)
     source.add_argument("--hub-images", type=Path)
     parser.add_argument("--tasks", type=Path)
+    parser.add_argument("--tri-jury", action="store_true", help="Force Tri-Jury v1 open-ended visual detector regardless of dataset ID.")
     parser.add_argument("--mmhal-backend", default="tri-jury", choices=("tri-jury", "tri-jury-api", "tri-jury-cloud"))
     parser.add_argument("--slot1-mode", default="", choices=("", "local", "cloud", "api"))
     parser.add_argument("--slot2-mode", default="", choices=("", "local", "cloud", "api"))
@@ -541,7 +543,7 @@ def main() -> None:
             model_id = "smolvlm2-2.2b-instruct"
             if os.environ.get("VLM_ENABLE_FAKE_MODELS") == "1" and meta.get("requested_model_id", "").startswith("fake-"):
                 model_id = "fake-ok"
-            if is_mmhal(bundle) or args.visual_mode != "local":
+            if args.tri_jury or is_mmhal(bundle) or args.visual_mode != "local":
                 adapter = None
             elif args.hub_images:
                 from worker.model_adapters.smolvlm2 import (
@@ -627,6 +629,7 @@ def main() -> None:
                 slot_api_models=slot_api_models,
                 cloud_config=cloud_config,
                 visual_mode=args.visual_mode,
+                force_tri_jury=bool(args.tri_jury),
             )
         print(json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, RuntimeError) as error:

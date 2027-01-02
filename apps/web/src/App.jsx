@@ -223,9 +223,9 @@ export function App({
               </span>
               <select id="detect-arch-filter" value={archFilter} onChange={(event) => changeSelection(event.target.value, '', '')}>
                 <option value="">Tất cả ({runs.length})</option>
-                <option value="tri-jury">Kiến trúc Tri-Jury v1 · MMHal ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
-                <option value="hallusion">Bộ phát hiện HallusionBench ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion').length})</option>
-                <option value="legacy">Hệ thống cũ ({runs.filter((item) => {
+                <option value="tri-jury">Tri-Jury v1 · Câu hỏi mở ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'tri-jury').length})</option>
+                <option value="hallusion">HallusionBench · Cặp ảnh nhị phân ({runs.filter((item) => (item.architecture ?? classifyRunArchitecture(item)).group === 'hallusion').length})</option>
+                <option value="legacy">Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn ({runs.filter((item) => {
                   const group = (item.architecture ?? classifyRunArchitecture(item)).group;
                   return group !== 'tri-jury' && group !== 'hallusion';
                 }).length})</option>
@@ -255,6 +255,11 @@ export function App({
                   <UiIcon name={runArchitecture.group === 'tri-jury' ? 'shield' : runArchitecture.group === 'hallusion' ? 'scanEye' : 'layers'} size={16} />
                   {runArchitecture.badge}
                 </span>
+                {runArchitecture.profile?.auto_detected && (
+                  <span className="auto-route-tag">
+                    <UiIcon name="sparkles" size={14} />Tự nhận diện theo dữ liệu
+                  </span>
+                )}
                 <span className="run-arch-note">{runArchitecture.note}</span>
               </div>
             )}

@@ -1,9 +1,235 @@
-export const isMMHal = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
-export const isHallusionBench = (run) => [
+export const isKnownMMHalId = (run) => ['mmhal', 'shengcao1006/mmhal-bench'].includes(run?.dataset?.id?.toLowerCase());
+export const isKnownHallusionId = (run) => [
   'hallusionbench',
   'lmms-lab-encoder/hallusionbench',
   'rayguan/hallusionbench',
 ].includes(run?.dataset?.id?.toLowerCase());
+
+function isShortYesNoResponse(text) {
+  const s = String(text ?? '').trim();
+  if (!s || s.length > 24) return false;
+  return /^(?:yes|no|có|không)(?:[\s.,!?]|$)/i.test(s);
+}
+
+function isYesNoPrompt(question) {
+  const q = String(question ?? '').normalize('NFC').toLowerCase().trim();
+  return /\b(?:answer (?:with )?yes or no|yes or no)\b/.test(q)
+    || /^(?:is|are|does|do|can|could|has|have|was|were|did)\b/.test(q);
+}
+
+function isFreeformResponse(text) {
+  const s = String(text ?? '').trim();
+  if (!s || isShortYesNoResponse(s)) return false;
+  if (/^[A-J](?:[.)])?$/i.test(s)) return false;
+  return s.split(/\s+/).length >= 5 || s.length >= 32;
+}
+
+const _profileCache = new WeakMap();
+
+/**
+ * Automatically classify a run's dataset nature (open-ended visual QA, paired binary
+ * contrast/illusion, or structured closed/mixed protocol) so unseen datasets route
+ * to the right detector without requiring manual user selection.
+ */
+export function detectDatasetProfile(run) {
+  if (!run) {
+    return {
+      detector: 'tasks-v1',
+      profile: 'mixed-protocol',
+      label: 'Giao thức mặc định (tasks-v1)',
+      auto_detected: false,
+      reason: 'Chưa có thông tin lượt chạy.',
+      stats: null,
+    };
+  }
+  const samples = Array.isArray(run.samples) ? run.samples : [];
+  if (!samples.length && run.dataset_profile?.detector) {
+    return run.dataset_profile;
+  }
+
+  const datasetId = String(run.dataset?.id ?? '').toLowerCase();
+  const n = samples.length;
+  const cacheSig = `${datasetId}|${run.source ?? ''}|${n}|${samples[0]?.sample_id ?? ''}|${samples[0]?.question ?? ''}|${samples[0]?.reference ?? ''}|${samples[n - 1]?.sample_id ?? ''}`;
+  if (typeof run === 'object') {
+    const cached = _profileCache.get(run);
+    if (cached && cached.sig === cacheSig) return cached.value;
+  }
+  const remember = (value) => {
+    if (typeof run === 'object') _profileCache.set(run, { sig: cacheSig, value });
+    return value;
+  };
+  const knownMMHal = isKnownMMHalId(run);
+  const knownHallusion = isKnownHallusionId(run);
+  const isDemoFixture = run.source === 'synthetic_demo' || /^demo-/.test(datasetId);
+  let imgCount = 0;
+  let choiceCount = 0;
+  let binaryRefCount = 0;
+  let binaryLikeCount = 0;
+  let openVisualCount = 0;
+  let freeformVisualCount = 0;
+  let v0Count = 0;
+  let vLevelCount = 0;
+  let pairKeyCount = 0;
+  let mmhalProtoCount = 0;
+  let hallusionProtoCount = 0;
+
+  const pairImages = new Map();
+  const pairVisLevels = new Map();
+
+  for (const s of samples) {
+    const meta = s.metadata ?? {};
+    const hasImg = Boolean(s.image_ref);
+    if (hasImg) imgCount += 1;
+
+    const proto = String(meta.hub_protocol ?? '').toLowerCase();
+    if (proto === 'mmhal') mmhalProtoCount += 1;
+    if (proto === 'hallusionbench') hallusionProtoCount += 1;
+
+    const hasOptions = Array.isArray(meta.options) && meta.options.length >= 2;
+    if (hasOptions) choiceCount += 1;
+
+    const hasBinRef = Boolean(binaryLabel(s));
+    if (hasBinRef) binaryRefCount += 1;
+
+    const rawVis = meta.visual_input;
+    const visStr = rawVis === undefined || rawVis === null ? '' : String(rawVis).trim();
+    const hasVisLevel = ['0', '1', '2'].includes(visStr);
+    if (hasVisLevel) vLevelCount += 1;
+    if (visStr === '0' || (!hasImg && (knownHallusion || proto === 'hallusionbench'))) v0Count += 1;
+
+    const isBinLike = hasBinRef
+      || proto === 'yes-no'
+      || proto === 'pope'
+      || proto === 'hallusionbench'
+      || (isYesNoPrompt(s.question) && (!s.response?.trim() || isShortYesNoResponse(s.response)))
+      || isShortYesNoResponse(s.response);
+    if (isBinLike) binaryLikeCount += 1;
+
+    if (hasImg && !hasOptions && !hasBinRef) {
+      openVisualCount += 1;
+    }
+    if (hasImg && !hasOptions && isFreeformResponse(s.response)) {
+      freeformVisualCount += 1;
+    }
+
+    if (meta.pair_key != null && String(meta.pair_key).trim() !== '') {
+      const pk = String(meta.pair_key).trim();
+      pairKeyCount += 1;
+      if (!pairImages.has(pk)) pairImages.set(pk, new Set());
+      pairImages.get(pk).add(s.image_ref ? String(s.image_ref) : '__no_image__');
+      if (!pairVisLevels.has(pk)) pairVisLevels.set(pk, new Set());
+      if (hasVisLevel) pairVisLevels.get(pk).add(visStr);
+    }
+  }
+
+  let pairedContrastGroups = 0;
+  for (const [pk, imgs] of pairImages.entries()) {
+    const visSet = pairVisLevels.get(pk);
+    if (imgs.size >= 2 || (visSet && visSet.size >= 2)) {
+      pairedContrastGroups += 1;
+    }
+  }
+
+  const stats = n > 0 ? {
+    total: n,
+    images: imgCount,
+    v0: v0Count,
+    paired_groups: pairedContrastGroups,
+    open_visual: openVisualCount,
+    binary: binaryLikeCount,
+    binary_ref: binaryRefCount,
+    choice: choiceCount,
+  } : null;
+
+  const choiceRatio = n > 0 ? choiceCount / n : 0;
+  const binaryLikeRatio = n > 0 ? binaryLikeCount / n : 0;
+  const binaryRefRatio = n > 0 ? binaryRefCount / n : 0;
+  const openVisualRatio = n > 0 ? openVisualCount / n : 0;
+  const freeformVisualRatio = n > 0 ? freeformVisualCount / n : 0;
+  const vLevelRatio = n > 0 ? vLevelCount / n : 0;
+  const pairKeyRatio = n > 0 ? pairKeyCount / n : 0;
+  const mmhalProtoRatio = n > 0 ? mmhalProtoCount / n : 0;
+  const hallusionProtoRatio = n > 0 ? hallusionProtoCount / n : 0;
+
+  // 1. HallusionBench or unseen paired-image Yes/No illusion dataset (0% GT)
+  const inferredPairedIllusion = !isDemoFixture && n > 0 && choiceRatio < 0.3 && (
+    hallusionProtoRatio >= 0.5
+    || (
+      binaryLikeRatio >= 0.6
+      && (pairedContrastGroups > 0 || (vLevelRatio >= 0.5 && pairKeyRatio >= 0.5) || (v0Count > 0 && imgCount > 0))
+    )
+  );
+  if (knownHallusion || inferredPairedIllusion) {
+    return remember({
+      detector: 'hallusion',
+      profile: 'paired-binary-illusion',
+      label: 'Nhị phân đối chứng cặp ảnh (HallusionBench)',
+      auto_detected: !knownHallusion,
+      reason: knownHallusion
+        ? (n > 0
+          ? `Nhận diện bộ HallusionBench (${n} mẫu: ${imgCount} có ảnh, ${v0Count} chỉ văn bản v=0) → tự dùng HallusionBench Detector (0% dùng GT).`
+          : 'Nhận diện bộ HallusionBench → tự dùng HallusionBench Detector (D1 + D2 + OCR v2, 0% dùng GT).')
+        : `Tự nhận diện theo bản chất dữ liệu: ${binaryLikeCount}/${n} mẫu nhị phân Yes/No có cấu trúc đối chứng cặp ảnh (${pairedContrastGroups} nhóm cặp${v0Count > 0 ? `, ${v0Count} mẫu v=0` : ''}) → tự dùng HallusionBench Detector (0% dùng GT).`,
+      stats,
+    });
+  }
+
+  // 2. MMHal-Bench or unseen open-ended visual QA dataset -> Tri-Jury v1
+  const inferredOpenVisual = !isDemoFixture && n > 0 && imgCount > 0 && choiceRatio < 0.3 && (
+    mmhalProtoRatio >= 0.5
+    || openVisualRatio >= 0.75
+    || (binaryRefCount === 0 && freeformVisualRatio >= 0.75)
+  );
+  if (knownMMHal || inferredOpenVisual) {
+    return remember({
+      detector: 'tri-jury',
+      profile: 'open-ended-visual',
+      label: 'Câu hỏi mở có ảnh (Tri-Jury v1)',
+      auto_detected: !knownMMHal,
+      reason: knownMMHal
+        ? (n > 0
+          ? `Nhận diện bộ MMHal-Bench (${n} mẫu câu hỏi mở có ảnh) → tự dùng Hội đồng 3 họ Tri-Jury v1 + GroundingDINO.`
+          : 'Nhận diện bộ MMHal-Bench → tự dùng Hội đồng 3 họ Tri-Jury v1 + GroundingDINO.')
+        : `Tự nhận diện theo bản chất dữ liệu: ${openVisualCount || freeformVisualCount}/${n} mẫu câu hỏi mở có ảnh (không có trắc nghiệm / cặp Yes-No) → tự dùng Hội đồng 3 họ Tri-Jury v1.`,
+      stats,
+    });
+  }
+
+  // 3. Structured closed-form (multiple-choice, single-image Yes/No with reference) or mixed
+  if (choiceRatio >= 0.5) {
+    return remember({
+      detector: 'tasks-v1',
+      profile: 'multiple-choice',
+      label: 'Trắc nghiệm nhiều lựa chọn (tasks-v1)',
+      auto_detected: true,
+      reason: `Tự nhận diện theo bản chất dữ liệu: ${choiceCount}/${n} mẫu trắc nghiệm (A/B/C/D) → dùng bộ kiểm tra giao thức tasks-v1.`,
+      stats,
+    });
+  }
+  if (binaryRefRatio >= 0.5) {
+    return remember({
+      detector: 'tasks-v1',
+      profile: 'closed-binary',
+      label: 'Nhị phân Yes/No đơn lẻ có nhãn chuẩn (tasks-v1)',
+      auto_detected: true,
+      reason: `Tự nhận diện theo bản chất dữ liệu: ${binaryRefCount}/${n} mẫu Yes/No đơn lẻ có đáp án chuẩn (không có cặp ảnh sửa đổi) → dùng bộ kiểm tra đối chiếu tasks-v1.`,
+      stats,
+    });
+  }
+  return remember({
+    detector: 'tasks-v1',
+    profile: 'mixed-protocol',
+    label: 'Hỗn hợp / Giao thức đối chiếu (tasks-v1)',
+    auto_detected: false,
+    reason: n > 0
+      ? `Dữ liệu hỗn hợp hoặc dữ liệu mẫu (${n} mẫu) → tự tách từng câu theo planFor trong tasks-v1.`
+      : 'Dùng bộ định tuyến từng câu hỏi theo tasks-v1.',
+    stats,
+  });
+}
+
+export const isMMHal = (run) => detectDatasetProfile(run).detector === 'tri-jury';
+export const isHallusionBench = (run) => detectDatasetProfile(run).detector === 'hallusion';
 
 export const HALLUSION_BACKENDS = [
   {
@@ -30,8 +256,9 @@ export const HALLUSION_RISK_ZONES = {
 
 export function classifyRunArchitecture(run) {
   if (!run) {
-    return { group: 'legacy', tone: 'legacy', badge: 'Hệ thống cũ', note: '' };
+    return { group: 'legacy', tone: 'legacy', badge: 'Hệ thống cũ', note: '', profile: null };
   }
+  const profile = detectDatasetProfile(run);
   const detectorIds = Array.isArray(run.detector_ids)
     ? run.detector_ids
     : [...new Set((run.samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
@@ -55,8 +282,9 @@ export function classifyRunArchitecture(run) {
       tone: 'tri-jury',
       badge: `Tri-Jury v1 · ${modeLabel}`,
       short: `Tri-Jury v1 (${modeLabel} · ${detectedCount}/${totalOutputs})`,
-      note: 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ / GPU Cloud / API).',
+      note: profile.reason || 'Đang dùng kiến trúc Hội đồng 3 họ đoản mạch mới (Qwen3-VL-4B + InternVL3.5-8B + DINO + phân xử cục bộ / GPU Cloud / API).',
       detected_count: detectedCount,
+      profile,
     };
   }
 
@@ -73,8 +301,9 @@ export function classifyRunArchitecture(run) {
       tone: 'hallusion',
       badge: `HallusionBench · ${modeLabel}`,
       short: `HallusionBench (${modeLabel} · ${detectedCount}/${totalOutputs})`,
-      note: 'Đang dùng bộ phát hiện ảo giác HallusionBench (D1 đối chứng cặp ảnh + D2 xác suất + OCR v2 + phân vùng U5, 0% dùng GT).',
+      note: profile.reason || 'Đang dùng bộ phát hiện ảo giác HallusionBench (D1 đối chứng cặp ảnh + D2 xác suất + OCR v2 + phân vùng U5, 0% dùng GT).',
       detected_count: detectedCount,
+      profile,
     };
   }
 
@@ -86,6 +315,7 @@ export function classifyRunArchitecture(run) {
       short: 'Hệ thống cũ · Dữ liệu mẫu',
       note: 'Dữ liệu giả lập của giao diện cũ để thử hiển thị.',
       detected_count: detectedCount,
+      profile,
     };
   }
 
@@ -97,28 +327,31 @@ export function classifyRunArchitecture(run) {
       short: `Hệ thống cũ · D03 cũ (${detectedCount}/${totalOutputs})`,
       note: 'Kết quả detect từ phiên bản detector MMHal trước khi chốt kiến trúc Tri-Jury v1.',
       detected_count: detectedCount,
+      profile,
     };
   }
 
-  if (isMMHal(run) && run.source === 'worker') {
+  if (profile.detector === 'tri-jury' && run.source === 'worker') {
     return {
       group: 'tri-jury',
       tone: 'tri-jury-ready',
-      badge: 'Tri-Jury v1 · Chưa chạy',
-      short: 'Tri-Jury v1 (chưa chạy Detect)',
-      note: 'Lượt MMHal-Bench hỗ trợ kiến trúc Tri-Jury v1 mới, nhưng chưa có kết quả Detect của Tri-Jury v1.',
+      badge: profile.auto_detected ? 'Tri-Jury v1 · Tự nhận diện' : 'Tri-Jury v1 · Chưa chạy',
+      short: profile.auto_detected ? 'Tri-Jury v1 (tự nhận diện · chưa chạy)' : 'Tri-Jury v1 (chưa chạy Detect)',
+      note: profile.reason,
       detected_count: detectedCount,
+      profile,
     };
   }
 
-  if (isHallusionBench(run) && run.source === 'worker') {
+  if (profile.detector === 'hallusion' && run.source === 'worker') {
     return {
       group: 'hallusion',
       tone: 'hallusion-ready',
-      badge: 'HallusionBench · Chưa chạy',
-      short: 'HallusionBench (chưa chạy Detect)',
-      note: 'Lượt HallusionBench hỗ trợ bộ phát hiện ảo giác chuyên biệt (single_sample / paired_audit), nhưng chưa chạy Detect.',
+      badge: profile.auto_detected ? 'HallusionBench · Tự nhận diện' : 'HallusionBench · Chưa chạy',
+      short: profile.auto_detected ? 'HallusionBench (tự nhận diện · chưa chạy)' : 'HallusionBench (chưa chạy Detect)',
+      note: profile.reason,
       detected_count: detectedCount,
+      profile,
     };
   }
 
@@ -127,8 +360,9 @@ export function classifyRunArchitecture(run) {
     tone: 'legacy',
     badge: detectedCount > 0 ? 'Hệ thống cũ · tasks-v1' : 'Hệ thống cũ',
     short: detectedCount > 0 ? `Hệ thống cũ · tasks-v1 (${detectedCount}/${totalOutputs})` : 'Hệ thống cũ',
-    note: 'Lượt thuộc bộ giao thức đối chiếu nhãn/trắc nghiệm cũ (POPE, HOPE, MMMU-Pro).',
+    note: profile.reason,
     detected_count: detectedCount,
+    profile,
   };
 }
 export const mainLabels = { correct: 'Đúng ý chính', wrong: 'Sai ý chính', incomplete: 'Thiếu ý', unclear: 'Chưa rõ ý chính' };

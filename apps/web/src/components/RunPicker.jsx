@@ -23,21 +23,21 @@ export function RunPicker({ runs, value, onChange }) {
       </span>
       <select id="run-picker-select" value={value} onChange={(event) => onChange(event.target.value)}>
         {triJuryRuns.length > 0 && (
-          <optgroup label={`Kiến trúc Tri-Jury v1 · MMHal (${triJuryRuns.length})`}>
+          <optgroup label={`Tri-Jury v1 · Câu hỏi mở có ảnh (${triJuryRuns.length})`}>
             {triJuryRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}
           </optgroup>
         )}
         {hallusionRuns.length > 0 && (
-          <optgroup label={`Bộ phát hiện HallusionBench · D1+D2+OCR+U5 (${hallusionRuns.length})`}>
+          <optgroup label={`HallusionBench · Cặp ảnh nhị phân (${hallusionRuns.length})`}>
             {hallusionRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}
           </optgroup>
         )}
         {legacyRuns.length > 0 && (
-          <optgroup label={`Hệ thống cũ · Giao thức đối chiếu cũ (${legacyRuns.length})`}>
+          <optgroup label={`Protocol tasks-v1 · Trắc nghiệm / Nhị phân đơn (${legacyRuns.length})`}>
             {legacyRuns.map((item) => (
               <option key={item.run_id} value={item.run_id}>{optionText(item)}</option>
             ))}

@@ -2,6 +2,7 @@ import { checkReferences } from './protocol-detect.js';
 import {
   deriveBackendFromSlots,
   isHallusionBench,
+  isKnownMMHalId,
   isMMHal,
   normalizeCloudPlatform,
   normalizeExecutionMode,
@@ -404,6 +405,7 @@ export function createPilotDetector({ root, invoke }) {
           const extraEnv = {};
           const invokeOpts = { maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) };
           if (mmhalRun) {
+            if (!isKnownMMHalId(run)) extraArgs.push('--tri-jury');
             if (backend !== 'tri-jury') extraArgs.push('--mmhal-backend', backend);
             if (hasSlots) {
               extraArgs.push('--slot1-mode', slotModes.v10, '--slot2-mode', slotModes.internvl, '--slot3-mode', slotModes.gemma4);

@@ -1,7 +1,7 @@
 
 import express from 'express';
 import { readFile } from 'node:fs/promises';
-import { classifyRunArchitecture } from '../../../shared/tasks.mjs';
+import { classifyRunArchitecture, detectDatasetProfile } from '../../../shared/tasks.mjs';
 import { createCloudGpuRouter } from './cloud-gpu.js';
 import { createHuggingFaceRouter } from './hugging-face.js';
 import { canDetect } from './pilot-detect.js';
@@ -14,12 +14,14 @@ function summary(run, pilot) {
   const { samples, ...details } = run;
   const detector_ids = [...new Set((samples ?? []).flatMap((sample) => (sample.findings ?? []).map((item) => item.detector_id)).filter(Boolean))];
   const detected_count = (samples ?? []).filter((sample) => (sample.findings ?? []).length > 0).length;
-  const architecture = classifyRunArchitecture({ ...details, detector_ids, detected_count });
+  const dataset_profile = detectDatasetProfile(run);
+  const architecture = classifyRunArchitecture({ ...details, detector_ids, detected_count, dataset_profile });
   const managedRun = run.run_id.startsWith('web-') || run.run_id.startsWith('hb-web-');
   return {
     ...details,
     detector_ids,
     detected_count,
+    dataset_profile,
     architecture,
     can_detect: Boolean(pilot && managedRun && canDetect(run)),
   };

@@ -7,6 +7,7 @@ import {
   TRI_JURY_PRESETS,
   TRI_JURY_SLOTS,
   deriveBackendFromSlots,
+  detectDatasetProfile,
   isHallusionBench,
   isMMHal,
   labels,
@@ -91,6 +92,7 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const seenResult = useRef('');
   const syncedJobId = useRef('');
+  const localProfile = detectDatasetProfile(run);
   const mmhal = isMMHal(run);
   const hallusion = isHallusionBench(run);
 
@@ -326,6 +328,20 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
         {mmhal && <span className="chip detect-method-chip">{selectedBackendMeta.detector_id}</span>}
         {hallusion && <span className="chip detect-method-chip is-hallusion">{selectedHallusionMeta.detector_id}</span>}
       </div>
+
+      {(() => {
+        const activeProfile = data?.dataset_profile ?? localProfile;
+        return activeProfile?.reason ? (
+          <div className={`auto-route-banner is-${activeProfile.detector}`}>
+            <span className="auto-route-tag">
+              <UiIcon name="sparkles" size={14} />
+              {activeProfile.auto_detected ? 'Tự động nhận diện dữ liệu' : 'Định tuyến tự động'}
+            </span>
+            <strong>{activeProfile.label}</strong>
+            <span className="auto-route-reason">{activeProfile.reason}</span>
+          </div>
+        ) : null;
+      })()}
 
       {mmhal ? (
         <>
