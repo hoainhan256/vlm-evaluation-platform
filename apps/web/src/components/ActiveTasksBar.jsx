@@ -1,5 +1,6 @@
 import { UiIcon } from './UiIcon.jsx';
 import {
+  estimateTaskEta,
   formatElapsed,
   getActivityPhaseLabel,
   getActivityProgress,
@@ -60,6 +61,16 @@ export function ActiveTasksBar({
         const { total, completed, percent, indeterminate } = getActivityProgress(task);
         const viewingThis = isViewingActivityTask(task, { currentView, currentParam, currentRunId });
         const elapsed = formatElapsed(task.started_at, nowMs);
+        const eta = estimateTaskEta({
+          taskKey: task.id,
+          completed,
+          total,
+          startedAt: task.started_at,
+          nowMs,
+          phase: task.phase,
+          status: task.status,
+          cloudLive: task.cloud_live,
+        });
         const kaggleInfo = getKagglePhaseBadge(task.phase, task.cloud_live);
         const phaseLabel = getActivityPhaseLabel(task);
         const href = getActivityTargetHref(task);
@@ -99,10 +110,22 @@ export function ActiveTasksBar({
                       {elapsed}
                     </span>
                   )}
+                  {eta && (
+                    <span
+                      className={`active-task-eta is-${eta.state}`}
+                      title={eta.detail}
+                    >
+                      {eta.short}
+                      {eta.state === 'ready' && eta.finishAtText ? ` (xong ~${eta.finishAtText})` : ''}
+                    </span>
+                  )}
                 </div>
                 <p className="active-task-sub">{task.subtitle}</p>
                 <p className="active-task-phase">
                   <span>{phaseLabel}</span>
+                  {eta?.state === 'ready' && eta.speedText && (
+                    <span className="active-task-batch-hint"> · Tốc độ {eta.speedText}</span>
+                  )}
                   {batchHint && <span className="active-task-batch-hint"> · {batchHint}</span>}
                 </p>
               </div>

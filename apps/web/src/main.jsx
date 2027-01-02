@@ -11,6 +11,7 @@ import { ActiveTasksBar } from './components/ActiveTasksBar.jsx';
 import { UiIcon } from './components/UiIcon.jsx';
 import {
   ACTIVITY_REFRESH_EVENT,
+  estimateTaskEta,
   formatElapsed,
   getActivityControlTargetId,
   getActivityProgress,
@@ -210,6 +211,18 @@ function App() {
   const primaryTask = activeTasks[0] ?? pausedTasks[0] ?? null;
   const primaryIsPaused = primaryTask?.status === 'paused';
   const primaryElapsed = primaryTask && !primaryIsPaused ? formatElapsed(primaryTask.started_at, nowMs) : '';
+  const primaryEta = primaryTask && !primaryIsPaused
+    ? estimateTaskEta({
+      taskKey: primaryTask.id,
+      completed: primaryTask.completed,
+      total: primaryTask.total,
+      startedAt: primaryTask.started_at,
+      nowMs,
+      phase: primaryTask.phase,
+      status: primaryTask.status,
+      cloudLive: primaryTask.cloud_live,
+    })
+    : null;
   const primaryHref = primaryTask ? getActivityTargetHref(primaryTask) : '#';
   const showRail = activeTasks.length > 0 || pausedTasks.length > 0 || Boolean(activityError);
 
@@ -251,7 +264,9 @@ function App() {
               </span>
               <strong className="sidebar-active-title">{primaryTask.title}</strong>
               <span className="sidebar-active-meta">
-                {primaryTask.completed}/{primaryTask.total} mẫu{primaryElapsed ? ` · ${primaryElapsed}` : ''}
+                {primaryTask.completed}/{primaryTask.total} mẫu
+                {primaryElapsed ? ` · ${primaryElapsed}` : ''}
+                {primaryEta?.state === 'ready' ? ` · ${primaryEta.short}` : ''}
               </span>
               <span className="sidebar-active-cta">
                 {primaryIsPaused ? 'Mở để tiếp tục →' : 'Mở trang lượt đang chạy →'}

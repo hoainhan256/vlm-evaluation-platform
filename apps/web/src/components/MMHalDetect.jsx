@@ -21,7 +21,7 @@ import { UiIcon } from './UiIcon.jsx';
 import { HelpTooltip } from './HelpTooltip.jsx';
 import { CloudGpuPanel } from './CloudGpuPanel.jsx';
 import { TOOLTIPS } from '../lib/tooltips.js';
-import { formatElapsed, getKagglePhaseBadge, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
+import { estimateTaskEta, formatElapsed, getKagglePhaseBadge, notifyActivityChanged, requestResumeTask, requestStopTask } from '../lib/activity.js';
 
 async function requestDetection(runId, selection, query = '') {
   const url = `/api/runs/${encodeURIComponent(runId)}/detect${query ? `?${query}` : ''}`;
@@ -657,13 +657,23 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
             const done = job.result?.attempted_count ?? 0;
             const pct = total > 0 ? Math.round((done / total) * 100) : 0;
             const indeterminate = total === 0 || done === 0;
+            const eta = estimateTaskEta({
+              taskKey: job.job_id,
+              completed: done,
+              total,
+              startedAt: job.started_at ?? job.created_at,
+              nowMs,
+              phase: job.phase,
+              status: job.status,
+              cloudLive: job.cloud_live,
+            });
             const jobSlots = mmhal
               ? normalizeSlotModes(job.detect_config?.slot_modes, job.detect_config?.backend || 'tri-jury')
               : null;
             const jobCloudPlatform = job.detect_config?.cloud_platform || cloudPlatform;
             const jobCloudGpu = job.detect_config?.cloud_gpu || cloudGpu;
             const batchHint = jobSlots && !slotModesUse(jobSlots, 'local')
-              ? (jobCloudPlatform === 'kaggle_api' && slotModesUse(jobSlots, 'cloud') ? 24 : 12)
+              ? (jobCloudPlatform === 'kaggle_api' && slotModesUse(jobSlots, 'cloud') ? 5 : 12)
               : 4;
             return (
               <>
@@ -673,6 +683,17 @@ export function MMHalDetect({ run, selected, onState, onComplete }) {
                     ? ` · ${slotSummaryLabel(jobSlots, jobCloudPlatform, jobCloudGpu, job.detect_config?.api_model || apiModel)}`
                     : ''}.
                 </p>
+                {eta && (
+                  <p className="detect-running-eta">
+                    <UiIcon name="clock" size={14} />
+                    <strong>
+                      {eta.state === 'ready'
+                        ? `Dự kiến hoàn tất lượt chạy: ${eta.short.toLowerCase()} (xong lúc ~${eta.finishAtText})`
+                        : `Dự kiến hoàn tất lượt chạy: ${eta.short}`}
+                    </strong>
+                    {eta.state === 'ready' && eta.speedText ? ` · Tốc độ ${eta.speedText}` : ` · ${eta.detail}`}
+                  </p>
+                )}
                 {indeterminate && mmhal && !kaggleInfo && (
                   <p className="detect-running-note">
                     Tiến độ được lưu và cộng dồn sau mỗi lô {batchHint} mẫu, nên trong vài phút đầu số mẫu vẫn hiển thị 0/{total}.

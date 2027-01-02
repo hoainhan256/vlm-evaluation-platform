@@ -6,7 +6,7 @@ import { PHASE_LABELS, STATUS_LABELS, bucketStatuses, buildRetryPayload, isActiv
 import { describeSelection } from './selection.js';
 import { usePolling } from './usePolling.js';
 import { UiIcon } from '../components/UiIcon.jsx';
-import { requestResumeTask, requestStopTask } from '../lib/activity.js';
+import { estimateTaskEta, formatElapsed, requestResumeTask, requestStopTask } from '../lib/activity.js';
 
 const FAST_MS = 1000;
 const IDLE_MS = 5000;
@@ -31,12 +31,23 @@ function Meter({ progress, label }) {
   );
 }
 
-function JobList({ jobs, selectedId, onSelect }) {
+function JobList({ jobs, selectedId, onSelect, nowMs }) {
   return (
     <section className="job-list" aria-label="Danh sách job">
       <h2>Job</h2>
       {jobs.map((job) => {
-        const { requested, outputs, failed } = summarizeProgress(job.progress);
+        const { requested, outputs, failed, finished } = summarizeProgress(job.progress);
+        const eta = isActive(job.status)
+          ? estimateTaskEta({
+            taskKey: job.job_id,
+            completed: finished,
+            total: requested,
+            startedAt: job.started_at ?? job.created_at,
+            nowMs,
+            phase: job.phase,
+            status: job.status,
+          })
+          : null;
         return (
           <button type="button" key={job.job_id} aria-pressed={job.job_id === selectedId} onClick={() => onSelect(job.job_id)}>
             <span className="job-line">
@@ -53,6 +64,7 @@ function JobList({ jobs, selectedId, onSelect }) {
             <Meter progress={job.progress} label={`Tiến độ ${job.job_id}`} />
             <span className="job-counts">
               {outputs} có đầu ra{failed > 0 ? `, ${failed} lỗi` : ''}
+              {eta && <span className={`job-eta-chip is-${eta.state}`}> · {eta.short}</span>}
             </span>
           </button>
         );
@@ -233,7 +245,7 @@ function Results({ run }) {
   );
 }
 
-function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored, onJobsChanged, onOpenDetect }) {
+function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying, retryError, onScored, onJobsChanged, onOpenDetect, nowMs }) {
   const [controlling, setControlling] = useState(false);
   const [controlError, setControlError] = useState('');
   const progress = summarizeProgress(job.progress);
@@ -318,6 +330,50 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
         {job.execution === 'kaggle' ? ' mẫu đã nhập về web' : ' mẫu có đầu ra'}
         {progress.failed > 0 && <>, <span className="text-fail">{progress.failed.toLocaleString('vi-VN')} mẫu lỗi</span></>}
       </p>
+      {isActive(job.status) && (() => {
+        const elapsed = formatElapsed(job.started_at ?? job.created_at, nowMs);
+        const eta = estimateTaskEta({
+          taskKey: job.job_id,
+          completed: progress.finished,
+          total: progress.requested,
+          startedAt: job.started_at ?? job.created_at,
+          nowMs,
+          phase: job.phase,
+          status: job.status,
+        });
+        return (
+          <div className="eta-strip" role="status" aria-live="polite">
+            {elapsed && (
+              <div className="eta-item">
+                <span>Đã chạy</span>
+                <strong>{elapsed}</strong>
+              </div>
+            )}
+            {eta && (
+              <div className="eta-item is-primary">
+                <span>Dự kiến hoàn tất lượt chạy</span>
+                <strong>
+                  {eta.state === 'ready'
+                    ? `${eta.short} (xong lúc ~${eta.finishAtText})`
+                    : eta.short}
+                </strong>
+              </div>
+            )}
+            {eta?.state === 'ready' && eta.speedText && (
+              <div className="eta-item">
+                <span>Tốc độ hiện tại</span>
+                <strong>{eta.speedText}</strong>
+              </div>
+            )}
+            {eta && eta.state !== 'ready' && (
+              <p className="eta-note">{eta.detail}</p>
+            )}
+            {eta?.preliminary && eta.state === 'ready' && (
+              <p className="eta-note">Ước tính sơ bộ (đang loại trừ thời gian nạp model sau lô kế tiếp).</p>
+            )}
+          </div>
+        );
+      })()}
 
       {job.error && <p className="notice notice-error" role="alert">{job.error}</p>}
       {job.kaggle_run?.notebook && (
@@ -402,8 +458,15 @@ export function MonitorView({ backend, jobId, onSelect, onOpenDetect = null }) {
   const jobsPoll = usePolling(() => backend.listJobs(), interval, [backend]);
   const jobs = jobsPoll.data?.jobs ?? [];
   const anyActive = jobs.some((job) => isActive(job.status));
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     setIntervalMs(anyActive ? FAST_MS : IDLE_MS);
+  }, [anyActive]);
+  useEffect(() => {
+    if (!anyActive) return undefined;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, [anyActive]);
 
   const selected = jobs.find((job) => job.job_id === jobId) ?? (jobId ? null : jobs[0] ?? null);
@@ -467,9 +530,9 @@ export function MonitorView({ backend, jobId, onSelect, onOpenDetect = null }) {
 
       {jobs.length > 0 && (
         <div className="monitor-layout">
-          <JobList jobs={jobs} selectedId={selected?.job_id} onSelect={onSelect} />
+          <JobList jobs={jobs} selectedId={selected?.job_id} onSelect={onSelect} nowMs={nowMs} />
           {selected
-            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} onJobsChanged={() => { jobsPoll.refresh(); runPoll.refresh(); }} onOpenDetect={onOpenDetect} />
+            ? <JobDetail backend={backend} job={selected} run={run} runMissing={runMissing} canRetry={canRetry} onRetry={retry} retrying={retrying} retryError={retryError} onScored={runPoll.refresh} onJobsChanged={() => { jobsPoll.refresh(); runPoll.refresh(); }} onOpenDetect={onOpenDetect} nowMs={nowMs} />
             : <p className="notice notice-error" role="alert">Không tìm thấy job <code>{jobId}</code>. Chọn một job trong danh sách.</p>}
         </div>
       )}

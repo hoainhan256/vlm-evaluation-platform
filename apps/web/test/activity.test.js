@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  estimateTaskEta,
   formatElapsed,
+  formatEta,
+  formatSpeed,
   getActivityControlTargetId,
   getActivityPhaseLabel,
   getActivityProgress,
@@ -9,6 +12,7 @@ import {
   getActivityStopUrl,
   getActivityTargetHref,
   isViewingActivityTask,
+  resetEtaHistory,
 } from '../src/lib/activity.js';
 
 test('formatElapsed formats seconds, minutes, and hours in Vietnamese', () => {
@@ -87,4 +91,46 @@ test('stop/resume URL helpers map judge to run_id and detect/infer to job_id', (
   assert.equal(getActivityControlTargetId(judge), 'r-2');
   assert.equal(getActivityStopUrl('detect', getActivityControlTargetId(detect)), '/api/activity/detect/j-1/stop');
   assert.equal(getActivityResumeUrl('judge', getActivityControlTargetId(judge)), '/api/activity/judge/r-2/resume');
+});
+
+test('estimateTaskEta predicts full-run completion time without model-load warmup bias', () => {
+  resetEtaHistory();
+  assert.equal(formatEta(5000), '< 10 giây');
+  assert.equal(formatEta(45_000), '~45 giây');
+  assert.equal(formatEta(18 * 60_000), '~18 phút');
+  assert.equal(formatEta(75 * 60_000), '~1 giờ 15 phút');
+  assert.equal(formatSpeed(2000), '~2,0 giây/mẫu');
+
+  const t0 = Date.parse('2027-01-02T10:00:00Z');
+  // Waiting on Kaggle GPU queue
+  const queued = estimateTaskEta({
+    taskKey: 'job-kaggle', completed: 0, total: 951, startedAt: t0, nowMs: t0 + 600_000, phase: 'kaggle_queued', status: 'running',
+  });
+  assert.equal(queued.state, 'waiting');
+
+  // Calibrating before first sample completes
+  const calib = estimateTaskEta({
+    taskKey: 'job-colab', completed: 0, total: 951, startedAt: t0, nowMs: t0 + 60_000, phase: 'cloud_inference', status: 'running',
+  });
+  assert.equal(calib.state, 'calibrating');
+
+  // Batch 1 completes after 120s model load + 16s for 8 samples (preliminary fallback)
+  const firstBatch = estimateTaskEta({
+    taskKey: 'job-colab', completed: 8, total: 951, startedAt: t0, nowMs: t0 + 136_000, phase: 'cloud_inference', status: 'running',
+  });
+  assert.equal(firstBatch.state, 'ready');
+  assert.equal(firstBatch.preliminary, true);
+
+  // Batch 2 completes 16s later (16 samples total -> true speed = 2.0s/sample, ignoring the 120s model-load warmup!)
+  const steady = estimateTaskEta({
+    taskKey: 'job-colab', completed: 16, total: 951, startedAt: t0, nowMs: t0 + 152_000, phase: 'cloud_inference', status: 'running',
+  });
+  assert.equal(steady.state, 'ready');
+  assert.equal(steady.preliminary, false);
+  // 935 remaining * 2s = 1870s (~31 phút), NOT ~4.5 hours!
+  assert.ok(steady.remainingMs >= 1_800_000 && steady.remainingMs <= 1_900_000, `Unexpected ETA ms: ${steady.remainingMs}`);
+  assert.equal(steady.short, 'Còn ~31 phút');
+  assert.match(steady.finishAtText, /^\d{2}:\d{2}$/);
+  assert.equal(steady.speedText, '~2,0 giây/mẫu');
+  resetEtaHistory();
 });
