@@ -526,3 +526,29 @@ Kết quả kiểm tra chính:
   `python -m worker contracts/examples/premise-demo.json` đều pass.
 
 Không có file nào trong `artifacts/` được commit lên Git.
+
+## 9. Chuẩn bị Stage 3A/3B (chưa chạy GPU)
+
+Phần này ghi nhận các thay đổi mã và phân tích CPU cục bộ cho Stage 3; **không phải** kết quả
+chạy model thật. Các hạng mục cần GPU/Kaggle (Mini-Benchmark 30 mẫu, `vcd_fast`/`sym_pilot`
+trên `dev`, Qwen2.5-VL-7B và bảng tốc độ 4 model) vẫn chờ chạy và chưa có số liệu trong tài liệu.
+
+- **Kiểm tra `±100` cũ của Qwen3 (CPU, chỉ đọc kết quả Stage 2 đã có):** trong
+  `vcd_records.jsonl` có 724/1129 dòng có `|margin| >= 99.999`; tất cả đều có cặp
+  `(logit_yes, logit_no)` bằng `(0, -100)` hoặc `(-100, 0)` do `extract_yes_no_probs` áp sàn
+  `LOG_PROB_FLOOR = -100.0` khi log-prob không hữu hạn. Baseline không có dòng `±100` nào
+  (margin trong khoảng `-26.172..25.750`); 724/724 dòng giữ nguyên Yes/No và 0 dự đoán bị đổi.
+  Phân bố theo `visual_input`: v0=0, v1=358, v2=366; có 110 dòng `chart`. Báo cáo prep và 5 ca
+  ứng viên nằm ngoài Git tại `artifacts/reports/stage3a_qwen3_pm100_audit_prep.md` và
+  `artifacts/reports/stage3a_qwen3_pm100_candidates.csv`. **Chưa rà tay thị giác**; trạng thái
+  `pending_human_visual_check`.
+- **Mã Stage 3 đã chuẩn bị:** `--mode vcd_fast` dùng `vcd_one_step_shared` (blend không cắt
+  `(1+alpha)*orig - alpha*noisy`) và `--mode sym_pilot` (trung bình xác suất Yes/No của prompt
+  chuẩn và prompt đảo thứ tự Yes/No); hỗ trợ Qwen2.5-VL trong `model_runtime.py`/`mmhal_models.py`
+  với revision ghim `cc594898137f460bfe9f0759e9844b3ce807cfb5`; bộ phân loại dataset offline
+  `shared/dataset-classifier.mjs`.
+- **Kiểm thử cục bộ sau thay đổi:** `worker/tests/test_hallusion_runtime.py` 81 test pass;
+  toàn bộ `worker/tests` 349 test pass; `apps/api/test/classifier.test.js` 6 test pass;
+  `npm test` 33 test pass; `npm run build` thành công; `python -m worker
+  contracts/examples/premise-demo.json` chạy thành công. Các kiểm thử runtime mới dùng model/
+  processor giả (chưa xác nhận đường Qwen2.5 thật trên `transformers` trong môi trường Kaggle).
