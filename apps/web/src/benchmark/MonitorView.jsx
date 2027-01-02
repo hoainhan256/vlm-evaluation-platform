@@ -12,6 +12,28 @@ const FAST_MS = 1000;
 const IDLE_MS = 5000;
 const PAGE_SIZE = 50;
 
+function formatExecutionLabel(execution, phase = '') {
+  const exec = String(execution || '').toLowerCase();
+  if (exec === 'colab') return 'Google Colab (GPU Cloud)';
+  if (exec === 'kaggle_api') return 'Kaggle 1-Click (GPU Cloud)';
+  if (exec === 'kaggle_live') return 'Kaggle Live GPU (Tunnel)';
+  if (exec === 'kaggle') return 'Kaggle (GPU Cloud)';
+  if (exec === 'cloud') return 'GPU Cloud (Colab / Kaggle)';
+  if (exec === 'api') return 'Mô hình API';
+  if (phase === 'cloud_inference') return 'GPU Cloud (Colab / Kaggle)';
+  if (phase === 'api_inference') return 'Mô hình API';
+  return 'GPU cục bộ (Local)';
+}
+
+function formatExecutionBadge(execution, phase = '') {
+  const exec = String(execution || '').toLowerCase();
+  if (exec === 'colab') return 'Benchmark · Colab';
+  if (exec === 'kaggle' || exec === 'kaggle_api' || exec === 'kaggle_live') return 'Benchmark · Kaggle';
+  if (exec === 'cloud' || phase === 'cloud_inference') return 'Benchmark · Cloud';
+  if (exec === 'api' || phase === 'api_inference') return 'Benchmark · API';
+  return 'Benchmark · Cục bộ';
+}
+
 function StatusBadge({ status, phase }) {
   const iconName = status === 'completed' ? 'check' : status === 'failed' ? 'xCircle' : status === 'running' ? 'activity' : 'clock';
   if (status === 'running' && phase === 'kaggle_queued') {
@@ -58,7 +80,7 @@ function JobList({ jobs, selectedId, onSelect, nowMs }) {
             <span className="job-meta-row">
               <span className="job-dataset">{job.dataset.label}, {requested.toLocaleString('vi-VN')} mẫu</span>
               <span className="arch-badge is-compact is-legacy">
-                {job.execution === 'kaggle' || job.execution === 'kaggle_api' ? 'Benchmark · Kaggle' : job.execution === 'cloud' ? 'Benchmark · Cloud' : job.execution === 'api' ? 'Benchmark · API' : 'Benchmark'}
+                {formatExecutionBadge(job.execution, job.phase)}
               </span>
             </span>
             <Meter progress={job.progress} label={`Tiến độ ${job.job_id}`} />
@@ -402,7 +424,7 @@ function JobDetail({ backend, job, run, runMissing, canRetry, onRetry, retrying,
       <dl className="facts">
         <div><dt>Model</dt><dd>{job.model.label}{job.model.revision ? `, revision ${job.model.revision}` : ', revision chưa ghim'}</dd></div>
         <div><dt>Dataset</dt><dd>{job.dataset.label}</dd></div>
-        {job.execution && <div><dt>Nơi chạy</dt><dd>{job.execution === 'kaggle' ? 'Kaggle' : 'Local'}</dd></div>}
+        {job.execution && <div><dt>Nơi chạy</dt><dd>{formatExecutionLabel(job.execution, job.phase)}</dd></div>}
         {job.selection && <div><dt>Phạm vi</dt><dd>{describeSelection(job.selection, job.progress.requested)}</dd></div>}
         <div><dt>Tạo lúc</dt><dd>{formatDateTime(job.created_at)}</dd></div>
         <div><dt>{job.execution === 'kaggle' ? 'Worker nhận lượt' : 'Bắt đầu'}</dt><dd>{formatDateTime(job.started_at)}</dd></div>
